@@ -1,0 +1,216 @@
+"""Reader for Applied Biosystems ABIF files (.fsa, .hid, .ab1).
+
+Implements the directory structure described in Applied Biosystems'
+"ABIF File Format Specification" (2006, revised 2009). Files are opened
+read-only and are never modified.
+
+Only the tags needed for fragment analysis are decoded eagerly; trace
+arrays are decoded on request, so header-only scans of large archives
+are cheap.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import os
+import struct
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+# Element type codes from the ABIF specification
+_BYTE, _CHAR, _WORD, _SHORT, _LONG = 1, 2, 3, 4, 5
+_FLOAT, _DOUBLE, _DATE, _TIME = 7, 8, 10, 11
+_PSTRING, _CSTRING = 18, 19
+
+_NUMERIC = {
+    _BYTE: ">B",
+    _WORD: ">H",
+    _SHORT: ">h",
+    _LONG: ">i",
+    _FLOAT: ">f",
+    _DOUBLE: ">d",
+}
+
+# Trace tags. In fragment-analysis files DATA1-4 (+DATA105, DATA106 for 5/6
+# dyes) hold the dye-separated, non-baseline-corrected signal that fragment
+# analysis software works from. DATA9-12 (+205) are "analysed" channels that
+# exist mainly in sequencing (.ab1) files and are only used as a fallback.
+RAW_TAGS = [("DATA", 1), ("DATA", 2), ("DATA", 3), ("DATA", 4), ("DATA", 105), ("DATA", 106)]
+ANALYSED_TAGS = [("DATA", 9), ("DATA", 10), ("DATA", 11), ("DATA", 12), ("DATA", 205), ("DATA", 206)]
+
+# Conventional GeneMapper dye colour names by channel position
+DYE_COLOURS = ["blue", "green", "yellow", "red", "orange", "purple"]
+
+
+class ABIFError(Exception):
+    pass
+
+
+@dataclass
+class DirEntry:
+    name: str
+    number: int
+    etype: int
+    esize: int
+    nelem: int
+    dsize: int
+    offset: int  # absolute offset, or -1 if data is stored inline
+    inline: bytes
+
+
+@dataclass
+class FsaHeader:
+    """Metadata of an FSA file; cheap to obtain (no trace decoding)."""
+
+    path: str
+    file_name: str
+    sample_name: str = ""
+    well: str = ""
+    run_name: str = ""
+    container: str = ""
+    instrument: str = ""
+    model: str = ""
+    run_start: Optional[str] = None  # ISO timestamp
+    dye_set: str = ""
+    size_standard: str = ""
+    dye_names: List[str] = field(default_factory=list)
+    n_dyes: int = 0
+    n_scans: int = 0
+    data_kind: str = ""  # 'analysed' or 'raw'
+    sha1: str = ""
+
+
+class AbifFile:
+    """Lazy ABIF reader. `AbifFile(path).header()` / `.traces()`."""
+
+    def __init__(self, path: str):
+        self.path = os.fspath(path)
+        with open(self.path, "rb") as fh:
+            self._buf = fh.read()
+        if self._buf[:4] != b"ABIF":
+            raise ABIFError(f"{self.path}: not an ABIF file")
+        self.version = struct.unpack(">H", self._buf[4:6])[0]
+        self.entries: Dict[Tuple[str, int], DirEntry] = {}
+        self._read_directory()
+
+    # ------------------------------------------------------------------ io
+    def _read_entry(self, off: int) -> DirEntry:
+        raw = self._buf[off : off + 28]
+        name, number, etype, esize, nelem, dsize, doff, _ = struct.unpack(">4sihhiiii", raw)
+        inline = raw[20:24]
+        offset = -1 if dsize <= 4 else doff
+        return DirEntry(name.decode("latin-1"), number, etype, esize, nelem, dsize, offset, inline)
+
+    def _read_directory(self) -> None:
+        root = self._read_entry(6)
+        if root.offset < 0 or root.offset + 28 * root.nelem > len(self._buf):
+            raise ABIFError(f"{self.path}: corrupt directory")
+        for i in range(root.nelem):
+            e = self._read_entry(root.offset + 28 * i)
+            self.entries[(e.name, e.number)] = e
+
+    def _bytes(self, e: DirEntry) -> bytes:
+        if e.offset < 0:
+            return e.inline[: e.dsize]
+        return self._buf[e.offset : e.offset + e.dsize]
+
+    def has(self, name: str, number: int = 1) -> bool:
+        return (name, number) in self.entries
+
+    def get(self, name: str, number: int = 1, default=None):
+        """Decode one tag. Returns str, number, tuple or numpy array."""
+        e = self.entries.get((name, number))
+        if e is None:
+            return default
+        data = self._bytes(e)
+        t = e.etype
+        try:
+            if t == _CHAR:
+                return data.rstrip(b"\x00").decode("latin-1")
+            if t == _PSTRING:
+                return data[1 : 1 + data[0]].decode("latin-1") if data else ""
+            if t == _CSTRING:
+                return data.split(b"\x00", 1)[0].decode("latin-1")
+            if t == _DATE:
+                y, m, d = struct.unpack(">hBB", data[:4])
+                return _dt.date(y, m, d)
+            if t == _TIME:
+                h, mi, s, hs = struct.unpack(">BBBB", data[:4])
+                return _dt.time(h, mi, s, hs * 10000)
+            if t in _NUMERIC:
+                arr = np.frombuffer(data, dtype=np.dtype(_NUMERIC[t]), count=e.nelem)
+                return arr.item() if e.nelem == 1 else arr.astype(arr.dtype.newbyteorder("="))
+        except (struct.error, ValueError):
+            return default
+        return data  # unknown / user type: raw bytes
+
+    # ------------------------------------------------------------- traces
+    def trace_tags(self) -> Tuple[List[Tuple[str, int]], str]:
+        tags = [t for t in RAW_TAGS if t in self.entries]
+        if len(tags) >= 4:
+            return tags, "raw"
+        tags = [t for t in ANALYSED_TAGS if t in self.entries]
+        return tags, "analysed"
+
+    def traces(self, kind: str = "auto") -> np.ndarray:
+        """Return an (n_dyes, n_scans) float32 array of fluorescence."""
+        if kind == "raw":
+            tags = [t for t in RAW_TAGS if t in self.entries]
+        elif kind == "analysed":
+            tags = [t for t in ANALYSED_TAGS if t in self.entries]
+        else:
+            tags, _ = self.trace_tags()
+        if not tags:
+            raise ABIFError(f"{self.path}: no trace data")
+        arrs = [np.asarray(self.get(*t), dtype=np.float32) for t in tags]
+        n = min(len(a) for a in arrs)
+        return np.vstack([a[:n] for a in arrs])
+
+    def offscale_scans(self) -> np.ndarray:
+        v = self.get("OfSc", 1)
+        if v is None:
+            return np.zeros(0, dtype=np.int64)
+        return np.atleast_1d(np.asarray(v, dtype=np.int64))
+
+    def dye_names(self) -> List[str]:
+        n = self.get("Dye#", 1) or len(self.trace_tags()[0])
+        return [self.get("DyeN", i, "") or f"Dye{i}" for i in range(1, int(n) + 1)]
+
+    # ------------------------------------------------------------- header
+    def header(self) -> FsaHeader:
+        tags, kind = self.trace_tags()
+        run_start = None
+        d, t = self.get("RUND", 1), self.get("RUNT", 1)
+        if isinstance(d, _dt.date):
+            run_start = _dt.datetime.combine(d, t if isinstance(t, _dt.time) else _dt.time()).isoformat()
+        n_scans = self.get("SCAN", 1)
+        if not isinstance(n_scans, int):
+            n_scans = self.entries[tags[0]].nelem if tags else 0
+        return FsaHeader(
+            path=os.path.abspath(self.path),
+            file_name=os.path.basename(self.path),
+            sample_name=self.get("SpNm", 1) or self.get("SMPL", 1) or "",
+            well=self.get("TUBE", 1) or "",
+            run_name=self.get("RunN", 1) or "",
+            container=self.get("CTNM", 1) or self.get("CTID", 1) or "",
+            instrument=self.get("MCHN", 1) or "",
+            model=self.get("MODL", 1) or "",
+            run_start=run_start,
+            dye_set=self.get("DySN", 1) or "",
+            size_standard=self.get("StdF", 1) or "",
+            dye_names=self.dye_names(),
+            n_dyes=len(tags),
+            n_scans=int(n_scans),
+            data_kind=kind,
+            sha1=hashlib.sha1(self._buf).hexdigest(),
+        )
+
+
+def read_header(path: str) -> FsaHeader:
+    return AbifFile(path).header()
+
+
+def read_traces(path: str, kind: str = "auto") -> np.ndarray:
+    return AbifFile(path).traces(kind)

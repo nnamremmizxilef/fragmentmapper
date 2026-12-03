@@ -1,0 +1,540 @@
+"""SQLite archive: sample index, projects, calls, audit trail, settings.
+
+Design: fluorescence traces are NOT stored in the database. Original FSA
+files stay where they are (or in a managed archive folder) and are read on
+demand; the database holds metadata, sizing, calls and the edit history.
+This keeps the database small enough to index hundreds of thousands of
+samples while the raw files remain usable by any ABI-compatible software.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import getpass
+import json
+import os
+import shutil
+import sqlite3
+import threading
+from collections import OrderedDict
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+import numpy as np
+
+from .abif import ABIFError, AbifFile
+from .analysis import AnalysisMethod, MarkerCall
+from .panels import Panel
+from .sizing import BUILTIN_SIZE_STANDARDS, SizingResult
+
+# Rollback journal (not WAL): WAL does not work on network filesystems, and
+# archives are often kept on a lab file server (sqlite.org/wal.html).
+SCHEMA = """
+PRAGMA journal_mode=DELETE;
+CREATE TABLE IF NOT EXISTS samples (
+    id INTEGER PRIMARY KEY, sha1 TEXT UNIQUE, path TEXT, file_name TEXT,
+    sample_name TEXT, well TEXT, run_name TEXT, container TEXT,
+    instrument TEXT, model TEXT, run_start TEXT, dye_set TEXT,
+    size_standard_tag TEXT, dye_names TEXT, n_dyes INTEGER, n_scans INTEGER,
+    data_kind TEXT, file_size INTEGER, imported_at TEXT, notes TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_samples_name ON samples(sample_name);
+CREATE INDEX IF NOT EXISTS ix_samples_file ON samples(file_name);
+CREATE INDEX IF NOT EXISTS ix_samples_run ON samples(run_start);
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY, name TEXT UNIQUE, created TEXT, modified TEXT, notes TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS project_samples (
+    project_id INTEGER, sample_id INTEGER, sample_type TEXT DEFAULT 'Sample',
+    panel TEXT, size_standard TEXT, method TEXT, status TEXT DEFAULT 'new',
+    sizing_json TEXT, PRIMARY KEY (project_id, sample_id)
+);
+CREATE TABLE IF NOT EXISTS calls (
+    project_id INTEGER, sample_id INTEGER, marker TEXT, panel TEXT, dye TEXT,
+    alleles TEXT, gq REAL, flags TEXT, edited INTEGER DEFAULT 0, comment TEXT DEFAULT '',
+    call_json TEXT, PRIMARY KEY (project_id, sample_id, marker)
+);
+CREATE INDEX IF NOT EXISTS ix_calls_marker ON calls(marker, alleles);
+CREATE TABLE IF NOT EXISTS edits (
+    id INTEGER PRIMARY KEY, ts TEXT, user TEXT, project_id INTEGER, sample_id INTEGER,
+    marker TEXT, action TEXT, before TEXT, after TEXT
+);
+CREATE TABLE IF NOT EXISTS historical_calls (
+    id INTEGER PRIMARY KEY, source TEXT, sample_file TEXT, sample_name TEXT,
+    panel TEXT, marker TEXT, alleles TEXT, sizes TEXT, heights TEXT, imported_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_hist_file ON historical_calls(sample_file, marker);
+CREATE INDEX IF NOT EXISTS ix_hist_name ON historical_calls(sample_name, marker);
+CREATE TABLE IF NOT EXISTS panels (name TEXT PRIMARY KEY, kit TEXT, json TEXT);
+CREATE TABLE IF NOT EXISTS size_standards (name TEXT PRIMARY KEY, dye TEXT, sizes TEXT);
+CREATE TABLE IF NOT EXISTS methods (name TEXT PRIMARY KEY, json TEXT);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+SAMPLE_TYPES = ["Sample", "Positive Control", "Negative Control", "Allelic Ladder"]
+
+
+def _now() -> str:
+    return _dt.datetime.now().isoformat(timespec="seconds")
+
+
+class TraceCache:
+    """Small LRU cache of decoded traces keyed by file path."""
+
+    def __init__(self, capacity: int = 256):
+        self.capacity = capacity
+        self._d: "OrderedDict[str, Tuple[np.ndarray, np.ndarray]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, path: str):
+        with self._lock:
+            if path in self._d:
+                self._d.move_to_end(path)
+                return self._d[path]
+        f = AbifFile(path)
+        val = (f.traces(), f.offscale_scans())
+        with self._lock:
+            self._d[path] = val
+            while len(self._d) > self.capacity:
+                self._d.popitem(last=False)
+        return val
+
+
+TRACES = TraceCache()
+
+
+class Archive:
+    def __init__(self, db_path: str, managed_dir: Optional[str] = None):
+        self.db_path = db_path
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)) or ".", exist_ok=True)
+        self.managed_dir = managed_dir
+        self._local = threading.local()
+        self.con.executescript(SCHEMA)
+        self._seed_defaults()
+
+    @property
+    def con(self) -> sqlite3.Connection:
+        c = getattr(self._local, "con", None)
+        if c is None:
+            c = sqlite3.connect(self.db_path, timeout=30)
+            c.row_factory = sqlite3.Row
+            self._local.con = c
+        return c
+
+    def _seed_defaults(self):
+        with self.con:
+            for name, sizes in BUILTIN_SIZE_STANDARDS.items():
+                dye = "orange" if "LIZ" in name else "red"
+                self.con.execute(
+                    "INSERT OR IGNORE INTO size_standards VALUES (?,?,?)",
+                    (name, dye, json.dumps(sizes)),
+                )
+            m = AnalysisMethod()
+            self.con.execute("INSERT OR IGNORE INTO methods VALUES (?,?)", (m.name, m.to_json()))
+
+    # ------------------------------------------------------------ settings
+    def setting(self, key: str, default=None):
+        r = self.con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(r[0]) if r else default
+
+    def set_setting(self, key: str, value) -> None:
+        with self.con:
+            self.con.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+
+    # ------------------------------------------------------- sample import
+    def add_file(self, path: str, copy_to_managed: bool = False) -> Tuple[Optional[int], str]:
+        """Index one FSA file. Duplicate detection by SHA-1."""
+        try:
+            h = AbifFile(path).header()
+        except (ABIFError, OSError, ValueError, KeyError, IndexError) as e:
+            return None, f"error: {e}"
+        r = self.con.execute("SELECT id, path FROM samples WHERE sha1=?", (h.sha1,)).fetchone()
+        if r:
+            if not os.path.exists(r["path"]) and os.path.exists(h.path):
+                with self.con:
+                    self.con.execute("UPDATE samples SET path=? WHERE id=?", (h.path, r["id"]))
+            return r["id"], "duplicate"
+        stored = h.path
+        if copy_to_managed and self.managed_dir:
+            sub = os.path.join(self.managed_dir, h.sha1[:2])
+            os.makedirs(sub, exist_ok=True)
+            stored = os.path.join(sub, f"{h.sha1[:10]}_{h.file_name}")
+            if not os.path.exists(stored):
+                shutil.copy2(h.path, stored)
+        with self.con:
+            cur = self.con.execute(
+                """INSERT INTO samples (sha1, path, file_name, sample_name, well, run_name, container,
+                   instrument, model, run_start, dye_set, size_standard_tag, dye_names, n_dyes, n_scans,
+                   data_kind, file_size, imported_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    h.sha1,
+                    stored,
+                    h.file_name,
+                    h.sample_name,
+                    h.well,
+                    h.run_name,
+                    h.container,
+                    h.instrument,
+                    h.model,
+                    h.run_start,
+                    h.dye_set,
+                    h.size_standard,
+                    json.dumps(h.dye_names),
+                    h.n_dyes,
+                    h.n_scans,
+                    h.data_kind,
+                    os.path.getsize(path),
+                    _now(),
+                ),
+            )
+        return cur.lastrowid, "added"
+
+    def import_folder(
+        self,
+        folder: str,
+        copy_to_managed: bool = False,
+        progress: Optional[Callable[[int, int, str], bool]] = None,
+        extensions=(".fsa", ".hid"),
+    ) -> Dict[str, int]:
+        files = []
+        for root, _dirs, names in os.walk(folder):
+            files += [os.path.join(root, n) for n in names if n.lower().endswith(extensions)]
+        files.sort()
+        stats = {"added": 0, "duplicate": 0, "error": 0, "ids": []}
+        for i, f in enumerate(files):
+            sid, st = self.add_file(f, copy_to_managed)
+            key = "error" if st.startswith("error") else st
+            stats[key] += 1
+            if sid:
+                stats["ids"].append(sid)
+            if progress and progress(i + 1, len(files), f) is False:
+                break
+        return stats
+
+    def sample(self, sid: int) -> sqlite3.Row:
+        return self.con.execute("SELECT * FROM samples WHERE id=?", (sid,)).fetchone()
+
+    def traces(self, sid: int):
+        return TRACES.get(self.sample(sid)["path"])
+
+    def search_samples(
+        self,
+        text: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        marker: str = "",
+        allele: str = "",
+        limit: int = 5000,
+    ) -> List[sqlite3.Row]:
+        q = "SELECT DISTINCT s.* FROM samples s"
+        cond, args = [], []
+        if marker or allele:
+            q += " JOIN calls c ON c.sample_id = s.id"
+            if marker:
+                cond.append("c.marker = ?")
+                args.append(marker)
+            if allele:
+                cond.append("('/' || c.alleles || '/') LIKE ?")
+                args.append(f"%/{allele}/%")
+        if text:
+            cond.append("(s.sample_name LIKE ? OR s.file_name LIKE ? OR s.run_name LIKE ? OR s.container LIKE ?)")
+            args += [f"%{text}%"] * 4
+        if date_from:
+            cond.append("s.run_start >= ?")
+            args.append(date_from)
+        if date_to:
+            cond.append("s.run_start <= ?")
+            args.append(date_to + "T23:59:59")
+        if cond:
+            q += " WHERE " + " AND ".join(cond)
+        q += " ORDER BY s.run_start DESC, s.file_name LIMIT ?"
+        args.append(limit)
+        return self.con.execute(q, args).fetchall()
+
+    def count_samples(self) -> int:
+        return self.con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
+
+    # ------------------------------------------------------------ library
+    def panels(self) -> Dict[str, Panel]:
+        return {
+            r["name"]: Panel.from_json(r["json"])
+            for r in self.con.execute("SELECT * FROM panels ORDER BY kit, name")
+        }
+
+    def save_panel(self, p: Panel) -> None:
+        with self.con:
+            self.con.execute("INSERT OR REPLACE INTO panels VALUES (?,?,?)", (p.name, p.kit, p.to_json()))
+
+    def delete_panel(self, name: str) -> None:
+        with self.con:
+            self.con.execute("DELETE FROM panels WHERE name=?", (name,))
+
+    def size_standards(self) -> Dict[str, dict]:
+        return {
+            r["name"]: {"dye": r["dye"], "sizes": json.loads(r["sizes"])}
+            for r in self.con.execute("SELECT * FROM size_standards ORDER BY name")
+        }
+
+    def save_size_standard(self, name: str, sizes: List[float], dye: str = "orange") -> None:
+        with self.con:
+            self.con.execute(
+                "INSERT OR REPLACE INTO size_standards VALUES (?,?,?)",
+                (name, dye, json.dumps(sorted(sizes))),
+            )
+
+    def methods(self) -> Dict[str, AnalysisMethod]:
+        return {
+            r["name"]: AnalysisMethod.from_json(r["json"])
+            for r in self.con.execute("SELECT * FROM methods ORDER BY name")
+        }
+
+    def save_method(self, m: AnalysisMethod) -> None:
+        with self.con:
+            self.con.execute("INSERT OR REPLACE INTO methods VALUES (?,?)", (m.name, m.to_json()))
+
+    # ------------------------------------------------------------ projects
+    def projects(self) -> List[sqlite3.Row]:
+        return self.con.execute(
+            """SELECT p.*, (SELECT COUNT(*) FROM project_samples ps WHERE ps.project_id=p.id) AS n
+               FROM projects p ORDER BY modified DESC"""
+        ).fetchall()
+
+    def create_project(self, name: str) -> int:
+        with self.con:
+            cur = self.con.execute(
+                "INSERT INTO projects (name, created, modified) VALUES (?,?,?)",
+                (name, _now(), _now()),
+            )
+        return cur.lastrowid
+
+    def rename_project(self, pid: int, name: str) -> None:
+        with self.con:
+            self.con.execute("UPDATE projects SET name=?, modified=? WHERE id=?", (name, _now(), pid))
+
+    def delete_project(self, pid: int) -> None:
+        with self.con:
+            for t in ("project_samples", "calls"):
+                self.con.execute(f"DELETE FROM {t} WHERE project_id=?", (pid,))
+            self.con.execute("DELETE FROM projects WHERE id=?", (pid,))
+
+    def touch(self, pid: int) -> None:
+        with self.con:
+            self.con.execute("UPDATE projects SET modified=? WHERE id=?", (_now(), pid))
+
+    def add_to_project(
+        self,
+        pid: int,
+        sample_ids: Iterable[int],
+        panel: str = "",
+        size_standard: str = "",
+        method: str = "",
+    ) -> int:
+        n = 0
+        with self.con:
+            for sid in sample_ids:
+                cur = self.con.execute(
+                    """INSERT OR IGNORE INTO project_samples (project_id, sample_id, panel, size_standard, method)
+                       VALUES (?,?,?,?,?)""",
+                    (pid, sid, panel, size_standard, method),
+                )
+                n += cur.rowcount
+        self.touch(pid)
+        return n
+
+    def remove_from_project(self, pid: int, sample_ids: Iterable[int]) -> None:
+        with self.con:
+            for sid in sample_ids:
+                self.con.execute("DELETE FROM project_samples WHERE project_id=? AND sample_id=?", (pid, sid))
+                self.con.execute("DELETE FROM calls WHERE project_id=? AND sample_id=?", (pid, sid))
+
+    def project_samples(self, pid: int) -> List[sqlite3.Row]:
+        return self.con.execute(
+            """SELECT ps.*, s.file_name, s.sample_name, s.well, s.run_name, s.run_start, s.path,
+                      s.dye_names, s.n_dyes, s.instrument, s.size_standard_tag
+               FROM project_samples ps JOIN samples s ON s.id = ps.sample_id
+               WHERE ps.project_id=? ORDER BY s.run_start, s.well, s.file_name""",
+            (pid,),
+        ).fetchall()
+
+    def update_project_sample(self, pid: int, sid: int, **fields) -> None:
+        allowed = {"sample_type", "panel", "size_standard", "method", "status", "sizing_json"}
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        if not sets:
+            return
+        with self.con:
+            self.con.execute(
+                f"UPDATE project_samples SET {', '.join(k + '=?' for k in sets)} "
+                "WHERE project_id=? AND sample_id=?",
+                (*sets.values(), pid, sid),
+            )
+
+    def sizing(self, pid: int, sid: int) -> Optional[SizingResult]:
+        r = self.con.execute(
+            "SELECT sizing_json FROM project_samples WHERE project_id=? AND sample_id=?",
+            (pid, sid),
+        ).fetchone()
+        return SizingResult.from_dict(json.loads(r[0])) if r and r[0] else None
+
+    # --------------------------------------------------------------- calls
+    def save_calls(
+        self,
+        pid: int,
+        sid: int,
+        panel: str,
+        calls: Dict[str, MarkerCall],
+        keep_edited: bool = True,
+    ) -> None:
+        with self.con:
+            edited = set()
+            if keep_edited:
+                edited = {
+                    r[0]
+                    for r in self.con.execute(
+                        "SELECT marker FROM calls WHERE project_id=? AND sample_id=? AND edited=1",
+                        (pid, sid),
+                    )
+                }
+            self.con.execute("DELETE FROM calls WHERE project_id=? AND sample_id=? AND edited=0", (pid, sid))
+            for m, c in calls.items():
+                if m in edited:
+                    continue
+                self._write_call(pid, sid, panel, c)
+
+    def _write_call(self, pid, sid, panel, c: MarkerCall):
+        self.con.execute(
+            "INSERT OR REPLACE INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                pid,
+                sid,
+                c.marker,
+                panel,
+                c.dye,
+                "/".join(c.allele_names()),
+                c.gq,
+                " ".join(c.flags),
+                int(c.edited),
+                c.comment,
+                json.dumps(c.to_dict()),
+            ),
+        )
+
+    def get_call(self, pid: int, sid: int, marker: str) -> Optional[MarkerCall]:
+        r = self.con.execute(
+            "SELECT call_json FROM calls WHERE project_id=? AND sample_id=? AND marker=?",
+            (pid, sid, marker),
+        ).fetchone()
+        return MarkerCall.from_dict(json.loads(r[0])) if r else None
+
+    def edit_call(self, pid: int, sid: int, panel: str, new: MarkerCall, action: str) -> None:
+        """Store a manual edit and append to the audit trail."""
+        old = self.get_call(pid, sid, new.marker)
+        new.edited = True
+        with self.con:
+            self._write_call(pid, sid, panel, new)
+            self.con.execute(
+                "INSERT INTO edits (ts, user, project_id, sample_id, marker, action, before, after) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    _now(),
+                    getpass.getuser(),
+                    pid,
+                    sid,
+                    new.marker,
+                    action,
+                    "/".join(old.allele_names()) if old else "",
+                    "/".join(new.allele_names()),
+                ),
+            )
+        self.touch(pid)
+
+    def restore_call(
+        self,
+        pid: int,
+        sid: int,
+        panel: str,
+        call: Optional[MarkerCall],
+        marker: str,
+        action: str = "undo",
+    ) -> None:
+        cur = self.get_call(pid, sid, marker)
+        with self.con:
+            if call is None:
+                self.con.execute(
+                    "DELETE FROM calls WHERE project_id=? AND sample_id=? AND marker=?",
+                    (pid, sid, marker),
+                )
+            else:
+                self._write_call(pid, sid, panel, call)
+            self.con.execute(
+                "INSERT INTO edits (ts, user, project_id, sample_id, marker, action, before, after) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    _now(),
+                    getpass.getuser(),
+                    pid,
+                    sid,
+                    marker,
+                    action,
+                    "/".join(cur.allele_names()) if cur else "",
+                    "/".join(call.allele_names()) if call else "",
+                ),
+            )
+
+    def project_calls(self, pid: int) -> List[sqlite3.Row]:
+        return self.con.execute(
+            """SELECT c.*, s.file_name, s.sample_name FROM calls c JOIN samples s ON s.id=c.sample_id
+               WHERE c.project_id=? ORDER BY s.file_name, c.marker""",
+            (pid,),
+        ).fetchall()
+
+    def edits(self, pid: Optional[int] = None, limit: int = 2000) -> List[sqlite3.Row]:
+        q = """SELECT e.*, s.file_name FROM edits e LEFT JOIN samples s ON s.id=e.sample_id"""
+        args: list = []
+        if pid is not None:
+            q += " WHERE e.project_id=?"
+            args.append(pid)
+        q += " ORDER BY e.id DESC LIMIT ?"
+        return self.con.execute(q, args + [limit]).fetchall()
+
+    # ---------------------------------------------------- historical calls
+    def import_historical(self, rows: List[dict], source: str) -> int:
+        with self.con:
+            for r in rows:
+                self.con.execute(
+                    """INSERT INTO historical_calls (source, sample_file, sample_name, panel, marker,
+                       alleles, sizes, heights, imported_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (
+                        source,
+                        r["sample_file"],
+                        r["sample_name"],
+                        r["panel"],
+                        r["marker"],
+                        "/".join(r["alleles"]),
+                        "/".join(r["sizes"]),
+                        "/".join(r["heights"]),
+                        _now(),
+                    ),
+                )
+        return len(rows)
+
+    def historical_for(self, file_name: str, sample_name: str = "") -> Dict[str, str]:
+        """Historical (e.g. GeneMapper) calls for one sample: {marker: 'A/B'}."""
+        stem = os.path.splitext(file_name)[0]
+        rows = self.con.execute(
+            """SELECT marker, alleles FROM historical_calls
+               WHERE sample_file IN (?, ?) ORDER BY id""",
+            (file_name, stem),
+        ).fetchall()
+        if not rows and sample_name:
+            rows = self.con.execute(
+                "SELECT marker, alleles FROM historical_calls WHERE sample_name=? ORDER BY id",
+                (sample_name,),
+            ).fetchall()
+        out = {}
+        for r in rows:
+            a = r["alleles"].split("/") if r["alleles"] else []
+            if len(a) == 1:
+                a = a * 2
+            out[r["marker"]] = "/".join(a)
+        return out
+
+    def count_historical(self) -> int:
+        return self.con.execute("SELECT COUNT(*) FROM historical_calls").fetchone()[0]

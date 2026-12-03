@@ -1,0 +1,31 @@
+# Byte-compiled / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Packaging & build outputs
+build/
+dist/
+*.egg-info/
+packaging/*.iconset/
+
+# Downloaded external test datasets (fetched via tests/get_test_data.sh)
+tests/data/
+
+# Local SQLite archives
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# macOS / Windows OS metadata
+.DS_Store
+Thumbs.db

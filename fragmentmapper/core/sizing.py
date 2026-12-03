@@ -1,0 +1,327 @@
+"""Internal size standard matching and scan -> base-pair calibration.
+
+Ladder matching
+---------------
+Candidate peaks in the size-standard channel are matched to the expected
+fragment lengths with dynamic programming. The cost of a match penalises
+changes in local migration rate (scans per nucleotide) between successive
+ladder intervals, which in capillary electrophoresis vary slowly with
+fragment length. Leading/trailing fragments may be left unmatched (primer
+peak masking, short run times) at a fixed penalty. This algorithm is our
+own design; it is not the proprietary GeneMapper algorithm.
+
+Calibration methods
+-------------------
+local_southern : reciprocal relation L = L0 + c / (m - m0), fitted exactly
+    through three neighbouring standards, averaging the curve from the two
+    standards below + one above with the curve from one below + two above
+    (Elder & Southern 1983, Anal. Biochem. 128:227-231; Southern 1979,
+    Anal. Biochem. 100:319-323). Commonly used option in GeneScan/GeneMapper.
+cubic_spline   : interpolating cubic spline through the standards.
+poly2 / poly3  : global least-squares polynomials of order 2 or 3.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List, Sequence
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+
+from .peaks import find_trace_peaks
+
+# Fragment lists verified against Thermo Fisher product documentation.
+BUILTIN_SIZE_STANDARDS = {
+    "GS500LIZ": [35, 50, 75, 100, 139, 150, 160, 200, 250, 300, 340, 350, 400, 450, 490, 500],
+    # 250 nt fragment is often excluded because it migrates anomalously
+    "GS500(-250)LIZ": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
+    "GS500ROX": [35, 50, 75, 100, 139, 150, 160, 200, 250, 300, 340, 350, 400, 450, 490, 500],
+    "GS500(-250)ROX": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
+    "GS600LIZ_v2": [
+        20, 40, 60, 80, 100, 114, 120, 140, 160, 180, 200, 214, 220, 240, 250, 260,
+        280, 300, 314, 320, 340, 360, 380, 400, 414, 420, 440, 460, 480, 500, 514,
+        520, 540, 560, 580, 600,
+    ],
+}
+
+SIZING_METHODS = ["local_southern", "cubic_spline", "poly3", "poly2"]
+
+
+@dataclass
+class SizingResult:
+    ladder_scans: np.ndarray            # scans of matched standard peaks
+    ladder_sizes: np.ndarray            # their nominal sizes (nt)
+    method: str = "local_southern"
+    sq: float = 0.0                     # sizing quality 0..1 (own definition)
+    manual: bool = False
+    unmatched_sizes: List[float] = field(default_factory=list)
+    candidate_scans: np.ndarray = field(default_factory=lambda: np.zeros(0))
+
+    @property
+    def ok(self) -> bool:
+        return len(self.ladder_scans) >= 4
+
+    def to_dict(self) -> dict:
+        return {
+            "ladder_scans": [float(x) for x in self.ladder_scans],
+            "ladder_sizes": [float(x) for x in self.ladder_sizes],
+            "method": self.method,
+            "sq": float(self.sq),
+            "manual": self.manual,
+            "unmatched_sizes": [float(x) for x in self.unmatched_sizes],
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "SizingResult":
+        return cls(
+            np.asarray(d["ladder_scans"], float),
+            np.asarray(d["ladder_sizes"], float),
+            d.get("method", "local_southern"),
+            d.get("sq", 0.0),
+            d.get("manual", False),
+            d.get("unmatched_sizes", []),
+        )
+
+    def calibrator(self) -> "Calibrator":
+        return Calibrator(self.ladder_scans, self.ladder_sizes, self.method)
+
+
+# ---------------------------------------------------------------- calibration
+def _southern3(m: np.ndarray, L: np.ndarray):
+    """Exact reciprocal fit through 3 points; returns (m0, L0, c).
+
+    (L - L0)(m - m0) = c  <=>  m*L = m0*L + L0*m + (c - L0*m0), linear in
+    (m0, L0, d = c - L0*m0)."""
+    A = np.column_stack([L, m, np.ones(3)])
+    m0, L0, d = np.linalg.solve(A, m * L)
+    return m0, L0, d + L0 * m0
+
+
+class Calibrator:
+    """Maps scan numbers (float) to fragment size (nt)."""
+
+    def __init__(self, scans: Sequence[float], sizes: Sequence[float], method: str = "local_southern"):
+        order = np.argsort(scans)
+        self.x = np.asarray(scans, float)[order]
+        self.y = np.asarray(sizes, float)[order]
+        self.method = method
+        if len(self.x) < 4:
+            raise ValueError("at least 4 matched standard peaks are required")
+        if method == "local_southern":
+            n = len(self.x)
+            self._curves = []
+            for i in range(n - 2):
+                try:
+                    self._curves.append(_southern3(self.x[i : i + 3], self.y[i : i + 3]))
+                except np.linalg.LinAlgError:
+                    self._curves.append(None)
+        elif method == "cubic_spline":
+            self._spline = CubicSpline(self.x, self.y, extrapolate=True)
+        elif method in ("poly2", "poly3"):
+            self._poly = np.polyfit(self.x, self.y, 2 if method == "poly2" else 3)
+        else:
+            raise ValueError(f"unknown sizing method {method}")
+
+    @staticmethod
+    def _eval(curve, m):
+        if curve is None:
+            return np.full_like(m, np.nan)
+        m0, L0, c = curve
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return L0 + c / (m - m0)
+
+    def size(self, scans, extrapolate: bool = False) -> np.ndarray:
+        m = np.atleast_1d(np.asarray(scans, float))
+        if self.method == "local_southern":
+            out = np.full(m.shape, np.nan)
+            n = len(self.x)
+            idx = np.clip(np.searchsorted(self.x, m) - 1, 0, n - 2)
+            for i in np.unique(idx):
+                sel = idx == i
+                vals = []
+                if i - 1 >= 0:
+                    vals.append(self._eval(self._curves[i - 1], m[sel]))
+                if i + 2 <= n - 1:
+                    vals.append(self._eval(self._curves[i], m[sel]))
+                out[sel] = np.nanmean(np.vstack(vals), axis=0) if vals else np.nan
+        elif self.method == "cubic_spline":
+            out = self._spline(m)
+        else:
+            out = np.polyval(self._poly, m)
+        if not extrapolate:
+            out = np.where((m < self.x[0]) | (m > self.x[-1]), np.nan, out)
+        return out
+
+    def scan_of(self, size: float) -> float:
+        """Inverse mapping (numerical), for plotting bins in scan space."""
+        grid = np.linspace(self.x[0], self.x[-1], 4000)
+        s = self.size(grid)
+        ok = np.isfinite(s)
+        return float(np.interp(size, s[ok], grid[ok]))
+
+
+def sizing_quality(scans: np.ndarray, sizes: np.ndarray, ladder: Sequence[float]) -> float:
+    """Sizing quality on a 0..1 scale (own definition, NOT GeneMapper's SQ)."""
+    n = len(scans)
+    if n < 6:
+        return 0.0
+    lad = np.asarray(sorted(ladder), float)
+    inside = lad[(lad >= sizes.min()) & (lad <= sizes.max())]
+    coverage = n / max(len(inside), n)
+    r = np.polyval(np.polyfit(scans, sizes, 4), scans) - sizes
+    fit = float(np.clip(1.0 - max(0.0, np.median(np.abs(r)) - 0.5) / 1.0, 0.0, 1.0))
+    return float(coverage * fit)
+
+
+def refine_match(xm: np.ndarray, sm: np.ndarray, peaks_x: np.ndarray, ladder: Sequence[float],
+                 tol_nt: float = 2.5, outlier_nt: float = 3.0, n_iter: int = 4):
+    """Robust refinement of a ladder match."""
+    lad = np.asarray(sorted(ladder), float)
+    px = np.sort(np.asarray(peaks_x, float))
+    xm, sm = np.asarray(xm, float), np.asarray(sm, float)
+    for _ in range(n_iter):
+        if len(xm) < 5:
+            break
+        deg = 3 if len(xm) >= 7 else 2
+        for _o in range(3):
+            fwd = np.polyfit(xm, sm, deg)
+            res = np.abs(np.polyval(fwd, xm) - sm)
+            if res.max() <= outlier_nt or len(xm) <= 5:
+                break
+            keep = res < res.max()
+            xm, sm = xm[keep], sm[keep]
+        inv = np.polyfit(sm, xm, deg)
+        lo = np.searchsorted(lad, sm.min()) - 1
+        hi = np.searchsorted(lad, sm.max()) + 1
+        targets = lad[max(lo, 0) : min(hi + 1, len(lad))]
+        new_x, new_s = [], []
+        for size in targets:
+            pred = np.polyval(inv, size)
+            rate = abs(np.polyval(np.polyder(inv), size))
+            j = np.searchsorted(px, pred)
+            best = None
+            for jj in (j - 1, j):
+                if 0 <= jj < len(px) and abs(px[jj] - pred) <= tol_nt * rate:
+                    if best is None or abs(px[jj] - pred) < abs(best - pred):
+                        best = px[jj]
+            if best is not None and (not new_x or best > new_x[-1]):
+                new_x.append(best)
+                new_s.append(size)
+        new_x, new_s = np.asarray(new_x), np.asarray(new_s)
+        if len(new_x) == len(xm) and np.array_equal(new_x, xm) and np.array_equal(new_s, sm):
+            break
+        xm, sm = new_x, new_s
+    return xm, sm
+
+
+# --------------------------------------------------------------- matching
+def _candidate_peaks(traces: np.ndarray, std_channel: int, min_height: float, max_candidates: int):
+    pk = find_trace_peaks(traces[std_channel], min_height=min_height)
+    if len(pk.scan) == 0:
+        return np.zeros(0), np.zeros(0), np.zeros(0)
+    scans, heights = pk.scan.astype(float), pk.height.astype(float)
+    others = [c for c in range(traces.shape[0]) if c != std_channel]
+    tall = heights > 2.0 * np.median(heights)
+    bad = np.zeros(len(scans), bool)
+    for k, s in enumerate(scans.astype(int)):
+        if not tall[k]:
+            continue
+        lo, hi = max(0, s - 2), s + 3
+        n_co = sum(traces[c, lo:hi].max() > 0.5 * heights[k] for c in others)
+        bad[k] = n_co >= 2
+    all_scans = scans[~bad]
+    scans, heights = scans[~bad], heights[~bad]
+    if len(heights) > 5:
+        ref = np.median(np.sort(heights)[-max_candidates:])
+        keep = heights <= 4.0 * ref
+        scans, heights = scans[keep], heights[keep]
+    if len(scans) > max_candidates:
+        top = np.sort(np.argsort(heights)[-max_candidates:])
+        scans, heights = scans[top], heights[top]
+    return scans, heights, all_scans
+
+
+def match_ladder(cand: np.ndarray, sizes: Sequence[float], max_end_skip: int = 4,
+                 skip_penalty: float = 4.0, sigma: float = 0.06):
+    """Dynamic programming assignment of ladder sizes to candidate scans."""
+    x = np.asarray(cand, float)
+    s = np.asarray(sizes, float)
+    M, K = len(x), len(s)
+    if M < 4 or K < 4:
+        return np.zeros(0), np.zeros(0)
+    INF = 1e18
+    dx = x[None, :] - x[:, None]
+    valid = dx > 0
+    logdx = np.where(valid, np.log(np.where(valid, dx, 1.0)), 0.0)
+    cost = np.full((M, M), INF)
+    best_total, best_end = INF, None
+    back: List[np.ndarray] = [None] * K
+    layers: List[np.ndarray] = [None] * K
+    for k in range(1, K):
+        if k - 1 <= max_end_skip:
+            init = np.where(valid.T, skip_penalty * (k - 1), INF)
+            new_start = init < cost
+            cost = np.where(new_start, init, cost)
+            if back[k] is not None:
+                back[k] = np.where(new_start, -1, back[k])
+            else:
+                back[k] = np.full((M, M), -1)
+        layers[k] = cost
+        if k >= K - 1 - max_end_skip:
+            j, i = np.unravel_index(np.argmin(cost), cost.shape)
+            tot = cost[j, i] + skip_penalty * (K - 1 - k)
+            if tot < best_total:
+                best_total, best_end = tot, (k, j, i)
+        if k == K - 1:
+            break
+        lr1 = logdx - np.log(s[k] - s[k - 1])
+        lr2 = logdx - np.log(s[k + 1] - s[k])
+        step = np.minimum(((lr2[:, None, :] - lr1.T[:, :, None]) / sigma) ** 2, 25.0)
+        step = np.where(valid.T[:, :, None] & valid[:, None, :], step, INF)
+        tot = cost[:, :, None] + step
+        arg = np.argmin(tot, axis=1)
+        newc = np.take_along_axis(tot, arg[:, None, :], axis=1)[:, 0, :]
+        cost = np.minimum(newc.T, INF)
+        back[k + 1] = arg.T
+    if best_end is None or best_total >= INF / 2:
+        return np.zeros(0), np.zeros(0)
+    k, j, i = best_end
+    path = [(k, j), (k - 1, i)]
+    while True:
+        kk, jj = path[-2]
+        _, ii = path[-1]
+        prev = back[kk][jj, ii]
+        if prev < 0:
+            break
+        path.append((kk - 2, prev))
+    path = path[::-1]
+    return x[[p[1] for p in path]], s[[p[0] for p in path]]
+
+
+def size_sample(traces: np.ndarray, std_channel: int, sizes: Sequence[float],
+                method: str = "local_southern", min_height: float = 50.0) -> SizingResult:
+    """Detect, match and calibrate the internal size standard of one sample."""
+    sizes = sorted(float(v) for v in sizes)
+    cand, _, all_peaks = _candidate_peaks(
+        traces, std_channel, min_height, max_candidates=max(3 * len(sizes), 30)
+    )
+    ms, sz = match_ladder(cand, sizes)
+    if len(ms) >= 5:
+        ms, sz = refine_match(ms, sz, all_peaks, sizes)
+    res = SizingResult(ms, sz, method, candidate_scans=all_peaks)
+    res.unmatched_sizes = [v for v in sizes if v not in set(sz.tolist())]
+    if res.ok:
+        res.sq = sizing_quality(ms, sz, sizes)
+    return res
+
+
+def resize_manual(scans: Sequence[float], sizes: Sequence[float], ladder: Sequence[float],
+                  method: str = "local_southern") -> SizingResult:
+    """Sizing from a user-edited ladder assignment (Size Match Editor)."""
+    order = np.argsort(scans)
+    x, s = np.asarray(scans, float)[order], np.asarray(sizes, float)[order]
+    res = SizingResult(x, s, method, manual=True)
+    res.unmatched_sizes = [v for v in ladder if v not in set(s.tolist())]
+    if res.ok:
+        res.sq = sizing_quality(x, s, ladder)
+    return res
