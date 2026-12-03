@@ -1,10 +1,9 @@
-"""Reader for Applied Biosystems ABIF files (.fsa, .hid, .ab1).
+"""Reader for capillary-electrophoresis trace files (.fsa, .hid, .ab1).
 
-Implements the directory structure described in Applied Biosystems'
-"ABIF File Format Specification" (2006, revised 2009). Files are opened
-read-only and are never modified.
+Implements the binary directory structure of standard .fsa / .ab1 trace files.
+Files are opened strictly read-only and are never modified.
 
-Only the tags needed for fragment analysis are decoded eagerly; trace
+Only the metadata tags needed for fragment analysis are decoded eagerly; trace
 arrays are decoded on request, so header-only scans of large archives
 are cheap.
 """
@@ -40,7 +39,7 @@ _NUMERIC = {
 RAW_TAGS = [("DATA", 1), ("DATA", 2), ("DATA", 3), ("DATA", 4), ("DATA", 105), ("DATA", 106)]
 ANALYSED_TAGS = [("DATA", 9), ("DATA", 10), ("DATA", 11), ("DATA", 12), ("DATA", 205), ("DATA", 206)]
 
-# Conventional GeneMapper dye colour names by channel position
+# Conventional capillary-electrophoresis dye colour names by channel position
 DYE_COLOURS = ["blue", "green", "yellow", "red", "orange", "purple"]
 
 

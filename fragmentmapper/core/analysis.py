@@ -1,7 +1,6 @@
 """Analysis pipeline: preprocessing -> sizing -> peak detection -> allele calls.
 
-Quality flags (own rule set, inspired by but not identical to GeneMapper's
-Process Quality Values):
+Quality flags (open-source rule set for Sizing Quality and Genotype Quality):
   SQ  sizing quality below threshold      OB  peak outside any bin ('?')
   LP  allele peak below min height        HB  heterozygote imbalance
   XP  more candidate peaks than ploidy    SP  saturated (off-scale) peak
@@ -95,7 +94,7 @@ class MarkerCall:
     def allele_names(self, ploidy: int = 2) -> List[str]:
         names = [a.allele for a in self.alleles]
         if len(names) == 1 and ploidy >= 2:
-            names = names * 2  # homozygote shown as A/A, as in GeneMapper
+            names = names * 2  # diploid homozygote shown as A/A
         return names
 
     def to_dict(self):

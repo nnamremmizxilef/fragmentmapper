@@ -90,7 +90,7 @@ class MainWindow(QMainWindow):
         act(f, "Add Folder to Project...", self.add_folder)
         f.addSeparator()
         act(f, "Import Folder into Archive (Bulk)...", self.bulk_import)
-        act(f, "Import GeneMapper Genotypes Table (Historical)...", self.import_gm_table)
+        act(f, "Import Historical Genotypes Table...", self.import_historical_table)
         f.addSeparator()
         self.a_export = act(f, "Export Genotypes Table...", self.export_table, "Ctrl+E", "export")
         act(f, "Export Sample Files (Original .fsa)...", self.export_fsa)
@@ -132,7 +132,7 @@ class MainWindow(QMainWindow):
 
         tb.addAction(self.a_add)
 
-        # Prominent emerald Analyze button (familiar GeneMapper green action)
+        # Prominent emerald Analyze button
         self.btn_analyse = QToolButton()
         self.btn_analyse.setObjectName("AnalyzeToolBtn")
         self.btn_analyse.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -202,7 +202,7 @@ class MainWindow(QMainWindow):
         btn_demo = QPushButton("Load Demo Project")
         btn_demo.setToolTip(
             "Generate an offline 8-sample microsatellite demo project with mock .fsa traces, "
-            "panels/bins, QC edge cases, and historical GeneMapper calls (Ctrl+Shift+D)"
+            "panels/bins, QC edge cases, and historical reference calls (Ctrl+Shift+D)"
         )
         btn_demo.clicked.connect(self.load_demo)
         dl.addWidget(btn_demo)
@@ -393,7 +393,7 @@ class MainWindow(QMainWindow):
                 f"panel <b>{info['panel_name']}</b>).<br><br>"
                 "Included scenarios to explore:<br>"
                 "• <b>A01–A02:</b> Clean heterozygote &amp; homozygote diploid calls<br>"
-                "• <b>A03:</b> Historical GeneMapper mismatch (<i>Genotypes &rarr; Mismatches vs. Historical</i>)<br>"
+                "• <b>A03:</b> Historical reference mismatch (<i>Genotypes &rarr; Mismatches vs. Historical</i>)<br>"
                 "• <b>A04:</b> Novel off-bin microvariant (<code>?</code>) for manual scoring practice<br>"
                 "• <b>A05–A06:</b> Low RFU, heterozygote imbalance &amp; saturated pull-up flags<br>"
                 "• <b>A07–A08:</b> Positive &amp; Negative (water blank) controls<br><br>"
@@ -448,7 +448,7 @@ class MainWindow(QMainWindow):
             self,
             "Add Sample Files",
             self.ar.setting("last_dir", ""),
-            "ABI Sample Files (*.fsa *.hid);;All Files (*)",
+            "Electropherogram Trace Files (*.fsa *.hid);;All Files (*)",
         )
         if files:
             self.ar.set_setting("last_dir", os.path.dirname(files[0]))
@@ -673,9 +673,9 @@ class MainWindow(QMainWindow):
             ),
         )
 
-    def import_gm_table(self):
+    def import_historical_table(self):
         f, _ = QFileDialog.getOpenFileName(
-            self, "GeneMapper Genotypes Table", "", "Tab-Delimited Text (*.txt *.tsv);;All Files (*)"
+            self, "Import Historical Genotypes Table", "", "Tab-Delimited Text (*.txt *.tsv);;All Files (*)"
         )
         if not f:
             return
@@ -728,7 +728,7 @@ class MainWindow(QMainWindow):
             self,
             "Sample Files Exported",
             f"{n} unmodified sample file(s) copied.\n\n"
-            "Original ABIF files are never modified and can be re-imported directly into GeneMapper.",
+            "Original ABIF files are never modified and remain compatible with any ABIF-compliant software.",
         )
 
     def change_archive(self):
@@ -799,11 +799,11 @@ class MainWindow(QMainWindow):
         lay.addLayout(top)
 
         body = QLabel(
-            "• Reads Applied Biosystems ABIF (<code>.fsa</code>, <code>.hid</code>) files strictly read-only.<br>"
+            "• Reads ABIF (<code>.fsa</code>, <code>.hid</code>) trace files strictly read-only.<br>"
             "• Calibration: Local Southern (Elder &amp; Southern, 1983), cubic spline, and polynomial fits.<br>"
             "• High-capacity SQLite archive indexing tens to hundreds of thousands of historical traces.<br><br>"
-            "<span style='color:#64748B; font-size:11px;'>Not affiliated with or endorsed by Thermo Fisher Scientific. "
-            "GeneMapper, GeneScan, LIZ, and Applied Biosystems are trademarks of Thermo Fisher Scientific.</span>"
+            "<span style='color:#64748B; font-size:11px;'>Independent open-source software project, not affiliated "
+            "with or endorsed by any commercial instrument or software vendor.</span>"
         )
         body.setWordWrap(True)
         lay.addWidget(body)

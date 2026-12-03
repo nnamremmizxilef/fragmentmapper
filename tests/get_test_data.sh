@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads public ABIF/GeneMapper reference files used by the tests and screenshot generator.
+# Downloads public ABIF trace and panel/bin reference files used by the tests and screenshot generator.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p data

@@ -3,8 +3,8 @@
 Examples
 --------
   python -m fragmentmapper.cli analyse --panels Kit_Panels.txt --bins Kit_Bins.txt \
-      --panel MyPanel --std GS500LIZ -o genotypes.txt run1/*.fsa
-  python -m fragmentmapper.cli sizing --std GS600LIZ_v2 run1/*.fsa
+      --panel MyPanel --std "Standard_500(-250)_Orange" -o genotypes.txt run1/*.fsa
+  python -m fragmentmapper.cli sizing --std Standard_600_Orange run1/*.fsa
   python -m fragmentmapper.cli index --archive lab.sqlite /data/fsa_archive
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import sys
 
 from .core.abif import AbifFile
 from .core.analysis import AnalysisMethod, analyse_traces
-from .core.panels import load_genemapper_kit
+from .core.panels import load_panel_kit
 from .core.project import std_channel
 from .core.sizing import BUILTIN_SIZE_STANDARDS
 from .core.tables import write_genotype_table
@@ -32,7 +32,7 @@ def _std(args):
     if args.std_sizes:
         return [float(x) for x in args.std_sizes.split(",")], args.std_dye
     sizes = BUILTIN_SIZE_STANDARDS[args.std]
-    return sizes, ("orange" if "LIZ" in args.std else "red")
+    return sizes, ("orange" if "orange" in args.std.lower() else "red")
 
 
 def cmd_sizing(args):
@@ -47,7 +47,7 @@ def cmd_sizing(args):
 
 def cmd_analyse(args):
     sizes, dye = _std(args)
-    panels = {p.name: p for p in load_genemapper_kit(args.panels, args.bins)}
+    panels = {p.name: p for p in load_panel_kit(args.panels, args.bins)}
     if args.panel not in panels:
         sys.exit(f"panel {args.panel!r} not found; available: {', '.join(panels)}")
     panel = panels[args.panel]
@@ -110,7 +110,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):
-        p.add_argument("--std", default="GS500LIZ", choices=list(BUILTIN_SIZE_STANDARDS))
+        p.add_argument("--std", default="Standard_500_Orange", choices=list(BUILTIN_SIZE_STANDARDS))
         p.add_argument("--std-sizes", help="custom standard: comma-separated sizes (overrides --std)")
         p.add_argument("--std-dye", default="orange")
         p.add_argument(
@@ -124,7 +124,7 @@ def main(argv=None):
     common(p)
     p.set_defaults(fn=cmd_sizing)
 
-    p = sub.add_parser("analyse", help="call alleles and write a GeneMapper-style genotype table")
+    p = sub.add_parser("analyse", help="call alleles and write a tab-delimited genotype table")
     common(p)
     p.add_argument("--panels", required=True)
     p.add_argument("--bins")

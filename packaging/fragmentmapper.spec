@@ -89,7 +89,7 @@ if sys.platform == "darwin":
             "NSHighResolutionCapable": True,
             "CFBundleDocumentTypes": [
                 {
-                    "CFBundleTypeName": "ABI Fragment Analysis File",
+                    "CFBundleTypeName": "Capillary Electrophoresis Trace File",
                     "CFBundleTypeExtensions": ["fsa", "hid"],
                     "CFBundleTypeRole": "Viewer",
                 }

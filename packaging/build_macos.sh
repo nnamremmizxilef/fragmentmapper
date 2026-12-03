@@ -6,6 +6,12 @@ cd "$(dirname "$0")/.."
 VERSION="0.1.0"
 ARCH="$(uname -m)"
 
+if ! lipo -info /bin/ls >/dev/null 2>&1; then
+    echo "ERROR: macOS Xcode license has not been accepted yet (required by PyInstaller's lipo tool)."
+    echo "Please run once in Terminal:  sudo xcodebuild -license accept"
+    exit 1
+fi
+
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 if [ -x ".venv/bin/python" ]; then
     PYTHON_BIN=".venv/bin/python"
@@ -15,7 +21,9 @@ echo "==> Generating application icons..."
 "$PYTHON_BIN" packaging/make_icons.py
 
 echo "==> Ensuring PyInstaller is installed..."
-"$PYTHON_BIN" -m pip install -q "pyinstaller>=6.6" || uv pip install --python "$PYTHON_BIN" "pyinstaller>=6.6"
+if ! "$PYTHON_BIN" -c "import PyInstaller" >/dev/null 2>&1; then
+    "$PYTHON_BIN" -m pip install -q "pyinstaller>=6.6" || uv pip install --python "$PYTHON_BIN" "pyinstaller>=6.6"
+fi
 
 echo "==> Building FragmentMapper.app bundle..."
 "$PYTHON_BIN" -m PyInstaller packaging/fragmentmapper.spec --noconfirm --clean

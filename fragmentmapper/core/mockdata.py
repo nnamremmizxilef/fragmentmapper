@@ -1,10 +1,10 @@
 """Offline synthetic ABIF (.fsa) generator and 1-click Demo Project builder.
 
-Generates spec-compliant Applied Biosystems ABIF (.fsa) trace files on disk,
+Generates spec-compliant ABIF (.fsa) trace files on disk,
 a 4-dye 8-locus microsatellite multiplex panel with allele bins, 8 realistic
 samples (clean diploids, homozygotes, microvariant off-bin allele, low-signal /
 heterozygote imbalance, saturation + spectral pull-up, positive & negative
-controls), and historical GeneMapper reference calls for validation testing.
+controls), and historical reference calls for validation testing.
 """
 from __future__ import annotations
 
@@ -53,17 +53,17 @@ def write_abif_fsa(
     traces: np.ndarray,
     sample_name: str,
     well: str,
-    run_name: str = "WSL_DemoRun_2026_01",
+    run_name: str = "DemoRun_2026_01",
     container: str = "Plate_SSR_Demo01",
-    instrument: str = "ABI_3500xl_Demo",
+    instrument: str = "CE_Analyzer_Demo",
     run_date: Tuple[int, int, int] = (2026, 11, 28),
     run_time: Tuple[int, int, int] = (10, 15, 0),
     offscale_scans: Sequence[int] = (),
 ) -> str:
-    """Write a valid 5-dye Applied Biosystems ABIF v1.01 (.fsa) file."""
+    """Write a valid 5-dye capillary-electrophoresis (.fsa) trace file."""
     n_dyes, n_scans = traces.shape
     raw_tags = [1, 2, 3, 4, 105, 106][:n_dyes]
-    dye_labels = ["6-FAM", "VIC", "NED", "PET", "LIZ", "SID"][:n_dyes]
+    dye_labels = ["Blue", "Green", "Yellow", "Red", "Orange", "Purple"][:n_dyes]
 
     items: List[Tuple[bytes, int, int, int, int, bytes]] = []
 
@@ -77,15 +77,15 @@ def write_abif_fsa(
     for i, dname in enumerate(dye_labels, start=1):
         add("DyeN", i, *_pack_pstring(dname))
 
-    add("DySN", 1, *_pack_pstring("DS-33"))
-    add("StdF", 1, *_pack_pstring("GS500LIZ"))
+    add("DySN", 1, *_pack_pstring("5Dye_Set"))
+    add("StdF", 1, *_pack_pstring("Standard_500_Orange"))
     add("SpNm", 1, *_pack_pstring(sample_name))
     add("SMPL", 1, *_pack_pstring(sample_name))
     add("TUBE", 1, *_pack_pstring(well))
     add("RunN", 1, *_pack_pstring(run_name))
     add("CTNM", 1, *_pack_pstring(container))
     add("MCHN", 1, *_pack_pstring(instrument))
-    add("MODL", 1, *_pack_pstring("3500xl"))
+    add("MODL", 1, *_pack_pstring("CE_24Cap"))
     add("RUND", 1, _DATE, 4, 1, struct.pack(">hBB", *run_date))
     add("RUNT", 1, _TIME, 4, 1, struct.pack(">BBBB", run_time[0], run_time[1], run_time[2], 0))
     add("SCAN", 1, _LONG, 4, 1, struct.pack(">i", n_scans))
@@ -200,8 +200,8 @@ def _synthesise_sample_traces(
         primer_flash = (420.0 if ch < 4 else 260.0) * np.exp(-0.5 * ((x - (980.0 + ch * 8)) / 24.0) ** 2)
         traces[ch] = np.maximum(0.0, drift + noise + primer_flash)
 
-    # Channel 4 (Orange): GS500 LIZ internal size standard (with realistic -1.7 nt anomaly on 250 bp)
-    for sz in BUILTIN_SIZE_STANDARDS["GS500LIZ"]:
+    # Channel 4 (Orange): 500-nt internal size standard (with realistic -1.75 nt anomaly on 250 bp)
+    for sz in BUILTIN_SIZE_STANDARDS["Standard_500_Orange"]:
         eff_sz = sz - 1.75 if sz == 250 else float(sz)
         sc = _scan_of_bp(eff_sz, scan_shift)
         h = rng.uniform(680.0, 920.0)
@@ -252,7 +252,7 @@ def load_demo_project(archive: Archive, demo_dir: Optional[str] = None) -> dict:
 
     rng = np.random.default_rng(20261203)
 
-    # 8 instructive samples covering every technician workflow scenario
+    # 8 instructive samples covering every routine laboratory scoring scenario
     sample_defs = [
         (
             "Demo_A01_Beech_001.fsa",
@@ -390,7 +390,7 @@ def load_demo_project(archive: Archive, demo_dir: Optional[str] = None) -> dict:
     existing = archive.con.execute("SELECT id FROM projects WHERE name=?", (DEMO_PROJECT_NAME,)).fetchone()
     if existing:
         archive.delete_project(existing["id"])
-    archive.con.execute("DELETE FROM historical_calls WHERE source='Demo_GeneMapper_Historical.txt'")
+    archive.con.execute("DELETE FROM historical_calls WHERE source='Demo_Historical_Calls.txt'")
     archive.con.commit()
 
     pid = archive.create_project(DEMO_PROJECT_NAME)
@@ -416,7 +416,7 @@ def load_demo_project(archive: Archive, demo_dir: Optional[str] = None) -> dict:
         pid,
         [x[0] for x in sids_and_types],
         panel=DEMO_PANEL_NAME,
-        size_standard="GS500(-250)LIZ",
+        size_standard="Standard_500(-250)_Orange",
         method="Microsatellite Default",
     )
     for sid, stype, *_ in sids_and_types:
@@ -425,7 +425,7 @@ def load_demo_project(archive: Archive, demo_dir: Optional[str] = None) -> dict:
 
     ProjectAnalyser(archive).analyse_project(pid)
 
-    # Seed historical GeneMapper calls for samples A01..A03, with 1 intentional historical mismatch on A03 Paab_03
+    # Seed historical reference calls for samples A01..A03, with 1 intentional historical mismatch on A03 Paab_03
     hist_rows = []
     for _sid, _stype, fname, sname, gcalls in sids_and_types[:3]:
         for mname, peaks_spec in gcalls.items():
@@ -445,10 +445,10 @@ def load_demo_project(archive: Archive, demo_dir: Optional[str] = None) -> dict:
                     "heights": [f"{h:.0f}" for _bp, h in peaks_spec],
                 }
             )
-    archive.import_historical(hist_rows, "Demo_GeneMapper_Historical.txt")
+    archive.import_historical(hist_rows, "Demo_Historical_Calls.txt")
 
     archive.set_setting("default_panel", DEMO_PANEL_NAME)
-    archive.set_setting("default_std", "GS500(-250)LIZ")
+    archive.set_setting("default_std", "Standard_500(-250)_Orange")
     archive.set_setting("default_method", "Microsatellite Default")
 
     return {

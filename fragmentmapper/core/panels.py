@@ -1,8 +1,7 @@
-"""Marker panels and allele bins, with GeneMapper text import/export.
+"""Marker panels and allele bins, with standard tab-delimited text import/export.
 
-GeneMapper exports panels as '<Kit>_Panels.txt' and bin sets as
-'<Kit>_Bins.txt' (Thermo Fisher, GeneMapper troubleshooting notes). The
-column layout handled here follows real exported files distributed with the
+Supports standard '<Kit>_Panels.txt' and '<Kit>_Bins.txt' tab-delimited kit
+definitions distributed with public STR reference datasets such as the
 seqinr R package (Charif & Lobry 2007).
 """
 from __future__ import annotations
@@ -13,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional
 
 DYE_COLOURS = ["blue", "green", "yellow", "red", "orange", "purple"]
-# Publication-grade ggpubr / ABI dye palette (yellow/NED displayed as crisp charcoal, matching GeneMapper)
+# Publication-grade ggpubr dye palette (yellow channel displayed as crisp charcoal for contrast on white)
 DYE_HEX = {
     "blue": "#1D6FE8",
     "green": "#16A34A",
@@ -242,7 +241,7 @@ def write_bins(panels: List[Panel], path: str, binset: Optional[str] = None, kit
         fh.write("\r\n".join(rows) + "\r\n")
 
 
-def load_genemapper_kit(panels_path: str, bins_path: Optional[str] = None) -> List[Panel]:
+def load_panel_kit(panels_path: str, bins_path: Optional[str] = None) -> List[Panel]:
     panels = read_panels(panels_path)
     if bins_path:
         attach_bins(panels, read_bins(bins_path))

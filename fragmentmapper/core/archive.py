@@ -1,10 +1,10 @@
 """SQLite archive: sample index, projects, calls, audit trail, settings.
 
-Design: fluorescence traces are NOT stored in the database. Original FSA
+Design: fluorescence traces are NOT stored in the database. Original .fsa
 files stay where they are (or in a managed archive folder) and are read on
 demand; the database holds metadata, sizing, calls and the edit history.
 This keeps the database small enough to index hundreds of thousands of
-samples while the raw files remain usable by any ABI-compatible software.
+samples while keeping raw trace files untouched on disk.
 """
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ class Archive:
     def _seed_defaults(self):
         with self.con:
             for name, sizes in BUILTIN_SIZE_STANDARDS.items():
-                dye = "orange" if "LIZ" in name else "red"
+                dye = "orange" if "orange" in name.lower() else "red"
                 self.con.execute(
                     "INSERT OR IGNORE INTO size_standards VALUES (?,?,?)",
                     (name, dye, json.dumps(sizes)),
@@ -516,7 +516,7 @@ class Archive:
         return len(rows)
 
     def historical_for(self, file_name: str, sample_name: str = "") -> Dict[str, str]:
-        """Historical (e.g. GeneMapper) calls for one sample: {marker: 'A/B'}."""
+        """Previously scored historical calls for one sample: {marker: 'A/B'}."""
         stem = os.path.splitext(file_name)[0]
         rows = self.con.execute(
             """SELECT marker, alleles FROM historical_calls

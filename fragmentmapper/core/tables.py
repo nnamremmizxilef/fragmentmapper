@@ -1,9 +1,9 @@
-"""Genotype table import/export in GeneMapper-style tab-delimited text.
+"""Genotype table import/export in standard tab-delimited text format.
 
 Export columns: Sample File, Sample Name, Panel, Marker, Dye, Allele 1..n,
 Size 1..n, Height 1..n, Peak Area 1..n, GQ, Flags, Edited, Comments.
-Import is column-name driven (case-insensitive) so tables exported from
-GeneMapper with any column selection/order can be read, as long as they
+Import is column-name driven (case-insensitive) so historical genotype tables
+exported with any column selection/order can be read, as long as they
 contain 'Sample File' or 'Sample Name', 'Marker' and 'Allele 1'.
 """
 from __future__ import annotations

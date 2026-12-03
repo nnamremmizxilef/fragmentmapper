@@ -1,11 +1,10 @@
 """Render high-DPI annotated screenshots of FragmentMapper for README.md.
 
-Runs offscreen on real Identifiler .fsa test files (downloaded via tests/get_test_data.sh)
-and writes clean callout-annotated PNG images into docs/images/.
+Uses FragmentMapper's self-contained synthetic ForestSSR dataset (`mockdata.py`)
+so screenshots run 100% offline and contain zero third-party commercial kit names.
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tempfile
@@ -19,20 +18,18 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 
 from fragmentmapper.core.archive import Archive
-from fragmentmapper.core.panels import load_genemapper_kit
-from fragmentmapper.core.project import ProjectAnalyser
-from fragmentmapper.core.tables import read_genotype_table, write_genotype_table
+from fragmentmapper.core.mockdata import DEMO_PANEL_NAME, load_demo_project
+from fragmentmapper.core.panels import Bin, Marker, Panel
 from fragmentmapper.gui.library import LibraryManager
 from fragmentmapper.gui.main_window import MainWindow
 from fragmentmapper.gui.plotwindow import PlotWindow
 from fragmentmapper.gui.sizematch import SizeMatchEditor
 from fragmentmapper.gui.theme import apply_macos_pubr_theme
 
-DATA_DIR = os.path.join(ROOT, "tests", "data")
 OUT_DIR = os.path.join(ROOT, "docs", "images")
 
 
-def _badge_font(size: int = 15):
+def _badge_font(size: int = 14):
     for cand in (
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
@@ -73,71 +70,47 @@ def grab_annotated(widget: QWidget, out_path: str, callouts=()):
 
 
 def main():
-    if not os.path.isdir(DATA_DIR):
-        raise SystemExit("Run `bash tests/get_test_data.sh` before generating screenshots.")
     os.makedirs(OUT_DIR, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = os.path.join(tmpdir, "FragmentMapper_LabArchive.sqlite")
+        db_path = os.path.join(tmpdir, "FragmentMapper_Archive.sqlite")
         ar = Archive(db_path)
 
-        for kit_p, kit_b in (
-            ("AmpFLSTR_Panels_v1.txt", "AmpFLSTR_Bins_v1.txt"),
-            ("Promega_Panels_v1.txt", "Promega_Bins_v1.txt"),
+        # Add a couple of additional forest/ecology panels in the library tree for realism
+        for extra_name, extra_kit in (
+            ("Beech_SSR_PanelA", "WSL_Forest_Genetics"),
+            ("Spruce_Multiplex_B", "WSL_Forest_Genetics"),
+            ("Alpine_Flora_SSR1", "Ecology_Panels"),
         ):
-            for p in load_genemapper_kit(os.path.join(DATA_DIR, kit_p), os.path.join(DATA_DIR, kit_b)):
-                ar.save_panel(p)
+            ep = Panel(
+                name=extra_name,
+                kit=extra_kit,
+                markers=[
+                    Marker("Locus_01", "blue", 100.0, 160.0, 2, 0.10, "112,118", bins=[Bin("112", 112.0), Bin("118", 118.0)])
+                ],
+            )
+            ar.save_panel(ep)
 
-        ar.create_project("2025_Beech_SSR_Survey")
-        ar.create_project("2026_Spruce_Provenance")
-        pid = ar.create_project("Run_2026_12_Validation")
+        ar.create_project("2025_Beech_Provenance")
+        ar.create_project("2026_Spruce_Transect")
+        info = load_demo_project(ar)
+        pid = info["project_id"]
 
-        # Use the 4 genuine 5-dye ABI Identifiler .fsa runs from seqinr
-        sids = []
-        for fn in sorted(os.listdir(DATA_DIR)):
-            if fn.endswith(".fsa") and fn not in ("test.fsa", "samplefsa2ps.fsa"):
-                sid, _ = ar.add_file(os.path.join(DATA_DIR, fn))
-                if sid:
-                    sids.append(sid)
-
-        ar.add_to_project(
-            pid,
-            sids,
-            panel="Identifiler_v1",
-            size_standard="GS500(-250)LIZ",
-            method="Microsatellite Default",
-        )
-        ProjectAnalyser(ar).analyse_project(pid)
-
-        # Seed historical GeneMapper calls + one historical mismatch + one manual edit
-        calls = ar.project_calls(pid)
-        hist_file = os.path.join(tmpdir, "gm_historical.txt")
-        write_genotype_table(
-            [{**dict(r), **json.loads(r["call_json"]), "panel": r["panel"]} for r in calls],
-            hist_file,
-        )
-        hist_rows = read_genotype_table(hist_file)
-        for hr in hist_rows:
-            if hr["marker"] == "D21S11" and "FAC321" in hr["sample_file"]:
-                hr["alleles"] = ["29", "31.2"]  # illustrate historical mismatch row
-                break
-        ar.import_historical(hist_rows, "GeneMapper_v4_Export.txt")
-
-        fac_rows = [r for r in ar.project_samples(pid) if "FAC321" in r["file_name"]]
-        target_sid = fac_rows[0]["sample_id"]
-        mc = ar.get_call(pid, target_sid, "D8S1179")
+        # Illustrate one manual allele verification with comment on A01 Fsyl_02
+        samples = ar.project_samples(pid)
+        a01_sid = samples[0]["sample_id"]
+        mc = ar.get_call(pid, a01_sid, "Fsyl_02")
         if mc and mc.alleles:
-            mc.alleles[0].allele = "13"
             mc.alleles[0].edited = True
-            mc.comment = "Verified manual bin call"
-            ar.edit_call(pid, target_sid, "Identifiler_v1", mc, "rename allele")
+            mc.comment = "Verified control allele"
+            ar.edit_call(pid, a01_sid, DEMO_PANEL_NAME, mc, "verify allele")
 
         app = QApplication.instance() or QApplication(sys.argv[:1])
         apply_macos_pubr_theme(app)
 
         # 1. Main Window — Samples tab
         win = MainWindow(ar)
-        win.resize(1420, 680)
+        win.resize(1440, 690)
         win.open_project(pid)
         win.show()
         QApplication.processEvents()
@@ -146,17 +119,17 @@ def main():
             win,
             os.path.join(OUT_DIR, "01_samples_tab.png"),
             callouts=[
-                (1, 202, 232),   # Left Projects sidebar
+                (1, 202, 232),   # Left Projects sidebar + Load Demo Project
                 (2, 118, 42),    # Add Samples toolbar button
                 (3, 224, 42),    # Green Analyze button
-                (4, 1185, 290),  # Panel / Size Standard editable columns + Fill Down
+                (4, 1085, 290),  # Editable Panel & Size Standard columns + Fill Down
                 (5, 396, 152),   # Genotypes tab switch
             ],
         )
 
-        # 2. Electropherogram Viewer (ggpubr style, stacked 4 samples, zoomed on D8S1179)
-        pw = PlotWindow(ar, win.an, pid, win.sm.rows[:4], win.undo, marker="D8S1179")
-        pw.resize(1640, 820)
+        # 2. Electropherogram Viewer (ggpubr style, stacked 4 samples, zoomed on Fsyl_02 showing clean + off-bin '?')
+        pw = PlotWindow(ar, win.an, pid, win.sm.rows[:4], win.undo, marker="Fsyl_02")
+        pw.resize(1620, 820)
         pw.label_cb.setCurrentIndex(1)  # Allele + size
         pw.show()
         QApplication.processEvents()
@@ -167,20 +140,19 @@ def main():
                 (1, 232, 20),    # Dye channel pills
                 (2, 515, 20),    # Marker selector
                 (3, 815, 116),   # Marker header strip & allele bins
-                (4, 925, 165),   # Allele call pill above peak (blue = manually verified)
-                (5, 1510, 20),   # Export Figure button
+                (4, 710, 165),   # Allele call badge above peak
+                (5, 1480, 20),   # Navigation & Export Figure controls
             ],
         )
         pw.close()
 
-        # 3. Main Window — Genotypes tab (showing Historical, Match, Edited, and Comment columns clearly)
-        win.resize(1760, 680)
+        # 3. Main Window — Genotypes tab (showing Historical, Match, Edited, and Flagged rows)
+        win.resize(1760, 690)
         win.tabs.setCurrentIndex(1)
-        win.g_filter.setText("1_FAC321")
+        win.g_filter.setText("Paab_03")
         win.refresh_genotypes()
-        win.gv.sortByColumn(4, win.gv.horizontalHeader().sortIndicatorOrder().AscendingOrder)
-        win.gv.setColumnWidth(1, 175)
-        win.gv.setColumnWidth(2, 130)
+        win.gv.setColumnWidth(1, 210)
+        win.gv.setColumnWidth(2, 145)
         QApplication.processEvents()
         grab_annotated(
             win,
@@ -188,11 +160,11 @@ def main():
             callouts=[
                 (1, 610, 206),   # Instant filter bar
                 (2, 1450, 186),  # Flagged & Historical mismatch toggles
-                (3, 1460, 505),  # Pink Mismatch & Blue Manual-Edited rows with Historical comparison
+                (3, 1410, 322),  # Historical reference comparison & Mismatch highlight
             ],
         )
 
-        # 4. Size Match Editor (on genuine 5-dye ABI GS500 LIZ sample -> SQ 1.00!)
+        # 4. Size Match Editor (showing 500-nt Orange ladder + anomalous unlabelled 250 nt peak + ±0.5 nt band)
         sm = SizeMatchEditor(ar, win.an, pid, win.sm.rows)
         sm.resize(1260, 720)
         sm.list.setCurrentRow(0)
@@ -202,26 +174,26 @@ def main():
             sm,
             os.path.join(OUT_DIR, "04_size_match_editor.png"),
             callouts=[
-                (1, 725, 32),    # SQ 1.00 summary header
+                (1, 795, 32),    # SQ 1.00 calibration summary
                 (2, 835, 185),   # Matched ladder peaks (emerald triangles + fragment sizes)
                 (3, 835, 545),   # 4th-order polynomial residual curve inside ±0.5 nt green band
             ],
         )
         sm.close()
 
-        # 5. Panel & Method Manager (selecting Identifiler_v1!)
+        # 5. Panel & Method Manager (selecting ForestSSR_Multiplex_v1!)
         lm = LibraryManager(ar, lambda: pid, tab=0)
         lm.resize(1180, 720)
-        lm.pm._fill_tree("Identifiler_v1")
+        lm.pm._fill_tree(DEMO_PANEL_NAME)
         lm.show()
         QApplication.processEvents()
         grab_annotated(
             lm,
             os.path.join(OUT_DIR, "05_panel_manager.png"),
             callouts=[
-                (1, 290, 64),    # Import GeneMapper Panels + Bins
-                (2, 185, 305),   # Kit / Panel tree (Identifiler_v1 selected)
-                (3, 730, 195),   # Editable multi-dye Markers table
+                (1, 240, 64),    # Import Panels + Bins (.txt)
+                (2, 205, 250),   # Kit / Panel tree (ForestSSR_Multiplex_v1)
+                (3, 730, 215),   # Editable multi-dye Markers table
                 (4, 835, 635),   # Shift Bins & Auto-Bin actions
             ],
         )

@@ -18,7 +18,6 @@ unit-tests:
     - pip install --upgrade pip
     - pip install -r requirements.txt pytest pillow
   script:
-    - bash tests/get_test_data.sh
     - python -m pytest -q tests
 
 # Optional standalone installer jobs (run automatically on version tags v* or manually from GitLab UI)

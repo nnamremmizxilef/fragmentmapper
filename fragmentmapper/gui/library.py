@@ -70,13 +70,13 @@ class PanelManager(QWidget):
         lay.setSpacing(10)
 
         bl = QHBoxLayout()
-        b_imp = QPushButton("Import GeneMapper Panels + Bins...")
+        b_imp = QPushButton("Import Panels + Bins (.txt)...")
         b_imp.setObjectName("PrimaryButton")
-        b_imp.clicked.connect(self.import_gm)
+        b_imp.clicked.connect(self.import_kit)
         bl.addWidget(b_imp)
 
         for text, fn in (
-            ("Export GeneMapper Panels + Bins...", self.export_gm),
+            ("Export Panels + Bins (.txt)...", self.export_kit),
             ("New Panel", self.new_panel),
             ("Delete Panel", self.delete_panel),
         ):
@@ -292,14 +292,14 @@ class PanelManager(QWidget):
         m.bins.sort(key=lambda x: x.size)
         self._save()
 
-    def import_gm(self):
-        pf, _ = QFileDialog.getOpenFileName(self, "GeneMapper Panels File", "", "Text (*.txt);;All (*)")
+    def import_kit(self):
+        pf, _ = QFileDialog.getOpenFileName(self, "Import Panels File (*_Panels.txt)", "", "Text (*.txt);;All (*)")
         if not pf:
             return
         guess = pf.replace("_Panels", "_Bins").replace("_panels", "_bins")
         bf, _ = QFileDialog.getOpenFileName(
             self,
-            "GeneMapper Bins File (Cancel if None)",
+            "Import Bins File (*_Bins.txt, Cancel if None)",
             guess if os.path.exists(guess) else os.path.dirname(pf),
             "Text (*.txt);;All (*)",
         )
@@ -328,7 +328,7 @@ class PanelManager(QWidget):
             f"Imported {len(panels)} panel(s), {sum(len(p.markers) for p in panels)} markers, and {nb} allele bins.",
         )
 
-    def export_gm(self):
+    def export_kit(self):
         if not self.cur:
             return
         kit_panels = [p for p in self.panels.values() if p.kit == self.cur.kit]
@@ -474,7 +474,7 @@ class SizeStandardEditor(QWidget):
         form.addWidget(b, alignment=Qt.AlignLeft)
         tip = QLabel(
             "<span style='color:#475569;'>Tip: To exclude fragments masked by primer peaks or showing anomalous "
-            "mobility (e.g. the 250 nt fragment in GS500), edit the list and save under a new name.</span>"
+            "mobility (e.g. the 250 nt fragment in 500-nt ladders), edit the list and save under a new name.</span>"
         )
         tip.setWordWrap(True)
         form.addWidget(tip)

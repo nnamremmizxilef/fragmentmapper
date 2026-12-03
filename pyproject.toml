@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fragmentmapper"
 version = "0.1.0"
-description = "Open-source fragment analysis and microsatellite genotyping (ABIF .fsa/.hid), cross-platform desktop application"
+description = "Open-source capillary-electrophoresis fragment analysis and microsatellite genotyping (.fsa/.hid), cross-platform desktop application"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

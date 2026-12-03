@@ -8,7 +8,7 @@ changes in local migration rate (scans per nucleotide) between successive
 ladder intervals, which in capillary electrophoresis vary slowly with
 fragment length. Leading/trailing fragments may be left unmatched (primer
 peak masking, short run times) at a fixed penalty. This algorithm is our
-own design; it is not the proprietary GeneMapper algorithm.
+own open-source design.
 
 Calibration methods
 -------------------
@@ -16,7 +16,7 @@ local_southern : reciprocal relation L = L0 + c / (m - m0), fitted exactly
     through three neighbouring standards, averaging the curve from the two
     standards below + one above with the curve from one below + two above
     (Elder & Southern 1983, Anal. Biochem. 128:227-231; Southern 1979,
-    Anal. Biochem. 100:319-323). Commonly used option in GeneScan/GeneMapper.
+    Anal. Biochem. 100:319-323). Standard method in capillary fragment analysis.
 cubic_spline   : interpolating cubic spline through the standards.
 poly2 / poly3  : global least-squares polynomials of order 2 or 3.
 """
@@ -30,14 +30,14 @@ from scipy.interpolate import CubicSpline
 
 from .peaks import find_trace_peaks
 
-# Fragment lists verified against Thermo Fisher product documentation.
+# Common internal size-standard fragment length definitions (nt).
 BUILTIN_SIZE_STANDARDS = {
-    "GS500LIZ": [35, 50, 75, 100, 139, 150, 160, 200, 250, 300, 340, 350, 400, 450, 490, 500],
-    # 250 nt fragment is often excluded because it migrates anomalously
-    "GS500(-250)LIZ": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
-    "GS500ROX": [35, 50, 75, 100, 139, 150, 160, 200, 250, 300, 340, 350, 400, 450, 490, 500],
-    "GS500(-250)ROX": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
-    "GS600LIZ_v2": [
+    "Standard_500_Orange": [35, 50, 75, 100, 139, 150, 160, 200, 250, 300, 340, 350, 400, 450, 490, 500],
+    # 250 nt fragment is frequently excluded when showing mobility shift
+    "Standard_500(-250)_Orange": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
+    "Standard_500_Red": [35, 50, 75, 100, 139, 150, 160, 200, 250, 300, 340, 350, 400, 450, 490, 500],
+    "Standard_500(-250)_Red": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
+    "Standard_600_Orange": [
         20, 40, 60, 80, 100, 114, 120, 140, 160, 180, 200, 214, 220, 240, 250, 260,
         280, 300, 314, 320, 340, 360, 380, 400, 414, 420, 440, 460, 480, 500, 514,
         520, 540, 560, 580, 600,
@@ -161,7 +161,7 @@ class Calibrator:
 
 
 def sizing_quality(scans: np.ndarray, sizes: np.ndarray, ladder: Sequence[float]) -> float:
-    """Sizing quality on a 0..1 scale (own definition, NOT GeneMapper's SQ)."""
+    """Sizing quality on a 0..1 scale (coverage * polynomial-fit smoothness)."""
     n = len(scans)
     if n < 6:
         return 0.0
