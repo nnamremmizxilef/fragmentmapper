@@ -17,6 +17,7 @@ from fragmentmapper.cli import main as cli_main
 from fragmentmapper.core.abif import AbifFile
 from fragmentmapper.core.analysis import AnalysisMethod, analyse_traces, auto_bins
 from fragmentmapper.core.archive import Archive
+from fragmentmapper.core.mockdata import DEMO_PANEL_NAME, DEMO_PROJECT_NAME, load_demo_project
 from fragmentmapper.core.panels import load_genemapper_kit, write_bins, write_panels
 from fragmentmapper.core.project import ProjectAnalyser
 from fragmentmapper.core.sizing import BUILTIN_SIZE_STANDARDS, Calibrator, _southern3, size_sample
@@ -158,3 +159,26 @@ def test_cli_analyse(tmp_path):
     )
     rows = read_genotype_table(str(out))
     assert len(rows) == 16
+
+
+def test_mock_demo_project_offline(tmp_path):
+    ar = Archive(str(tmp_path / "demo.sqlite"))
+    info = load_demo_project(ar)
+    assert info["project_name"] == DEMO_PROJECT_NAME
+    assert info["panel_name"] == DEMO_PANEL_NAME
+    assert info["n_samples"] == 8
+    samples = ar.project_samples(info["project_id"])
+    assert len(samples) == 8
+    assert all(s["status"] == "pass" for s in samples)
+    calls = ar.project_calls(info["project_id"])
+    assert len(calls) == 64
+    # Verify expected demo scenarios: clean calls, OB microvariant, SP saturation, NC blank, historical mismatch
+    flags_all = [c["flags"] for c in calls]
+    assert any("OB" in f for f in flags_all)
+    assert any("SP" in f for f in flags_all)
+    assert any("NC" in f for f in flags_all)
+    hist_a03 = ar.historical_for("Demo_A03_Spruce_003.fsa")
+    assert hist_a03["Paab_03"] == "126/138"
+    # Re-running load_demo_project refreshes idempotently without duplicating samples
+    info2 = load_demo_project(ar)
+    assert len(ar.project_samples(info2["project_id"])) == 8

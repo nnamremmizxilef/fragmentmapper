@@ -10,6 +10,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from fragmentmapper.core.archive import Archive
+from fragmentmapper.core.mockdata import load_demo_project
 from fragmentmapper.core.panels import load_genemapper_kit
 from fragmentmapper.core.project import ProjectAnalyser
 from fragmentmapper.gui.library import LibraryManager
@@ -74,4 +75,21 @@ def test_gui_end_to_end(tmp_path, qapp):
     qapp.processEvents()
     assert lm.pm.mt.rowCount() > 0
     lm.close()
+    win.close()
+
+
+def test_gui_demo_project_offline(tmp_path, qapp):
+    ar = Archive(str(tmp_path / "gui_demo.sqlite"))
+    info = load_demo_project(ar)
+    win = MainWindow(ar)
+    win.open_project(info["project_id"])
+    qapp.processEvents()
+    assert win.sm.rowCount() == 8
+    assert win.gm.rowCount() == 64
+    # Verify historical mismatch row is detected in GenotypesModel
+    assert any(r["match"] == "Mismatch" for r in win.gm.rows)
+    pw = PlotWindow(ar, win.an, info["project_id"], win.sm.rows[:4], win.undo, marker="Fsyl_02")
+    qapp.processEvents()
+    assert len(pw.panes) == 4
+    pw.close()
     win.close()

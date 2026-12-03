@@ -93,6 +93,18 @@ def cmd_index(args):
         )
 
 
+def cmd_demo(args):
+    from .core.archive import Archive
+    from .core.mockdata import load_demo_project
+
+    ar = Archive(args.archive)
+    info = load_demo_project(ar, args.fsa_dir)
+    print(
+        f"Demo project {info['project_name']!r} ({info['n_samples']} samples, panel {info['panel_name']!r}) "
+        f"written to {args.archive} (traces in {info['demo_dir']})"
+    )
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="fragmentmapper-cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -126,6 +138,11 @@ def main(argv=None):
     p.add_argument("--archive", required=True)
     p.add_argument("folders", nargs="+")
     p.set_defaults(fn=cmd_index)
+
+    p = sub.add_parser("demo", help="generate an offline demo project with synthetic .fsa mock data")
+    p.add_argument("--archive", required=True, help="target SQLite archive path")
+    p.add_argument("--fsa-dir", default=None, help="optional directory for generated mock .fsa files")
+    p.set_defaults(fn=cmd_demo)
 
     args = ap.parse_args(argv)
     args.fn(args)

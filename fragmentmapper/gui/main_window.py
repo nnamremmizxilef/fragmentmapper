@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..core.archive import Archive
+from ..core.mockdata import load_demo_project
 from ..core.project import ProjectAnalyser
 from ..core.tables import read_genotype_table, write_genotype_table
 from .common import Worker, app_icon, app_pixmap, icon
@@ -81,6 +82,7 @@ class MainWindow(QMainWindow):
 
         f = mb.addMenu("&File")
         act(f, "New Project...", self.new_project, "Ctrl+N")
+        act(f, "Load Demo Project (Mock Data)", self.load_demo, "Ctrl+Shift+D", "plot")
         act(f, "Rename Project...", self.rename_project)
         act(f, "Delete Project...", self.delete_project)
         f.addSeparator()
@@ -196,6 +198,14 @@ class MainWindow(QMainWindow):
         btn_new.setObjectName("PrimaryButton")
         btn_new.clicked.connect(self.new_project)
         dl.addWidget(btn_new)
+
+        btn_demo = QPushButton("Load Demo Project")
+        btn_demo.setToolTip(
+            "Generate an offline 8-sample microsatellite demo project with mock .fsa traces, "
+            "panels/bins, QC edge cases, and historical GeneMapper calls (Ctrl+Shift+D)"
+        )
+        btn_demo.clicked.connect(self.load_demo)
+        dl.addWidget(btn_demo)
 
         ar_card = QFrame()
         ar_card.setObjectName("ArchiveCard")
@@ -367,6 +377,30 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "New Project", str(e))
                 return
             self.open_project(pid)
+
+    def load_demo(self):
+        def job(_cb):
+            return load_demo_project(self.ar)
+
+        def done(info):
+            self.an.reload_library()
+            self.refresh_projects()
+            self.open_project(info["project_id"])
+            QMessageBox.information(
+                self,
+                "Demo Project Loaded",
+                f"Loaded <b>{info['project_name']}</b> ({info['n_samples']} synthetic ABIF <code>.fsa</code> samples, "
+                f"panel <b>{info['panel_name']}</b>).<br><br>"
+                "Included scenarios to explore:<br>"
+                "• <b>A01–A02:</b> Clean heterozygote &amp; homozygote diploid calls<br>"
+                "• <b>A03:</b> Historical GeneMapper mismatch (<i>Genotypes &rarr; Mismatches vs. Historical</i>)<br>"
+                "• <b>A04:</b> Novel off-bin microvariant (<code>?</code>) for manual scoring practice<br>"
+                "• <b>A05–A06:</b> Low RFU, heterozygote imbalance &amp; saturated pull-up flags<br>"
+                "• <b>A07–A08:</b> Positive &amp; Negative (water blank) controls<br><br>"
+                "Double-click any row in <b>Samples</b> or <b>Genotypes</b> to inspect the electropherograms.",
+            )
+
+        self._run(job, "Generating mock .fsa traces & scoring demo project...", done)
 
     def rename_project(self):
         if self.pid is None:

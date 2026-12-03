@@ -45,6 +45,16 @@ If you downloaded or cloned this folder directly onto a Mac or Windows PC with P
 - **On macOS:** Double-click **`Start_FragmentMapper_Mac.command`** in the `fragmentmapper` folder. *(First launch automatically sets up a local environment in ~20 seconds, then opens FragmentMapper.)*
 - **On Windows:** Double-click **`Start_FragmentMapper_Windows.bat`** in the `fragmentmapper` folder.
 
+### Try It Immediately Without Your Own `.fsa` Files (Built-in Mock Data)
+
+Once FragmentMapper opens, click **Load Demo Project** in the left sidebar (or choose **File &rarr; Load Demo Project (Mock Data)**, `Ctrl+Shift+D` / `Cmd+Shift+D`). Completely offline, FragmentMapper generates and scores **`Demo_Microsatellite_Run`** — an 8-locus, 4-dye microsatellite multiplex (`ForestSSR_Multiplex_v1`) with 8 synthetic ABIF `.fsa` trace files covering every routine scoring scenario:
+
+- **Wells `A01–A02`:** Clean diploid heterozygotes and homozygotes (`Pass`, `SQ 1.00`).
+- **Well `A03`:** Clean sample with an intentional **Historical GeneMapper mismatch** (`Paab_03`) for testing *Mismatches vs. Historical*.
+- **Well `A04`:** Novel **off-bin microvariant (`?`)** at `Fsyl_02` for practicing right-click manual allele assignment or bin creation.
+- **Wells `A05–A06`:** Low-RFU / heterozygote imbalance (`LP`, `HB`) and CCD saturation + spectral pull-up (`SP`) examples for QC review.
+- **Wells `A07–A08`:** `Positive Control` reference genotype and `Negative Control` water blank (`NC`).
+
 ---
 
 ## Quick Reference: GeneMapper &rarr; FragmentMapper
@@ -52,6 +62,7 @@ If you downloaded or cloned this folder directly onto a Mac or Windows PC with P
 | Task in GeneMapper | Equivalent in FragmentMapper | Shortcut |
 | :--- | :--- | :--- |
 | *File &rarr; New Project* | Left Sidebar &rarr; **+ New Project** (or *File &rarr; New Project...*) | `Ctrl+N` / `Cmd+N` |
+| *(Training / evaluation run)* | Left Sidebar &rarr; **Load Demo Project** (*File &rarr; Load Demo Project (Mock Data)*) | `Ctrl+Shift+D` / `Cmd+Shift+D` |
 | *File &rarr; Add Samples to Project* | Toolbar &rarr; **+ Add Samples** (or *File &rarr; Add Folder to Project...*) | `Ctrl+K` / `Cmd+K` |
 | Set *Panel*, *Size Standard*, *Method* + Fill Down | Click cell dropdowns in **Samples** tab, select column range &rarr; **Fill Down** | `Ctrl+D` / `Cmd+D` |
 | Green **Analyze** button | Green **&#9654; Analyze** button in toolbar | `Ctrl+R` / `Cmd+R` |
@@ -179,6 +190,9 @@ python -m fragmentmapper.cli sizing --std GS600LIZ_v2 run01/*.fsa
 
 # 3. Bulk-index historical .fsa directories into a SQLite archive
 python -m fragmentmapper.cli index --archive lab_archive.sqlite /Volumes/LabArchive/SSR_Runs
+
+# 4. Generate an offline demo archive + synthetic .fsa trace files
+python -m fragmentmapper.cli demo --archive demo.sqlite
 ```
 
 ### Building Standalone Installers Locally or via GitLab CI
