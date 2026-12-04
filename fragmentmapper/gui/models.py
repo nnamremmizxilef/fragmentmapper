@@ -12,16 +12,57 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import QBrush, QColor, QFont, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import QAbstractItemDelegate, QApplication, QComboBox, QStyledItemDelegate, QTableView
 
 from ..core.analysis import quality_class
 from ..core.archive import SAMPLE_TYPES, Archive
 from .common import dye_qcolor, status_icon
+from .theme import active_theme_tokens
 
 MISMATCH_BG = QColor("#FCEEEE")
 EDITED_BG = QColor("#EEF4FC")
 REVIEWED_BG = QColor("#F1F8F4")
+
+
+class EditSampleCellCommand(QUndoCommand):
+    """Undoable edit of a sample row's panel/standard/method/type/reviewed state (restoring sizing & status too)."""
+
+    def __init__(self, model: "SamplesModel", pid: int, sid: int, old_state: dict, new_state: dict, text: str):
+        super().__init__(text)
+        self.model = model
+        self.pid = pid
+        self.sid = sid
+        self.old_state = dict(old_state)
+        self.new_state = dict(new_state)
+
+    def _apply(self, state: dict):
+        self.model._apply_row_state(self.pid, self.sid, state)
+
+    def redo(self):
+        self._apply(self.new_state)
+
+    def undo(self):
+        self._apply(self.old_state)
+
+
+class EditGenotypeCommentCommand(QUndoCommand):
+    """Undoable edit of a marker comment in the Genotypes table."""
+
+    def __init__(self, model: "GenotypesModel", pid: int, sid: int, marker: str, old_val: str, new_val: str):
+        super().__init__(f"edit comment ({marker})")
+        self.model = model
+        self.pid = pid
+        self.sid = sid
+        self.marker = marker
+        self.old_val = old_val
+        self.new_val = new_val
+
+    def redo(self):
+        self.model._apply_comment(self.pid, self.sid, self.marker, self.new_val)
+
+    def undo(self):
+        self.model._apply_comment(self.pid, self.sid, self.marker, self.old_val)
 
 
 def _compare_values(va, vb) -> int:
@@ -88,9 +129,10 @@ class SamplesModel(QAbstractTableModel):
     }
     edited = Signal()
 
-    def __init__(self, archive: Archive):
+    def __init__(self, archive: Archive, undo_stack: Optional[QUndoStack] = None):
         super().__init__()
         self.ar = archive
+        self.undo_stack = undo_stack
         self.pid: Optional[int] = None
         self.rows: List[dict] = []
 
@@ -144,7 +186,7 @@ class SamplesModel(QAbstractTableModel):
             if c in (self.COL_REVIEWED, self.COL_WELL):
                 return int(Qt.AlignCenter)
         if role == Qt.BackgroundRole and r.get("reviewed"):
-            return QBrush(REVIEWED_BG)
+            return QBrush(QColor(str(active_theme_tokens()["row_reviewed"])))
         if role == Qt.DisplayRole:
             if c == 0:
                 st = r["status"] or "new"
@@ -179,6 +221,38 @@ class SamplesModel(QAbstractTableModel):
                 return "Mark sample as reviewed/edited (synced with Samples Plot)"
         return None
 
+    def _row_snapshot(self, r: dict) -> dict:
+        return {
+            "sample_type": r.get("sample_type") or "",
+            "panel": r.get("panel") or "",
+            "size_standard": r.get("size_standard") or "",
+            "method": r.get("method") or "",
+            "reviewed": int(bool(r.get("reviewed"))),
+            "status": r.get("status") or "new",
+            "sizing_json": r.get("sizing_json"),
+            "sq": r.get("sq"),
+            "manual": bool(r.get("manual")),
+        }
+
+    def _apply_row_state(self, pid: int, sid: int, state: dict):
+        db_fields = {
+            "sample_type": state["sample_type"],
+            "panel": state["panel"],
+            "size_standard": state["size_standard"],
+            "method": state["method"],
+            "reviewed": state["reviewed"],
+            "status": state["status"],
+            "sizing_json": state["sizing_json"],
+        }
+        self.ar.update_project_sample(pid, sid, **db_fields)
+        if self.pid == pid:
+            for row_i, r in enumerate(self.rows):
+                if r["sample_id"] == sid:
+                    r.update(state)
+                    self.dataChanged.emit(self.index(row_i, 0), self.index(row_i, self.columnCount() - 1))
+                    break
+        self.edited.emit()
+
     def setData(self, idx, value, role=Qt.EditRole):
         if not idx.isValid() or self.pid is None:
             return False
@@ -194,10 +268,14 @@ class SamplesModel(QAbstractTableModel):
                 rev = 1 if sval in ("1", "true", "yes", "reviewed", "checked", "x", "✓") else 0
             if int(bool(r.get("reviewed"))) == rev:
                 return False
-            r["reviewed"] = rev
-            self.ar.update_project_sample(self.pid, r["sample_id"], reviewed=rev)
-            self.dataChanged.emit(self.index(idx.row(), 0), self.index(idx.row(), self.columnCount() - 1))
-            self.edited.emit()
+            old_state = self._row_snapshot(r)
+            new_state = dict(old_state)
+            new_state["reviewed"] = rev
+            desc = "mark reviewed" if rev else "clear reviewed"
+            if self.undo_stack is not None:
+                self.undo_stack.push(EditSampleCellCommand(self, self.pid, r["sample_id"], old_state, new_state, desc))
+            else:
+                self._apply_row_state(self.pid, r["sample_id"], new_state)
             return True
 
         if role != Qt.EditRole or c not in self.EDITABLE:
@@ -206,18 +284,20 @@ class SamplesModel(QAbstractTableModel):
         value_str = "" if value is None else str(value)
         if (r.get(key) or "") == value_str:
             return False
-        r[key] = value_str
-        fields = {key: value_str}
+        old_state = self._row_snapshot(r)
+        new_state = dict(old_state)
+        new_state[key] = value_str
         if key == "size_standard":
-            fields["sizing_json"] = None
-            r["sq"] = None
-            r["manual"] = False
+            new_state["sizing_json"] = None
+            new_state["sq"] = None
+            new_state["manual"] = False
         if key != "sample_type":
-            fields["status"] = "new"
-            r["status"] = "new"
-        self.ar.update_project_sample(self.pid, r["sample_id"], **fields)
-        self.dataChanged.emit(self.index(idx.row(), 0), self.index(idx.row(), self.columnCount() - 1))
-        self.edited.emit()
+            new_state["status"] = "new"
+        desc = f"set {key.replace('_', ' ')}"
+        if self.undo_stack is not None:
+            self.undo_stack.push(EditSampleCellCommand(self, self.pid, r["sample_id"], old_state, new_state, desc))
+        else:
+            self._apply_row_state(self.pid, r["sample_id"], new_state)
         return True
 
     def set_reviewed_for_sid(self, sid: int, reviewed: bool):
@@ -278,8 +358,16 @@ class ComboDelegate(QStyledItemDelegate):
                         (model.mapToSource(model.index(r, col)).row(), model.mapToSource(model.index(r, col)).column())
                         for r in sel_proxy_rows
                     ]
-                    for sr, sc in src_targets:
-                        src_model.setData(src_model.index(sr, sc), val, Qt.EditRole)
+                    undo = getattr(src_model, "undo_stack", None)
+                    col_lbl = SamplesModel.COLS[col] if col < len(SamplesModel.COLS) else "cell"
+                    if undo is not None:
+                        undo.beginMacro(f"set {col_lbl} ({len(src_targets)} samples)")
+                    try:
+                        for sr, sc in src_targets:
+                            src_model.setData(src_model.index(sr, sc), val, Qt.EditRole)
+                    finally:
+                        if undo is not None:
+                            undo.endMacro()
                     return
                 for r in sel_proxy_rows:
                     model.setData(model.index(r, col), val, Qt.EditRole)
@@ -295,9 +383,10 @@ class GenotypesModel(QAbstractTableModel):
     BASE = ["Status", "Sample File", "Sample Name", "Panel", "Marker", "Dye"]
     TAIL = ["GQ", "Flags", "Historical", "Match", "Edited", "Comment"]
 
-    def __init__(self, archive: Archive, n_alleles: int = 2):
+    def __init__(self, archive: Archive, n_alleles: int = 2, undo_stack: Optional[QUndoStack] = None):
         super().__init__()
         self.ar = archive
+        self.undo_stack = undo_stack
         self.n = n_alleles
         self.pid = None
         self.rows: List[dict] = []
@@ -403,30 +492,48 @@ class GenotypesModel(QAbstractTableModel):
             v = self._value(r, name)
             return -1 if v is None else v
         if role == Qt.BackgroundRole:
+            tok = active_theme_tokens()
             if r["match"] == "Mismatch":
-                return QBrush(MISMATCH_BG)
+                return QBrush(QColor(str(tok["row_mismatch"])))
             if r["edited"]:
-                return QBrush(EDITED_BG)
+                return QBrush(QColor(str(tok["row_edited"])))
         if role == Qt.ForegroundRole:
+            dark = bool(active_theme_tokens()["dark"])
             if name == "Dye":
                 return QBrush(dye_qcolor(r["dye"]))
             if name == "Match" and r["match"] == "Mismatch":
-                return QBrush(QColor("#B91C1C"))
+                return QBrush(QColor("#F87171" if dark else "#B91C1C"))
             if name == "Match" and r["match"] == "Pass":
-                return QBrush(QColor("#15803D"))
+                return QBrush(QColor("#4ADE80" if dark else "#15803D"))
         return None
 
-    def setData(self, idx, value, role=Qt.EditRole):
-        if self.cols[idx.column()] != "Comment":
-            return False
-        r = self.rows[idx.row()]
-        r["comment"] = value
+    def _apply_comment(self, pid: int, sid: int, marker: str, value: str):
         with self.ar.con:
             self.ar.con.execute(
                 "UPDATE calls SET comment=? WHERE project_id=? AND sample_id=? AND marker=?",
-                (value, self.pid, r["sample_id"], r["marker"]),
+                (value, pid, sid, marker),
             )
-        self.dataChanged.emit(idx, idx)
+        if self.pid == pid:
+            c_idx = self.cols.index("Comment")
+            for row_i, r in enumerate(self.rows):
+                if r["sample_id"] == sid and r["marker"] == marker:
+                    r["comment"] = value
+                    idx = self.index(row_i, c_idx)
+                    self.dataChanged.emit(idx, idx)
+                    break
+
+    def setData(self, idx, value, role=Qt.EditRole):
+        if self.cols[idx.column()] != "Comment" or self.pid is None:
+            return False
+        r = self.rows[idx.row()]
+        new_val = "" if value is None else str(value)
+        old_val = r.get("comment") or ""
+        if new_val == old_val:
+            return False
+        if self.undo_stack is not None:
+            self.undo_stack.push(EditGenotypeCommentCommand(self, self.pid, r["sample_id"], r["marker"], old_val, new_val))
+        else:
+            self._apply_comment(self.pid, r["sample_id"], r["marker"], new_val)
         return True
 
 

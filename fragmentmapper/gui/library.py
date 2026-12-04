@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.analysis import AnalysisMethod, auto_bins
+from ..core.analysis import CALLING_MODES, AnalysisMethod, auto_bins
 from ..core.archive import Archive
 from ..core.panels import (
     DYE_COLOURS,
@@ -51,6 +51,7 @@ from ..core.panels import (
     write_bins,
     write_panels,
 )
+from ..core.peaks import BASELINE_METHODS, CROSSTALK_MODES
 from ..core.sizing import SIZING_METHODS
 from .common import app_icon, dye_qcolor
 
@@ -640,7 +641,8 @@ class SizeStandardEditor(QWidget):
 
         left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMaximumWidth(275)
+        self.list.setMinimumWidth(250)
+        self.list.setMaximumWidth(320)
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
         lb = QHBoxLayout()
@@ -735,7 +737,8 @@ class MethodEditor(QWidget):
 
         left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMaximumWidth(275)
+        self.list.setMinimumWidth(250)
+        self.list.setMaximumWidth(320)
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
         lb = QHBoxLayout()
@@ -766,23 +769,44 @@ class MethodEditor(QWidget):
 
         self.w["sizing_method"] = QComboBox()
         self.w["sizing_method"].addItems(SIZING_METHODS)
+        self.w["baseline_method"] = QComboBox()
+        self.w["baseline_method"].addItems(BASELINE_METHODS)
+        self.w["baseline_method"].setToolTip(
+            "rolling_min: fast rolling-minimum baseline; peak_preserving: 3-pass height-preserving linear baseline (Peccoud, 2025)"
+        )
+        self.w["baseline_method"].currentTextChanged.connect(
+            lambda txt: self.w["baseline_window"].setEnabled(txt != "peak_preserving")
+        )
         self.w["smoothing"] = QComboBox()
         self.w["smoothing"].addItems(["none", "light", "heavy"])
         self.w["baseline_window"] = QSpinBox()
         self.w["baseline_window"].setRange(0, 2001)
         self.w["ploidy"] = QSpinBox()
         self.w["ploidy"].setRange(1, 8)
+        self.w["calling_mode"] = QComboBox()
+        self.w["calling_mode"].addItems(CALLING_MODES)
+        self.w["calling_mode"].setToolTip(
+            "enhanced: stutter-chain clustering, plus-A suppression, saturation ranking & short-allele rescue (Peccoud, 2025); classic: flat single-step filter"
+        )
+        self.w["crosstalk_mode"] = QComboBox()
+        self.w["crosstalk_mode"].addItems(CROSSTALK_MODES)
+        self.w["crosstalk_mode"].setToolTip(
+            "enhanced: saturation-region, crater & shape-overlap IoU crosstalk detection (Peccoud, 2025); simple: legacy height-ratio threshold"
+        )
         self.w["stutter_filter"] = QCheckBox("Filter stutter peaks")
 
         f.addRow("Sizing Method:", self.w["sizing_method"])
         f.addRow("Size Standard Min Height (RFU):", spin("size_std_min_height", 1, 100000, 0, 10))
-        f.addRow("Smoothing:", self.w["smoothing"])
+        f.addRow("Baseline Method:", self.w["baseline_method"])
         f.addRow("Baseline Window (scans, 0=off):", self.w["baseline_window"])
+        f.addRow("Smoothing:", self.w["smoothing"])
         f.addRow("Min Peak FWHM (scans):", spin("min_fwhm", 0, 50, 1, 0.5))
         f.addRow("Max Alleles per Marker (Ploidy):", self.w["ploidy"])
+        f.addRow("Allele Calling Mode:", self.w["calling_mode"])
         f.addRow("Min Heterozygote Height Ratio:", spin("min_het_ratio", 0, 1))
         f.addRow("Stutter Filter:", self.w["stutter_filter"])
-        f.addRow("Default Stutter Ratio:", spin("stutter_default", 0, 1))
+        f.addRow("Default Stutter Ratio (Classic):", spin("stutter_default", 0, 1))
+        f.addRow("Crosstalk Detection Mode:", self.w["crosstalk_mode"])
         f.addRow("Spectral Pull-Up Ratio:", spin("pullup_ratio", 0, 1))
         f.addRow("SQ Pass Threshold (≥):", spin("sq_pass", 0, 1))
         f.addRow("SQ Low Threshold (<):", spin("sq_low", 0, 1))
@@ -790,6 +814,7 @@ class MethodEditor(QWidget):
         f.addRow("GQ Low Threshold (<):", spin("gq_low", 0, 1))
         cols_row.addLayout(f, 2)
 
+        right_col = QVBoxLayout()
         g = QGroupBox("Peak Amplitude Thresholds (RFU)")
         gl = QFormLayout(g)
         gl.setSpacing(8)
@@ -798,7 +823,19 @@ class MethodEditor(QWidget):
             sb.setRange(1, 100000)
             self.w["h_" + d] = sb
             gl.addRow(d.capitalize() + ":", sb)
-        cols_row.addWidget(g, 1)
+        right_col.addWidget(g)
+
+        g_adv = QGroupBox("Enhanced Calling Options")
+        gl_adv = QVBoxLayout(g_adv)
+        gl_adv.setSpacing(6)
+        self.w["plus_a_filter"] = QCheckBox("Filter ±1 bp plus-A adenylation shoulders")
+        self.w["short_allele_dominance"] = QCheckBox("Short-allele dominance rescue (ratio × Δbp > 4)")
+        self.w["project_1bp_rescue"] = QCheckBox("Project-wide 1-bp microvariant rescue")
+        for ck in ("plus_a_filter", "short_allele_dominance", "project_1bp_rescue"):
+            gl_adv.addWidget(self.w[ck])
+        right_col.addWidget(g_adv)
+        right_col.addStretch()
+        cols_row.addLayout(right_col, 1)
         right.addLayout(cols_row)
 
         b = QPushButton("Save Analysis Method")
@@ -836,6 +873,7 @@ class MethodEditor(QWidget):
         if not m:
             return
         self.w["name"].setText(m.name)
+        self.w["name"].setCursorPosition(0)
         for d in DYE_COLOURS:
             self.w["h_" + d].setValue(int(m.min_height.get(d, 50)))
         for k in (
@@ -851,10 +889,17 @@ class MethodEditor(QWidget):
         ):
             self.w[k].setValue(getattr(m, k))
         self.w["sizing_method"].setCurrentText(m.sizing_method)
-        self.w["smoothing"].setCurrentText(m.smoothing)
+        self.w["baseline_method"].setCurrentText(m.baseline_method)
         self.w["baseline_window"].setValue(m.baseline_window)
+        self.w["baseline_window"].setEnabled(m.baseline_method != "peak_preserving")
+        self.w["smoothing"].setCurrentText(m.smoothing)
         self.w["ploidy"].setValue(m.ploidy)
+        self.w["calling_mode"].setCurrentText(m.calling_mode)
+        self.w["crosstalk_mode"].setCurrentText(m.crosstalk_mode)
         self.w["stutter_filter"].setChecked(m.stutter_filter)
+        self.w["plus_a_filter"].setChecked(m.plus_a_filter)
+        self.w["short_allele_dominance"].setChecked(m.short_allele_dominance)
+        self.w["project_1bp_rescue"].setChecked(m.project_1bp_rescue)
 
     def _save(self):
         nm = self.w["name"].text().strip() or "Method"
@@ -873,10 +918,16 @@ class MethodEditor(QWidget):
         ):
             setattr(m, k, float(self.w[k].value()))
         m.sizing_method = self.w["sizing_method"].currentText()
-        m.smoothing = self.w["smoothing"].currentText()
+        m.baseline_method = self.w["baseline_method"].currentText()
         m.baseline_window = int(self.w["baseline_window"].value())
+        m.smoothing = self.w["smoothing"].currentText()
         m.ploidy = int(self.w["ploidy"].value())
+        m.calling_mode = self.w["calling_mode"].currentText()
+        m.crosstalk_mode = self.w["crosstalk_mode"].currentText()
         m.stutter_filter = self.w["stutter_filter"].isChecked()
+        m.plus_a_filter = self.w["plus_a_filter"].isChecked()
+        m.short_allele_dominance = self.w["short_allele_dominance"].isChecked()
+        m.project_1bp_rescue = self.w["project_1bp_rescue"].isChecked()
         self.ar.save_method(m)
         self._fill(nm)
         self.changed.emit()

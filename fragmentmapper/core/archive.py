@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS panels (name TEXT PRIMARY KEY, kit TEXT, json TEXT);
 CREATE TABLE IF NOT EXISTS size_standards (name TEXT PRIMARY KEY, dye TEXT, sizes TEXT);
 CREATE TABLE IF NOT EXISTS methods (name TEXT PRIMARY KEY, json TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS marker_offsets (
+    project_id INTEGER, marker TEXT, a REAL DEFAULT 0.0, b REAL DEFAULT 1.0,
+    PRIMARY KEY (project_id, marker)
+);
 """
 
 SAMPLE_TYPES = ["Sample", "Positive Control", "Negative Control", "Allelic Ladder"]
@@ -401,7 +405,7 @@ class Archive:
 
     def delete_project(self, pid: int) -> None:
         with self.con:
-            for t in ("project_samples", "calls"):
+            for t in ("project_samples", "calls", "marker_offsets"):
                 self.con.execute(f"DELETE FROM {t} WHERE project_id=?", (pid,))
             self.con.execute("DELETE FROM projects WHERE id=?", (pid,))
 
@@ -426,6 +430,39 @@ class Archive:
                 "UPDATE projects SET allowed_panels=?, modified=? WHERE id=?",
                 (json.dumps(sorted(set(panel_names))), _now(), pid),
             )
+
+    def project_marker_offsets(self, pid: Optional[int]) -> Dict[str, Tuple[float, float]]:
+        """Per-project linear mobility offsets y = a + b*x per marker (Peccoud, 2025)."""
+        if pid is None:
+            return {}
+        return {
+            r["marker"]: (float(r["a"]), float(r["b"]))
+            for r in self.con.execute("SELECT marker, a, b FROM marker_offsets WHERE project_id=?", (pid,))
+        }
+
+    def set_marker_offset(self, pid: int, marker: str, a: float, b: float = 1.0) -> None:
+        with self.con:
+            if abs(a) < 1e-6 and abs(b - 1.0) < 1e-6:
+                self.con.execute("DELETE FROM marker_offsets WHERE project_id=? AND marker=?", (pid, marker))
+            else:
+                self.con.execute(
+                    "INSERT OR REPLACE INTO marker_offsets (project_id, marker, a, b) VALUES (?,?,?,?)",
+                    (pid, marker, float(a), float(b)),
+                )
+        self.touch(pid)
+
+    def clear_marker_offsets(self, pid: int) -> None:
+        with self.con:
+            self.con.execute("DELETE FROM marker_offsets WHERE project_id=?", (pid,))
+        self.touch(pid)
+
+    def saved_archive_filters(self) -> List[dict]:
+        """Saved Smart Filter presets for Archive Browser."""
+        vals = self.setting("saved_archive_filters", [])
+        return vals if isinstance(vals, list) else []
+
+    def save_archive_filters(self, filters: List[dict]) -> None:
+        self.set_setting("saved_archive_filters", list(filters))
 
     def add_to_project(
         self,

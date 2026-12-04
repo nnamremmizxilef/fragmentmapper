@@ -19,9 +19,10 @@ from fragmentmapper.gui.export_studio import ExportStudioDialog
 from fragmentmapper.gui.library import LibraryManager
 from fragmentmapper.gui.main_window import MainWindow
 from fragmentmapper.gui.models import SamplesModel
-from fragmentmapper.gui.plotwindow import PlotWindow
+from fragmentmapper.gui.plotwindow import EditMarkerOffsetCommand, PlotWindow
+from fragmentmapper.gui.preferences import AppearancePreferencesDialog
 from fragmentmapper.gui.sizematch import SizeMatchEditor
-from fragmentmapper.gui.theme import apply_desktop_theme
+from fragmentmapper.gui.theme import UiPreferences, apply_desktop_theme, is_dark_theme
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +35,7 @@ def qapp():
 def test_gui_end_to_end_offline(tmp_path, qapp):
     ar = Archive(str(tmp_path / "gui_demo.sqlite"))
     for extra in ("Extra_Panel_A", "Extra_Panel_B", "Extra_Panel_C"):
-        ar.save_panel(Panel(extra, "ExtraKit", [Marker("M1", "blue", 100.0, 140.0, 2, bins=[Bin("110", 110.0)])]))
+        ar.save_panel(Panel(extra, "ExtraKit", markers=[Marker("M1", "blue", 100.0, 140.0, 2, bins=[Bin("110", 110.0)])]))
     info = load_demo_project(ar)
     pid = info["project_id"]
 
@@ -55,10 +56,16 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     win._update_project_panels_btn()
     assert len(win._available_panels()) == 4
 
-    # Batch Set + Ctrl+C / Ctrl+V on Samples table
+    # Batch Set + Undo/Redo + Ctrl+C / Ctrl+V on Samples table
     sel = QItemSelection(win.sp.index(0, SamplesModel.COL_PANEL), win.sp.index(2, SamplesModel.COL_PANEL))
     win.sv.selectionModel().select(sel, QItemSelectionModel.ClearAndSelect)
     win.batch_set_selected("panel", "Extra_Panel_A")
+    assert all(win.sp.index(r, SamplesModel.COL_PANEL).data() == "Extra_Panel_A" for r in (0, 1, 2))
+    # Single Undo restores all 3 rows at once; Redo re-applies
+    assert win.undo.canUndo()
+    win.undo.undo()
+    assert all(win.sp.index(r, SamplesModel.COL_PANEL).data() == DEMO_PANEL_NAME for r in (0, 1, 2))
+    win.undo.redo()
     assert all(win.sp.index(r, SamplesModel.COL_PANEL).data() == "Extra_Panel_A" for r in (0, 1, 2))
 
     # Copy single cell (row 3 has DEMO_PANEL_NAME) and Paste into rows 0..2
@@ -68,6 +75,16 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     win.sv.selectionModel().select(sel, QItemSelectionModel.ClearAndSelect)
     win.paste_cells()
     assert all(win.sp.index(r, SamplesModel.COL_PANEL).data() == DEMO_PANEL_NAME for r in range(8))
+
+    # Genotype table Comment edit supports Undo/Redo
+    c_col = win.gm.cols.index("Comment")
+    win.gm.setData(win.gm.index(0, c_col), "check stutter", Qt.EditRole)
+    assert win.gm.rows[0]["comment"] == "check stutter"
+    win.undo.undo()
+    assert win.gm.rows[0]["comment"] == ""
+    win.undo.redo()
+    assert win.gm.rows[0]["comment"] == "check stutter"
+    win.undo.undo()
 
     # Multi-level sorting (Sample Type Asc -> Sample Name Desc)
     win.sp.set_multi_sort([(SamplesModel.COL_SAMPLE_TYPE, Qt.AscendingOrder), (3, Qt.DescendingOrder)])
@@ -120,6 +137,34 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     qapp.processEvents()
     assert len(pw.panes) == 4
     assert all(pn.is_overlay and len(pn.curves) == 3 for pn in pw.panes)
+
+    # Overlay Samples cursor hover detects trace under cursor, shows sample name badge, and clears cleanly
+    ov_pn = pw.panes[0]
+    assert len(ov_pn.overlay_traces) == 3
+    tr_target = ov_pn.overlay_traces[1]
+    peak_i = int(tr_target["y"].argmax())
+    ov_hit = pw._update_overlay_hover(ov_pn, float(tr_target["x"][peak_i]), float(tr_target["y"][peak_i]))
+    assert ov_hit is not None
+    assert ov_pn.hover_label is not None and ov_pn.hover_label.isVisible()
+    assert tr_target["name"] in ov_pn.hover_label.toHtml()
+    pw._clear_overlay_hover(ov_pn)
+    assert not ov_pn.hover_label.isVisible()
+
+    # Zoom / Pan Back & Forward history operates independently of data Undo/Redo
+    undo_cnt_before = win.undo.index()
+    pw._reset_view_history()
+    (x0_a, x1_a), _ = pw.panes[0].plot.vb.viewRange()
+    pw.panes[0].plot.setXRange(170.0, 210.0, padding=0.0)
+    pw._commit_view_history()
+    assert pw.act_zoom_back.isEnabled()
+    pw.zoom_back()
+    (x0_b, x1_b), _ = pw.panes[0].plot.vb.viewRange()
+    assert abs(x0_b - x0_a) < 0.5 and abs(x1_b - x1_a) < 0.5
+    assert pw.act_zoom_fwd.isEnabled()
+    pw.zoom_forward()
+    (x0_f, x1_f), _ = pw.panes[0].plot.vb.viewRange()
+    assert abs(x0_f - 170.0) < 0.5 and abs(x1_f - 210.0) < 0.5
+    assert win.undo.index() == undo_cnt_before  # zooming never touched data undo stack!
 
     # Explicit Zoom Box vs Pan buttons switch ViewBox mouseMode distinctly
     pw.pan_btn.click()
@@ -197,6 +242,31 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
         pw.act_redo.trigger()
         assert pw.panes[0].calls["Fsyl_02"].alleles[0].allele == "192"
         pw.act_undo.trigger()
+
+    # Pull-Up toggle & coloured crosstalk fill rendering (toggle off/on cleanly)
+    assert pw.pullup_chk.isChecked()
+    pw.reset_default_layout()
+    qapp.processEvents()
+    # Demo sample A05 (page 2 or check all) has a saturated peak; verify Pull-Up toggle works cleanly across pages
+    pw.pullup_chk.setChecked(False)
+    qapp.processEvents()
+    assert all(len(pn.pullup_fills) == 0 for pn in pw.panes)
+    pw.pullup_chk.setChecked(True)
+    qapp.processEvents()
+
+    # Per-project Marker Mobility Offset with Undo / Redo
+    pw.undo.push(EditMarkerOffsetCommand(pw, "Fsyl_02", (0.0, 1.0), (0.65, 1.0), "test offset"))
+    qapp.processEvents()
+    assert ar.project_marker_offsets(pid)["Fsyl_02"] == pytest.approx((0.65, 1.0))
+    assert any("[off +0.65 bp]" in t.toPlainText() for t in pw.panes[0].marker_texts)
+    pw.act_undo.trigger()
+    qapp.processEvents()
+    assert "Fsyl_02" not in ar.project_marker_offsets(pid)
+    pw.act_redo.trigger()
+    qapp.processEvents()
+    assert "Fsyl_02" in ar.project_marker_offsets(pid)
+    pw.act_undo.trigger()
+    qapp.processEvents()
     pw.close()
 
     # Size Match Editor: 500 nt peak matched, peak fill, batch fragment exclusion + persistent draft, algorithm change
@@ -218,9 +288,16 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     qapp.processEvents()
     assert 35.0 not in sm.cur["sizes"]  # persisted after switching away and back!
 
-    # Changing algorithm updates residuals & applies across all checked samples on Apply
+    # Changing algorithm updates residuals & supports local Undo/Redo before Apply
     sm.alg_cb.setCurrentText("poly2")
     qapp.processEvents()
+    assert sm.undo.canUndo() and sm.cur["sizing_method"] == "poly2"
+    sm.undo.undo()
+    qapp.processEvents()
+    assert sm.cur["sizing_method"] == "local_southern"
+    sm.undo.redo()
+    qapp.processEvents()
+    assert sm.cur["sizing_method"] == "poly2"
     sm.apply()
     qapp.processEvents()
     assert ar.sizing(pid, win.sm.rows[1]["sample_id"]).method == "poly2"
@@ -232,19 +309,29 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     qapp.processEvents()
     assert 35.0 in sm.cur["sizes"]
 
-    # Coloured peak fill highlight when selecting peak
-    sm.select_peak(sm.cur["scans"][-1])
-    assert len(sm._peak_fill_items) == 2
-    assert sm.btn_assign_peak.isEnabled()
-
-    # Scale window spinboxes & Reset Zoom
+    # Scale window spinboxes + Zoom / Pan Back & Forward history + Reset Zoom
+    sm._reset_view_history()
+    (sx0, sx1), _ = sm.p_trace.vb.viewRange()
     sm.x_min_sb.setValue(4000)
     sm.x_max_sb.setValue(6000)
     sm.y_max_sb.setValue(1200)
     qapp.processEvents()
+    sm._commit_view_history()
     (xr0, xr1), _ = sm.p_trace.vb.viewRange()
     assert abs(xr0 - 4000) < 5 and abs(xr1 - 6000) < 5
+    assert sm.btn_zoom_back.isEnabled()
+    sm.zoom_back()
+    (bx0, bx1), _ = sm.p_trace.vb.viewRange()
+    assert abs(bx0 - sx0) < 10 and abs(bx1 - sx1) < 10
+    sm.zoom_forward()
+    (fx0, fx1), _ = sm.p_trace.vb.viewRange()
+    assert abs(fx0 - 4000) < 10 and abs(fx1 - 6000) < 10
     sm.reset_zoom()
+
+    # Coloured peak fill highlight when selecting peak
+    sm.select_peak(sm.cur["scans"][-1])
+    assert len(sm._peak_fill_items) == 2
+    assert sm.btn_assign_peak.isEnabled()
 
     sm._set_checks("none")
     assert len(sm._checked_indices()) == 0
@@ -254,22 +341,58 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     qapp.processEvents()
     sm.close()
 
-    # Panel & Method Manager (visual map + 5 methods)
-    lm = LibraryManager(ar, lambda: pid, tab=0)
+    # Panel & Method Manager (visual map + 6 methods + enhanced baseline/calling/crosstalk controls)
+    lm = LibraryManager(ar, lambda: pid, tab=2)
     qapp.processEvents()
-    assert lm.me.list.count() >= 5
+    assert lm.me.list.count() >= 6
+    # Select Peak-Preserving Baseline preset and verify controls reflect it
+    idx_pp = [lm.me.list.item(i).text() for i in range(lm.me.list.count())].index(
+        "Microsatellite (Peak-Preserving Baseline)"
+    )
+    lm.me.list.setCurrentRow(idx_pp)
+    qapp.processEvents()
+    assert lm.me.w["baseline_method"].currentText() == "peak_preserving"
+    assert not lm.me.w["baseline_window"].isEnabled()
+    assert lm.me.w["calling_mode"].currentText() == "enhanced"
+    assert lm.me.w["crosstalk_mode"].currentText() == "enhanced"
+    assert lm.me.w["plus_a_filter"].isChecked()
+    assert lm.me.w["short_allele_dominance"].isChecked()
+    assert lm.me.w["project_1bp_rescue"].isChecked()
     lm.close()
 
-    # Archive Browser
+    # Archive Browser + Saved Smart Filters
     ab = ArchiveBrowser(win)
     qapp.processEvents()
     assert ab.t.rowCount() == 8
-    ab.call_filter.setCurrentIndex(2)  # Off-Bin (?)
-    ab.search()
+    # Built-in Smart Filter: Off-Bin Calls (?)
+    idx_ob = next(
+        i for i in range(ab.smart_cb.count()) if "Off-Bin" in ab.smart_cb.itemText(i)
+    )
+    ab.smart_cb.setCurrentIndex(idx_ob)
+    qapp.processEvents()
     assert ab.t.rowCount() == 1
+    assert not ab.btn_del_sf.isEnabled()  # built-ins cannot be deleted
+
+    # Save a custom Smart Filter, reload in a fresh ArchiveBrowser, verify, and delete
     ab.reset_filters()
-    assert ab.t.rowCount() == 8
+    ab.text.setText("Beech")
+    ab.search()
+    assert ab.t.rowCount() == 2
+    ab.save_smart_filter("My Beech Filter")
+    assert ab.btn_del_sf.isEnabled()
     ab.close()
+
+    ab2 = ArchiveBrowser(win)
+    qapp.processEvents()
+    idx_custom = next(i for i in range(ab2.smart_cb.count()) if ab2.smart_cb.itemText(i) == "My Beech Filter")
+    ab2.smart_cb.setCurrentIndex(idx_custom)
+    qapp.processEvents()
+    assert ab2.t.rowCount() == 2 and ab2.text.text() == "Beech"
+    ab2.delete_smart_filter()
+    assert ar.saved_archive_filters() == []
+    ab2.reset_filters()
+    assert ab2.t.rowCount() == 8
+    ab2.close()
 
     # Export & Print Studio: plot vector rendering (including Split Dyes), wide/long matrices, HTML & PDF report
     es = ExportStudioDialog(ar, win.an, pid, sample_rows=win.sm.rows[:2], initial_tab=0)
@@ -300,4 +423,27 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     assert pdf_path.exists() and pdf_path.stat().st_size > 1000
     es.close()
     es_all.close()
+
+    # Appearance & Layout Preferences: live theme/layout switching and restoration to defaults
+    orig_prefs = win.prefs
+    dlg_p = AppearancePreferencesDialog(orig_prefs, parent=win)
+    qapp.processEvents()
+    dark_prefs = UiPreferences(
+        theme="Slate Dark",
+        accent="Forest Teal",
+        table_density="Spacious",
+        show_sidebar=False,
+        toolbar_style="Icons Only",
+        plot_grid="X Grid",
+    )
+    win._apply_preferences(dark_prefs, save=False, retheme_app=True)
+    qapp.processEvents()
+    assert is_dark_theme()
+    assert win.sidebar.isHidden()
+    assert win.sv.verticalHeader().defaultSectionSize() == 32
+    win._apply_preferences(orig_prefs, save=False, retheme_app=True)
+    assert not is_dark_theme()
+    assert not win.sidebar.isHidden()
+    dlg_p.close()
+
     win.close()

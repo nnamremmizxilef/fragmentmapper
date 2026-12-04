@@ -6,7 +6,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -36,9 +37,42 @@ from ..core.panels import DYE_HEX
 from ..core.peaks import find_trace_peaks, preprocess
 from ..core.project import ProjectAnalyser, std_channel
 from ..core.sizing import SIZING_METHODS, Calibrator, resize_manual, size_sample
-from .common import app_icon, status_icon
-from .theme import plot_font, style_clean_plot
+from .common import app_icon, icon, status_icon
+from .theme import active_theme_tokens, plot_font, style_clean_plot, theme_dye_hex
 from .viewbox import SizeMatchViewBox
+
+
+class _EditDraftsCommand(QUndoCommand):
+    """Undoable calibration draft snapshot for one or more samples in SizeMatchEditor."""
+
+    def __init__(self, dlg: "SizeMatchEditor", before: Dict[int, dict], after: Dict[int, dict], text: str):
+        super().__init__(text)
+        self.dlg = dlg
+        self.before = before
+        self.after = after
+
+    def _apply(self, snap: Dict[int, dict]):
+        for sid, state in snap.items():
+            d = self.dlg._drafts.get(sid)
+            if d is None:
+                continue
+            d["scans"] = list(state["scans"])
+            d["sizes"] = list(state["sizes"])
+            d["sizing_method"] = state["sizing_method"]
+            d["manual"] = state["manual"]
+            d["dirty"] = state["dirty"]
+            self.dlg._refresh_list_item(d["idx"])
+        if self.dlg.cur is not None:
+            self.dlg.alg_cb.blockSignals(True)
+            self.dlg.alg_cb.setCurrentText(self.dlg.cur["sizing_method"])
+            self.dlg.alg_cb.blockSignals(False)
+            self.dlg.draw(preserve_zoom=True)
+
+    def redo(self):
+        self._apply(self.after)
+
+    def undo(self):
+        self._apply(self.before)
 
 
 def _algorithm_residuals(x: np.ndarray, s: np.ndarray, alg: str) -> Tuple[np.ndarray, str]:
@@ -93,6 +127,18 @@ class SizeMatchEditor(QDialog):
         self._updating_table = False
         self._syncing_range = False
         self._status_note = ""
+
+        # Local Undo/Redo stack (separate from Zoom/Pan history)
+        self.undo = QUndoStack(self)
+
+        # Independent Zoom/Pan history per loaded sample
+        self._view_history: List[Tuple[float, float, float, float]] = []
+        self._view_idx: int = -1
+        self._restoring_view: bool = False
+        self._vh_timer = QTimer(self)
+        self._vh_timer.setSingleShot(True)
+        self._vh_timer.setInterval(260)
+        self._vh_timer.timeout.connect(self._commit_view_history)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -220,6 +266,22 @@ class SizeMatchEditor(QDialog):
         self.y_max_sb.valueChanged.connect(self._apply_spinbox_zoom)
         zl.addWidget(self.y_max_sb)
 
+        self.btn_zoom_back = QPushButton()
+        self.btn_zoom_back.setIcon(icon("back"))
+        self.btn_zoom_back.setFixedWidth(30)
+        self.btn_zoom_back.setToolTip("Zoom / Pan Back (Alt+Left)")
+        self.btn_zoom_back.setEnabled(False)
+        self.btn_zoom_back.clicked.connect(self.zoom_back)
+        zl.addWidget(self.btn_zoom_back)
+
+        self.btn_zoom_fwd = QPushButton()
+        self.btn_zoom_fwd.setIcon(icon("forward"))
+        self.btn_zoom_fwd.setFixedWidth(30)
+        self.btn_zoom_fwd.setToolTip("Zoom / Pan Forward (Alt+Right)")
+        self.btn_zoom_fwd.setEnabled(False)
+        self.btn_zoom_fwd.clicked.connect(self.zoom_forward)
+        zl.addWidget(self.btn_zoom_fwd)
+
         self.btn_reset_zoom = QPushButton("Reset Zoom")
         self.btn_reset_zoom.setToolTip("Reset window to the calibrated size-standard region")
         self.btn_reset_zoom.clicked.connect(self.reset_zoom)
@@ -229,6 +291,13 @@ class SizeMatchEditor(QDialog):
         self.btn_full_zoom.setToolTip("Show entire capillary scan trace from scan 0 to end")
         self.btn_full_zoom.clicked.connect(self.zoom_full_trace)
         zl.addWidget(self.btn_full_zoom)
+
+        sc_vb = QShortcut(QKeySequence("Alt+Left"), self)
+        sc_vb.setContext(Qt.WidgetWithChildrenShortcut)
+        sc_vb.activated.connect(self.zoom_back)
+        sc_vf = QShortcut(QKeySequence("Alt+Right"), self)
+        sc_vf.setContext(Qt.WidgetWithChildrenShortcut)
+        sc_vf.activated.connect(self.zoom_forward)
 
         zl.addStretch()
 
@@ -248,7 +317,7 @@ class SizeMatchEditor(QDialog):
         inner_split = QSplitter(Qt.Horizontal)
 
         self.glw = pg.GraphicsLayoutWidget()
-        self.glw.setBackground("#FFFFFF")
+        self.glw.setBackground(str(active_theme_tokens()["plot_bg"]))
         self.glw.ci.layout.setSpacing(10)
         self.glw.ci.layout.setContentsMargins(8, 8, 10, 8)
 
@@ -309,6 +378,27 @@ class SizeMatchEditor(QDialog):
         bl.addWidget(self.tip_lbl)
         bl.addStretch()
 
+        self.btn_undo = QPushButton("Undo")
+        self.btn_undo.setEnabled(False)
+        self.btn_undo.clicked.connect(self.undo.undo)
+        bl.addWidget(self.btn_undo)
+
+        self.btn_redo = QPushButton("Redo")
+        self.btn_redo.setEnabled(False)
+        self.btn_redo.clicked.connect(self.undo.redo)
+        bl.addWidget(self.btn_redo)
+
+        self.undo.canUndoChanged.connect(lambda *_: self._sync_undo_btns())
+        self.undo.canRedoChanged.connect(lambda *_: self._sync_undo_btns())
+        self.undo.undoTextChanged.connect(lambda *_: self._sync_undo_btns())
+        self.undo.redoTextChanged.connect(lambda *_: self._sync_undo_btns())
+        sc_u = QShortcut(QKeySequence.Undo, self)
+        sc_u.setContext(Qt.WidgetWithChildrenShortcut)
+        sc_u.activated.connect(self.undo.undo)
+        sc_r = QShortcut(QKeySequence.Redo, self)
+        sc_r.setContext(Qt.WidgetWithChildrenShortcut)
+        sc_r.activated.connect(self.undo.redo)
+
         b_auto = QPushButton("Auto-Match")
         b_auto.setToolTip("Re-run automatic size-standard matching on the active sample")
         b_auto.clicked.connect(self.auto)
@@ -345,6 +435,99 @@ class SizeMatchEditor(QDialog):
             self.list.setCurrentRow(0)
 
     # ---------------------------------------------- Draft State & Batch Helpers
+    def _sync_undo_btns(self):
+        try:
+            self.btn_undo.setEnabled(self.undo.canUndo())
+            self.btn_redo.setEnabled(self.undo.canRedo())
+            ut, rt = self.undo.undoText(), self.undo.redoText()
+            self.btn_undo.setToolTip(f"Undo: {ut}" if ut else "Nothing to undo")
+            self.btn_redo.setToolTip(f"Redo: {rt}" if rt else "Nothing to redo")
+        except RuntimeError:
+            pass
+
+    def _snap_drafts(self, indices: List[int]) -> Dict[int, dict]:
+        snap: Dict[int, dict] = {}
+        for idx in indices:
+            d = self._ensure_draft(idx)
+            if d is not None:
+                snap[d["row"]["sample_id"]] = {
+                    "scans": list(d["scans"]),
+                    "sizes": list(d["sizes"]),
+                    "sizing_method": d["sizing_method"],
+                    "manual": bool(d["manual"]),
+                    "dirty": bool(d["dirty"]),
+                }
+        return snap
+
+    def _sync_view_history_btns(self):
+        can_b = self._view_idx > 0
+        can_f = 0 <= self._view_idx < len(self._view_history) - 1
+        self.btn_zoom_back.setEnabled(can_b)
+        self.btn_zoom_fwd.setEnabled(can_f)
+        self.btn_zoom_back.setToolTip(
+            f"Zoom / Pan Back ({self._view_idx}/{len(self._view_history) - 1}, Alt+Left)"
+            if can_b
+            else "Zoom / Pan Back (Alt+Left)"
+        )
+        self.btn_zoom_fwd.setToolTip(
+            f"Zoom / Pan Forward ({self._view_idx + 1}/{len(self._view_history) - 1}, Alt+Right)"
+            if can_f
+            else "Zoom / Pan Forward (Alt+Right)"
+        )
+
+    def _reset_view_history(self):
+        self._vh_timer.stop()
+        self._view_history = []
+        self._view_idx = -1
+        self._commit_view_history(force=True)
+
+    def _commit_view_history(self, force: bool = False):
+        if self._restoring_view or self.cur is None:
+            return
+        (x0, x1), (y0, y1) = self.p_trace.vb.viewRange()
+        if not all(np.isfinite([x0, x1, y0, y1])):
+            return
+        entry = (float(x0), float(x1), float(y0), float(y1))
+        if not force and 0 <= self._view_idx < len(self._view_history):
+            px0, px1, py0, py1 = self._view_history[self._view_idx]
+            xspan = max(abs(px1 - px0), 1.0)
+            yspan = max(abs(py1 - py0), 1.0)
+            if (
+                abs(x0 - px0) / xspan < 0.002
+                and abs(x1 - px1) / xspan < 0.002
+                and abs(y0 - py0) / yspan < 0.005
+                and abs(y1 - py1) / yspan < 0.005
+            ):
+                return
+        if self._view_idx < len(self._view_history) - 1:
+            self._view_history = self._view_history[: self._view_idx + 1]
+        self._view_history.append(entry)
+        if len(self._view_history) > 50:
+            self._view_history.pop(0)
+        self._view_idx = len(self._view_history) - 1
+        self._sync_view_history_btns()
+
+    def _apply_view_entry(self, entry: Tuple[float, float, float, float]):
+        x0, x1, y0, y1 = entry
+        self._vh_timer.stop()
+        self._restoring_view = True
+        try:
+            self.p_trace.setXRange(x0, x1, padding=0.0)
+            self.p_trace.setYRange(y0, y1, padding=0.0)
+        finally:
+            self._restoring_view = False
+        self._sync_view_history_btns()
+
+    def zoom_back(self):
+        if self._view_idx > 0:
+            self._view_idx -= 1
+            self._apply_view_entry(self._view_history[self._view_idx])
+
+    def zoom_forward(self):
+        if 0 <= self._view_idx < len(self._view_history) - 1:
+            self._view_idx += 1
+            self._apply_view_entry(self._view_history[self._view_idx])
+
     def _ensure_draft(self, idx: int) -> Optional[dict]:
         """Load sample `idx` into persistent in-memory draft cache (preserves edits when switching samples)."""
         if idx < 0 or idx >= len(self.rows):
@@ -477,6 +660,8 @@ class SizeMatchEditor(QDialog):
             self.x_max_sb.blockSignals(False)
             self.y_max_sb.blockSignals(False)
             self._syncing_range = False
+        if not self._restoring_view:
+            self._vh_timer.start()
 
     def _apply_spinbox_zoom(self):
         if self._syncing_range or self.cur is None:
@@ -492,6 +677,8 @@ class SizeMatchEditor(QDialog):
             self.p_trace.setYRange(-0.04 * ymax, ymax, padding=0.0)
         finally:
             self._syncing_range = False
+        if not self._restoring_view:
+            self._vh_timer.start()
 
     def reset_zoom(self):
         c = self.cur
@@ -621,22 +808,27 @@ class SizeMatchEditor(QDialog):
         self._status_note = ""
         self.cur = draft
         self.draw(preserve_zoom=False)
+        self._reset_view_history()
 
     def _on_params_changed(self):
         if self.cur is None:
             return
         alg = self.alg_cb.currentText()
         targets = self._batch_target_indices()
+        before = self._snap_drafts(targets)
+        after = {sid: dict(st) for sid, st in before.items()}
         for idx in targets:
             d = self._ensure_draft(idx)
             if d is not None:
-                d["sizing_method"] = alg
+                sid = d["row"]["sample_id"]
+                after[sid]["sizing_method"] = alg
                 if alg != d["method"].sizing_method:
-                    d["manual"] = True
-                d["dirty"] = True
-                self._refresh_list_item(idx)
+                    after[sid]["manual"] = True
+                after[sid]["dirty"] = True
+        if after == before:
+            return
         self._status_note = f"Algorithm set to {alg} for {len(targets)} sample(s) (click Apply & Re-Analyze to commit)"
-        self.draw(preserve_zoom=True)
+        self.undo.push(_EditDraftsCommand(self, before, after, f"set algorithm {alg} ({len(targets)} samples)"))
 
     def _redetect_peaks(self):
         if self.cur is None:
@@ -655,7 +847,7 @@ class SizeMatchEditor(QDialog):
         self._peak_fill_items = []
         self.p_trace.clear()
         self.p_fit.clear()
-        trace_col = DYE_HEX.get(c["std"]["dye"], "#EA580C")
+        trace_col = theme_dye_hex(c["std"]["dye"])
         self.p_trace.plot(np.asarray(c["sig"], dtype=np.float64), pen=pg.mkPen(trace_col, width=1.25))
         pk = c["peaks"]
         if len(pk.scan):
@@ -669,10 +861,11 @@ class SizeMatchEditor(QDialog):
                 symbolPen=None,
             )
         lfont = plot_font(8.0, bold=True)
+        txt_col = str(active_theme_tokens()["plot_label"])
         for x, s in zip(c["scans"], c["sizes"]):
             ix = min(max(0, int(round(x))), len(c["sig"]) - 1)
             h = float(c["sig"][ix])
-            t = pg.TextItem(f"{s:g}", color="#1D1D1F", anchor=(0.5, 1.35))
+            t = pg.TextItem(f"{s:g}", color=txt_col, anchor=(0.5, 1.35))
             t.setFont(lfont)
             t.setZValue(9)
             t.setPos(x, h)
@@ -838,17 +1031,18 @@ class SizeMatchEditor(QDialog):
         sz = float(item.data(Qt.UserRole))
         include = item.checkState() == Qt.Checked
         targets = self._batch_target_indices()
+        before = self._snap_drafts(targets)
         n_changed = 0
         for idx in targets:
             d = self._ensure_draft(idx)
             if d is None or sz not in d["std"]["sizes"]:
                 continue
             self._toggle_fragment_in_draft(d, sz, include)
-            self._refresh_list_item(idx)
             n_changed += 1
-        verb = "Included" if include else "Excluded"
-        self._status_note = f"{verb} {sz:g} nt across {n_changed} sample(s) (unsaved until Apply)"
-        self.draw(preserve_zoom=True)
+        after = self._snap_drafts(targets)
+        verb = "Include" if include else "Exclude"
+        self._status_note = f"{verb}d {sz:g} nt across {n_changed} sample(s) (unsaved until Apply)"
+        self.undo.push(_EditDraftsCommand(self, before, after, f"{verb.lower()} {sz:g} nt ({n_changed} samples)"))
 
     def _on_frag_clicked(self, item: QTableWidgetItem):
         if self.cur is None:
@@ -910,23 +1104,31 @@ class SizeMatchEditor(QDialog):
             menu.exec(ev.screenPos().toPoint())
 
     def _remove(self, k: int):
-        del self.cur["scans"][k]
-        del self.cur["sizes"][k]
-        self.cur["manual"] = True
-        self.cur["dirty"] = True
-        self._refresh_list_item(self.cur["idx"])
-        self.draw(preserve_zoom=True)
+        c = self.cur
+        if c is None:
+            return
+        before = self._snap_drafts([c["idx"]])
+        sz_rm = c["sizes"][k]
+        del c["scans"][k]
+        del c["sizes"][k]
+        c["manual"] = True
+        c["dirty"] = True
+        after = self._snap_drafts([c["idx"]])
+        self.undo.push(_EditDraftsCommand(self, before, after, f"remove {sz_rm:g} nt peak"))
 
     def _assign(self, scan: float, size: float):
         c = self.cur
+        if c is None:
+            return
+        before = self._snap_drafts([c["idx"]])
         pairs = [(x, s) for x, s in zip(c["scans"], c["sizes"]) if x != scan and s != size] + [(scan, size)]
         pairs.sort()
         c["scans"], c["sizes"] = [p[0] for p in pairs], [p[1] for p in pairs]
         c["manual"] = True
         c["dirty"] = True
         self.selected_peak_scan = scan
-        self._refresh_list_item(c["idx"])
-        self.draw(preserve_zoom=True)
+        after = self._snap_drafts([c["idx"]])
+        self.undo.push(_EditDraftsCommand(self, before, after, f"assign {size:g} nt peak"))
         if any(b <= a for a, b in zip(c["sizes"], c["sizes"][1:])):
             self.info.setText(
                 self.info.text() + "  <span style='color:#C9342B; font-weight:700;'>Non-monotonic assignment!</span>"
@@ -936,6 +1138,7 @@ class SizeMatchEditor(QDialog):
         c = self.cur
         if c is None:
             return
+        before = self._snap_drafts([c["idx"]])
         r = size_sample(
             c["pre"],
             c["ch"],
@@ -949,9 +1152,10 @@ class SizeMatchEditor(QDialog):
             False,
             True,
         )
-        self._refresh_list_item(c["idx"])
+        after = self._snap_drafts([c["idx"]])
         self._status_note = f"Auto-matched {len(c['scans'])}/{len(c['std']['sizes'])} peaks (click Apply to save)"
-        self.draw(preserve_zoom=False)
+        self.undo.push(_EditDraftsCommand(self, before, after, "auto-match sample"))
+        self.reset_zoom()
 
     def auto_checked(self):
         indices = self._checked_indices()
@@ -984,11 +1188,13 @@ class SizeMatchEditor(QDialog):
             self.sizingChanged.emit(changed_sids)
 
     def clear(self):
-        if self.cur is None:
+        c = self.cur
+        if c is None:
             return
-        self.cur["scans"], self.cur["sizes"], self.cur["manual"], self.cur["dirty"] = [], [], True, True
-        self._refresh_list_item(self.cur["idx"])
-        self.draw(preserve_zoom=True)
+        before = self._snap_drafts([c["idx"]])
+        c["scans"], c["sizes"], c["manual"], c["dirty"] = [], [], True, True
+        after = self._snap_drafts([c["idx"]])
+        self.undo.push(_EditDraftsCommand(self, before, after, "clear matched peaks"))
 
     def apply(self):
         """Apply calibration edits & selected algorithm to all checked and modified samples and re-analyze."""

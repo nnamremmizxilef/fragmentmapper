@@ -88,7 +88,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 3. **`Reviewed` Bookmark Column & `Unreviewed only` Filter:** Tick **Reviewed** in the table — or press **&#10003; Mark Reviewed** inside `Samples Plot` — to bookmark completed samples with a subtle green row tint. If you are interrupted mid-plate on a large dataset, tick **Unreviewed only** to pick up right where you left off.
 4. **Fast Table Editing, Filtering & Multi-Level Sorting:**
    - **2-Click Dropdowns & Batch Assignment:** Double-clicking `Sample Type`, `Panel`, `Size Standard`, or `Analysis Method` opens the dropdown menu immediately; if multiple rows are selected, your choice updates **every selected sample**. You can also use **Set for Selected &#9662;** or right-click any selection.
-   - **Spreadsheet Copy & Paste (`Ctrl+C` / `Ctrl+V`) & Fill Down (`Ctrl+D`):** Copy any cell, row, or rectangular block of cells (`Ctrl+C` / `Cmd+C`) and paste (`Ctrl+V` / `Cmd+V`) across selected samples. Copying a single cell and pasting onto 50 selected rows fills all 50 rows cleanly.
+   - **Spreadsheet Copy & Paste (`Ctrl+C` / `Ctrl+V`), Fill Down (`Ctrl+D`) & Undo/Redo (`Ctrl+Z`):** Copy any cell, row, or rectangular block of cells (`Ctrl+C` / `Cmd+C`) and paste (`Ctrl+V` / `Cmd+V`) across selected samples. Copying a single cell and pasting onto 50 selected rows fills all 50 rows cleanly. All sample-table dropdown edits, batch assignments, Fill Down, pastes, and `Reviewed` toggles support full **Undo / Redo (`Ctrl+Z` / `Ctrl+Y` or `Cmd+Z` / `Cmd+Shift+Z`)** — including restoring a previous size calibration if you accidentally change a sample's Size Standard.
    - **Project Panels (`Project Panels...`):** Restricts the project's `Panel` dropdown to only the panels ticked for this project, avoiding long scrolling lists when dozens of panels are stored in the archive.
    - **Multi-Sort (`Multi-Sort...` or `Shift+Click` headers):** Sort by up to three columns in priority order — for example `Sample Name` (Ascending) &rarr; `Panel` (Ascending) &rarr; `Well` (Ascending).
 5. **Export / Report Studio (`Ctrl+P`) & Allele Columns Selector:** Launch the unified export window, or choose how many allele columns (`1, 2, 3, 4, 6, or 8 alleles`) to display for haploid, diploid, or polyploid organisms.
@@ -103,16 +103,18 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 2. **Dye Channels, `Split Dyes` & `Overlay Samples`:**
    - Toggle individual dye channels (`B`, `G`, `Y`, `R`, `O`) on or off, and choose **Samples/Page** from the dropdown (`1, 2, 4, 6, 8, 12, 16`) or type any custom number from **`1` to `16`**.
    - Tick **`Split Dyes`** to expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange).
-   - Tick **`Overlay Samples`** alongside `Split Dyes` to stack **one lightly dye-tinted pane per channel** (soft blue, green, yellow, red, or orange shading) with all samples on the current page overlaid using distinct non-dye colours and solid/dashed line styles — ideal for comparing replicates, controls, or allele bin alignment side by side.
-3. **Marker Overlays & Direct In-Plot Bin / Marker Editing:**
+   - Tick **`Overlay Samples`** alongside `Split Dyes` to stack **one lightly dye-tinted pane per channel** (soft blue, green, yellow, red, or orange shading) with all samples on the current page overlaid using distinct non-dye colours and solid/dashed line styles. **Hovering your mouse over any overlaid line** highlights that sample's curve and shows a floating badge right at the cursor with its sample name, size (bp), and RFU height — ideal for comparing replicates, controls, or allele bin alignment side by side.
+3. **Marker Overlays, Pull-Up Shading, Run Mobility Offsets & Direct In-Plot Bin Editing:**
    - **`Bins`:** Shows shaded vertical allele bin corridors (dashed/lighter shading indicates virtual bins). In multi-dye overview zoom, overlapping bins from different dyes are hidden automatically until you zoom into a region (`<= 145 bp`) or view a single dye.
    - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`).
+   - **`Pull-Up`:** Shades detected spectral crosstalk (pull-up) peaks in the **offending dye channel's colour** (e.g., blue fill inside a green bleed-through peak) and names the causing dye in the status bar on hover.
+   - **Per-Project `Run Mobility Offset`:** Right-click any marker &rarr; **`Run Mobility Offset`** to **Auto-Align Marker Offset to Bins** (robust linear fit `y = a + b·x`), set a manual shift/slope, or reset to `0`. This corrects polymer, capillary, or temperature drift for the active project **without altering master panel definitions**, shifts visual bin overlays live, and supports full Undo/Redo.
    - **`Edit Bins/Markers` Mode:** Activates draggable handles directly on the top trace so you can drag marker `min_bp` / `max_bp` edges or widen/narrow individual allele bins visually with the mouse.
    - **Right-Click Binning & Marker Menu (Available Anytime):** No special mode is needed to add or edit bins — simply **right-click** inside any marker on the plot to choose **`Add Bin Here...`**, **`Edit Bin...`**, **`Widen Bin (+0.2 bp)`**, **`Narrow Bin (-0.2 bp)`**, **`Delete Bin`**, or **`Edit Marker Range (min–max bp)...`**. Saving updates the panel and immediately re-calls that marker across your project.
 4. **Zooming, Panning, Auto Y & Manual Allele Curation:**
    - **Zoom:** Drag a rectangle (`Left-Drag` or `Shift+Left-Drag`) to zoom into any region, scroll the **Mouse Wheel** to zoom horizontally in bp (or **`Shift + Wheel`** to scale Y-axis RFU height while keeping the baseline anchored), click **Genotyping Region** (`Ctrl+G`) to frame all active markers, select a single marker from the **Marker** dropdown (`←` / `→` steps between markers), click **Full Trace** (`Ctrl+0`), click **`Auto Y`** (`Ctrl+Shift+Y`) to refit peak heights anytime, or click **`Default Layout`** (`Ctrl+Shift+0`) to restore all channels, overlays, samples, and zoom back to defaults.
-   - **Pan Left / Right While Zoomed In:** Click **`Pan`** in the toolbar (cursor changes to a hand; plain Left-Drag slides horizontally along bp), or stay in **`Zoom Box`** mode and hold **`Alt + Left-Drag`** (Option+Drag on macOS, Middle-Drag, or **`Shift+←` / `Shift+→`**).
-   - **Edit Allele Calls:** **Right-click** any allele label to delete it, rename/assign it to a bin, clear the marker to `No Call`, add a comment, or restore the automatic call; **double-click** (or right-click) any uncalled peak to add an allele call. Every allele, bin, marker-range, and reviewed edit supports full **Undo / Redo (`Ctrl+Z` / `Ctrl+Y` or `Cmd+Z` / `Cmd+Shift+Z`)** and is logged in *Tools &rarr; Audit Trail*.
+   - **Pan Left / Right & Zoom History (`‹` / `›`):** Click **`Pan`** in the toolbar (cursor changes to a hand; plain Left-Drag slides horizontally along bp), or stay in **`Zoom Box`** mode and hold **`Alt + Left-Drag`** (Option+Drag on macOS, Middle-Drag, or **`Shift+←` / `Shift+→`**). Use the dedicated **`‹` / `›` Zoom Back & Forward** arrows next to `Pan` (**`Alt+←` / `Alt+→`** or **`[` / `]`**) to step through your zoom/pan history without ever undoing a data edit.
+   - **Edit Allele Calls:** **Right-click** any allele label to delete it, rename/assign it to a bin, clear the marker to `No Call`, add a comment, or restore the automatic call; **double-click** (or right-click) any uncalled peak to add an allele call. Every allele, bin, marker-range, comment, and reviewed edit supports full **Undo / Redo (`Ctrl+Z` / `Ctrl+Y` or `Cmd+Z` / `Cmd+Shift+Z`)** and is logged in *Tools &rarr; Audit Trail*.
 5. **Batch Review Bookmark (`✓ Mark Reviewed`) & `Export Plots...`:** Clicking **`✓ Mark Reviewed`** (`Ctrl+Shift+R`) marks (or unmarks) **all checked samples** in the left list at once and syncs immediately with the `Samples` table (right-click a trace to mark a single sample). Click **`Export Plots...`** (`Ctrl+P`) to open the plot styling & export studio.
 
 ---
@@ -136,7 +138,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 | **`HB`** *(Heterozygote Imbalance)* | The shorter-height allele in a heterozygote is below the method's `min_het_ratio` (default `< 30%` of the taller allele's height). | Check whether the minor peak is true allelic dropout/imbalance or an elevated stutter peak. |
 | **`XP`** *(Extra Peaks)* | More candidate peaks exceeded the threshold than allowed by the method's `ploidy` (e.g. >2 peaks in a diploid method). | Inspect for sample contamination, DNA mixture, uncompensated pull-up, or polyploidy. |
 | **`SP`** *(Saturated Peak)* | Detector saturation / off-scale fluorescence plateau detected near the peak apex. | Peak apex position and height ratio can shift slightly under saturation; check for pull-up in other channels or dilute the PCR product if needed. |
-| **`PU`** *(Spectral Pull-Up)* | Peak aligns within `±1` scan of a much taller peak in another dye channel (spectral bleed-through). | Usually an optical bleed-through artefact from an overloaded dye channel rather than a true allele. |
+| **`PU`** *(Spectral Pull-Up)* | Spectral crosstalk bleed-through detected via saturation-region/crater analysis or scaled peak shape overlap (IoU &ge; 30%, horizontal alignment &lt; 30%) against a taller peak in another dye channel. | Shaded in the offending dye channel's colour inside `Samples Plot` (with **Pull-Up** enabled) and excluded automatically from allele calling. |
 | **`NC`** *(No Call)* | No valid allele peak met the calling criteria in this marker's window (expected in `Negative Control` blanks). | Confirm blank controls show `NC`; for real samples, check whether amplification failed or the allele shifted outside `min_bp..max_bp`. |
 
 ---
@@ -146,10 +148,10 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 ![FragmentMapper Size Match Editor](docs/images/04_size_match_editor.png)
 
 1. **Sample Selection Sidebar & Persistent Drafts:** Filter samples by name or **Only Low / Check SQ**, and tick or untick samples in bulk (**All**, **None**, **Low SQ**). Fragment exclusions, algorithm selections, and **Apply & Re-Analyze** apply across **all checked samples** (and unsaved edits stay intact as you switch between samples until applied).
-2. **Explicit Scale Window & Box-Selection Zoom:**
-   - Limit the visible window precisely using the **`Scan Window`** (`min – max`) and **`Max RFU`** spinboxes, click **`Reset Zoom`** to snap back to the calibrated ladder region, or click **`Full Trace`** to view scan `0` to end.
+2. **Explicit Scale Window, Box-Selection Zoom & View History:**
+   - Limit the visible window precisely using the **`Scan Window`** (`min – max`) and **`Max RFU`** spinboxes, step back and forth through zooms/pans using **`‹` / `›`** (`Alt+←` / `Alt+→`), click **`Reset Zoom`** to snap back to the calibrated ladder region, or click **`Full Trace`** to view scan `0` to end.
    - Hold **`Shift + Left-Drag`** or **`Alt + Left-Drag`** anywhere on the trace to draw a translucent blue **zoom box** and zoom straight into that window on release; plain mouse drag pans smoothly along the scan axis.
-3. **Coloured Peak-Area Highlight & Assignment:** Clicking or right-clicking any candidate peak fills the **entire area under that peak in blue** and displays its scan number and RFU height in the top bar — so you always see unmistakably which peak you are assigning or removing via **Right-Click** or **Assign Size &#9662;**.
+3. **Coloured Peak-Area Highlight, Assignment & Local Undo/Redo:** Clicking or right-clicking any candidate peak fills the **entire area under that peak in blue** and displays its scan number and RFU height in the top bar — so you always see unmistakably which peak you are assigning or removing via **Right-Click** or **Assign Size &#9662;**. All fragment exclusions, peak assignments, algorithm switches, and Auto-Match/Clear actions support local **Undo / Redo** (`Ctrl+Z` / `Cmd+Z`) right inside the editor before committing with **Apply & Re-Analyze**.
 4. **Per-Algorithm Residuals & Calibration Curve:** Switch the lower plot between **Residuals (nt)** (true polynomial fit residuals for `poly2`/`poly3`, leave-one-out cross-validation residuals for `local_southern`/`cubic_spline`, plus overall `RMS`) and the full **Calibration Curve** (`Scan` &rarr; `nt`).
 5. **Interactive `Standard Fragments` Table:** Lists every expected fragment size in the standard along with its matched scan, RFU height, and algorithm residual. Untick any size (such as a shifted fragment) to exclude it across all checked samples, or click a row to highlight and center that peak on the trace.
 
@@ -169,15 +171,16 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 
 #### Built-In Analysis Methods (*Tools &rarr; Analysis Methods...*)
 
-FragmentMapper ships with 5 ready-to-use analysis methods (and lets you create or duplicate custom ones):
+FragmentMapper ships with 6 ready-to-use analysis methods (and lets you customize baseline subtraction, crosstalk detection, calling mode, plus-A filtering, short-allele dominance rescue, and project-wide 1-bp microvariant rescue):
 
 | Method Name | Ploidy | Min RFU | Typical Use Case |
 | :--- | :---: | :---: | :--- |
-| **`Microsatellite Default`** | `2` | `100` | Standard diploid SSR / STR genotyping with Local Southern sizing and balanced stutter/pull-up filtering. |
-| **`Polyploid Microsatellite (4n)`** | `4` | `80` | Tetraploid plants, crops, or salmonids (`ploidy = 4`, relaxed `0.15` peak-height ratio for dosage differences). |
-| **`High Sensitivity (Low Input)`** | `2` | `40` | Non-invasive, ancient, forensic, or herbarium DNA with low fluorescence signal (`min_rfu = 40`, heavy smoothing). |
-| **`Strict Reference QC`** | `2` | `200` | Reference panels, allelic ladders, and positive-control validation (`min_rfu = 200`, `sq_pass = 0.85`). |
-| **`Dominant / AFLP (Presence-Absence)`** | `8` | `75` | Multi-band dominant markers (AFLP, ISSR, RAPD) scoring up to 8 binned fragments per window without stutter removal. |
+| **`Microsatellite Default`** | `2` | `50` | Standard diploid SSR / STR genotyping with Local Southern sizing, rolling-minimum baseline, enhanced stutter-chain/plus-A/short-allele-dominance calling, and shape-overlap crosstalk detection. |
+| **`Microsatellite (Peak-Preserving Baseline)`** | `2` | `50` | Uses 3-pass peak-preserving linear baseline subtraction (Peccoud, 2025) to flatten sloped baselines to 0 RFU while preserving true peak apex heights. |
+| **`Polyploid Microsatellite (4n)`** | `4` | `40` | Tetraploid plants, crops, or salmonids (`ploidy = 4`, relaxed `0.15` peak-height ratio for dosage differences). |
+| **`Low-Input / High Sensitivity`** | `2` | `20` | Non-invasive, ancient, forensic, or herbarium DNA with low fluorescence signal (`min_rfu = 20`, heavy smoothing). |
+| **`Strict QC (High Stringency)`** | `2` | `150` | Reference panels, allelic ladders, and positive-control validation (`min_rfu = 150`, `sq_pass = 0.85`, `gq_pass = 0.85`). |
+| **`Dominant / AFLP (Presence-Absence)`** | `8` | `50` | Multi-band dominant markers (AFLP, ISSR, RAPD) scoring up to 8 binned fragments per window in classic mode without stutter removal. |
 
 > **About Ploidy & Allele Columns (`1–8`):** Each Analysis Method sets the maximum number of alleles called per marker (`ploidy = 1..8`), while the **Allele columns** selector in the top-right toolbar (`1, 2, 3, 4, 6, 8 alleles`) controls how many `Allele / Size / Height` columns are displayed in the `Genotypes` tab and quick table exports.
 
@@ -197,10 +200,23 @@ Open via **Export / Report...** (`Ctrl+P`) in the main toolbar or **Export Plots
 
 ---
 
+## Appearance & Layout Customization (`View` Menu & `Settings...`)
+
+Personalise FragmentMapper's look and workspace ergonomics at any time via the **`View`** menu or **`FragmentMapper` &rarr; `Settings...`** (`Cmd+,` on macOS / **`View` &rarr; `Appearance & Layout...`** on all platforms). Preferences persist automatically across restarts:
+
+- **Themes & Accent Colours:** Switch instantly between **Neutral Mist** (default cool greyscale), **Pure Light**, **Warm Paper** (low-glare warm alabaster), and **Slate Dark** (dark studio mode with high-contrast traces), paired with 5 accent colours (*Ocean Blue*, *Graphite*, *Forest Teal*, *Indigo*, *Burgundy*).
+- **Dye Channel Palettes:** Choose *Standard Capillary*, *High Contrast*, or *Colourblind-Safe* channel colours across traces and headers.
+- **Typography & Table Density:** Adjust interface text size (*Compact*, *Standard*, *Comfortable*, *Large*) and table row spacing (*Compact*, *Standard*, *Spacious*).
+- **Workspace Layout:** Toggle the left Projects sidebar (`Ctrl+B` / `Cmd+B`), switch toolbar style (*Icons & Text*, *Icons Only*, *Text Only*), toggle the bottom status bar, choose the default startup tab, and remember window geometry & splitter widths across sessions.
+- **Plot Defaults:** Configure default `Samples/Page` (`1–16`), default drag tool (`Zoom Box` vs `Pan`), default allele label format, trace line thickness, multi-pane scroll height, background gridlines, default `Bins` / `Marker bp` visibility, and overlay channel background tinting — or reset everything in one click via **`View` &rarr; `Reset Appearance & Layout to Defaults`**.
+
+---
+
 ## Multi-Faceted Archive Browser (`Tools` &rarr; `Archive Browser`)
 
 FragmentMapper indexes `.fsa` metadata and genotype calls in SQLite without copying bulky trace arrays into RAM, allowing instant search across tens or hundreds of thousands of runs (`Ctrl+F`):
 
+- **Saved Smart Filters (`SMART FILTERS`):** One-click built-in presets (*Recent 30 Days*, *Unassigned Samples*, *Flagged Calls*, *Off-Bin Calls*, *Manually Edited Calls*) plus **`Save Filter...`** / **`Delete`** to persist your own recurring multi-facet queries in the archive database.
 - **Multi-keyword search** across sample names, file names, run names, plate/container IDs, wells, and notes.
 - **Run date presets** (*Any Date*, *Last 7 Days*, *Last 30 Days*, *Last Year*, or custom `YYYY-MM-DD` range).
 - **Facet dropdowns** for **Run Name**, **Plate / Container**, **Instrument**, and **Project Membership** (including *Unassigned — in 0 projects*).
@@ -222,18 +238,22 @@ FragmentMapper indexes `.fsa` metadata and genotype calls in SQLite without copy
 | **Main Window** | Run Analysis (`Analyze`) | `Ctrl+R` |
 | **Main Window** | Open `Samples Plot` / `Size Match Editor` / `Panel Manager` | `Ctrl+L` / `Ctrl+M` / `Ctrl+J` |
 | **Main Window** | Open `Archive Browser` / `Export & Print Studio` | `Ctrl+F` / `Ctrl+P` |
+| **Main Window** | Appearance & Layout Preferences / Toggle Sidebar | `Cmd+,` *(or `View` &rarr; `Appearance & Layout...`)* / `Ctrl+B` |
+| **Main Window** | Undo / Redo Table Edits (Dropdowns, Batch, Fill Down, Paste, Comments) | `Ctrl+Z` / `Ctrl+Y` *(macOS: `Cmd+Z` / `Cmd+Shift+Z`)* |
 | **Samples Plot** | Box-Zoom into Region / Wheel X-Zoom (`Shift+Wheel` Y) | `Left-Drag` / `Wheel` (`Shift+Wheel`) |
 | **Samples Plot** | **Pan Left / Right While Zoomed In** | **`Alt + Left-Drag`** *(or Middle-Drag, or `Shift+←` / `Shift+→`)* |
+| **Samples Plot** | **Zoom / Pan Back & Forward** *(separate from Undo/Redo)* | **`Alt+←` / `Alt+→`** *(or `[` / `]`, or `‹` / `›` buttons)* |
 | **Samples Plot** | Step Previous / Next Marker | `←` / `→` |
 | **Samples Plot** | Genotyping Region / Full Trace / **Default Layout** | `Ctrl+G` / `Ctrl+0` / **`Ctrl+Shift+0`** |
 | **Samples Plot** | **Auto Y** (Refit Peak Heights) | **`Ctrl+Shift+Y`** *(or click `Auto Y`)* |
 | **Samples Plot** | Previous / Next Page of Samples | `PageUp` / `PageDown` |
-| **Samples Plot** | Mark Active Sample as **Reviewed** | `Ctrl+Shift+R` |
+| **Samples Plot** | Mark Checked Samples as **Reviewed** | `Ctrl+Shift+R` |
 | **Samples Plot** | Edit Allele Call, Add/Edit Bin, or Resize Marker | `Right-Click` on peak, bin, or marker |
-| **Samples Plot** | Undo / Redo (Alleles, Bins, Markers, Reviewed) | `Ctrl+Z` / `Ctrl+Y` *(macOS: `Cmd+Z` / `Cmd+Shift+Z`)* |
+| **Samples Plot** | Undo / Redo (Alleles, Bins, Markers, Comments, Reviewed) | `Ctrl+Z` / `Ctrl+Y` *(macOS: `Cmd+Z` / `Cmd+Shift+Z`)* |
 | **Size Match Editor** | **Draw Zoom Box & Zoom on Release** | **`Shift + Left-Drag`** or **`Alt + Left-Drag`** |
-| **Size Match Editor** | Pan Across Trace | `Left-Drag` |
+| **Size Match Editor** | Pan Across Trace / **Zoom Back & Forward** | `Left-Drag` / **`Alt+←` & `Alt+→`** |
 | **Size Match Editor** | Highlight Peak (Blue Fill) & Assign Fragment Size | `Left-Click` + **Assign Size &#9662;**, or `Right-Click` peak |
+| **Size Match Editor** | Undo / Redo (Fragments, Peaks, Algorithm, Auto-Match) | `Ctrl+Z` / `Ctrl+Shift+Z` *(macOS: `Cmd+Z` / `Cmd+Shift+Z`)* |
 
 ---
 
@@ -274,14 +294,22 @@ python -m fragmentmapper.cli demo --archive demo.sqlite
 | Genotype tables | `.txt`, `.tsv`, `.csv`, `.html` | **Long & Wide formats** + historical reference table import. |
 | Analysis reports & figures | `.pdf`, `.svg`, `.png`, `.tiff`, `.jpg`, `.html` | **Vector & high-DPI raster** export + direct OS printing. |
 
-### Calibration Literature & Built-In Size Standards
+### Scientific Methods & References
 
-- **Size Calibration:** Defaults to **Local Southern** — fitting exact reciprocal mobility curves through neighbouring triplets of standard fragments and averaging adjacent intervals (Southern, 1979; Elder & Southern, 1983). Cubic spline and global 2nd/3rd-order polynomial calibration are also selectable.
-- **Built-In Size Standards:** `Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_500_Red`, `Standard_500(-250)_Red`, and `Standard_600_Orange`, with robust endpoint slope prediction for closely spaced terminal fragments (such as `490` / `500 nt`), plus full custom standard creation under *Tools &rarr; Size Standards*.
+FragmentMapper implements transparent, peer-reviewed signal-processing and genotyping methods:
 
-1. Southern EM (1979). Measurement of DNA length by gel electrophoresis. *Analytical Biochemistry*, 100(2), 319–323.
-2. Elder JK, Southern EM (1983). Measurement of DNA length by gel electrophoresis II: comparison of methods for relating mobility to fragment length. *Analytical Biochemistry*, 128(1), 227–231. doi:10.1016/0003-2697(83)90369-X
-3. Covarrubias-Pazaran G, Diaz-Garcia L, Schlautman B, Salazar W, Zalapa J (2016). Fragman: an R package for fragment analysis. *BMC Genetics*, 17, 62. doi:10.1186/s12863-016-0365-6
+- **Internal Size-Standard Matching & Calibration:** Matches observed ladder peaks via dynamic programming with local-slope and endpoint-compression modelling (accurately resolving closely spaced terminal peaks such as `490` / `500 nt`), then calibrates scan positions to base pairs using **Local Southern** reciprocal mobility curves averaged over overlapping triplets (Southern, 1979; Elder & Southern, 1983), with cubic spline and global 2nd/3rd-order polynomial curves also selectable. Built-in standards include `Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_500_Red`, `Standard_500(-250)_Red`, and `Standard_600_Orange`, plus custom standards under *Tools &rarr; Size Standards*.
+- **Baseline Subtraction:** Offers both fast rolling-minimum subtraction (`rolling_min`) and a **3-pass peak-preserving linear baseline algorithm** (`peak_preserving`, adapted from Peccoud, 2025) that iteratively delineates contiguous peaks (`r = 0.7, 0.7, 0.5`) and removes sloped background down to 0 RFU while preserving true peak apex heights.
+- **Spectral Crosstalk (Pull-Up) Detection:** Identifies saturated fluorescence spans (determining the causing dye at the first saturated scan before clipping), saturation-edge "crater" artefacts, and non-saturated bleed-through peaks via scaled shape intersection-over-union (`IoU >= 30%`), horizontal alignment (`< 30%` sign-flipped area difference), and cross-trace ratio consistency (adapted from Peccoud, 2025). Detected crosstalk peaks are shaded in the causing dye channel's colour inside `Samples Plot`.
+- **Enhanced Microsatellite Allele Calling (1–8n):** Ranks candidate peaks by saturation width and height, clusters cascading stutter chains (`-n × repeat`) with a 1-repeat heterozygote guard, suppresses `±1 bp` incomplete plus-A adenylation shoulders, rescues longer alleles affected by short-allele dominance (`ratio × Δbp > 4`), flags substantial supplementary peaks (`XP`), and performs project-wide 1-bp microvariant vs. adenylation rescue across diploid cohorts (adapted from Peccoud, 2025, generalized to arbitrary ploidy `1–8n`).
+- **Per-Project Linear Marker Mobility Offset (`y = a + b·x`):** Aligns run-specific capillary or polymer mobility drift to existing panel bins via robust per-bin shift/linear regression without altering shared panel definitions (adapted from Peccoud, 2025).
+
+#### References
+
+1. Peccoud J (2025). STRyper: a macOS application for microsatellite genotyping and chromatogram management. *PLOS ONE*, 20(3), e0318806. https://doi.org/10.1371/journal.pone.0318806
+2. Elder JK, Southern EM (1983). Measurement of DNA length by gel electrophoresis II: comparison of methods for relating mobility to fragment length. *Analytical Biochemistry*, 128(1), 227–231. https://doi.org/10.1016/0003-2697(83)90369-X
+3. Southern EM (1979). Measurement of DNA length by gel electrophoresis. *Analytical Biochemistry*, 100(2), 319–323. https://doi.org/10.1016/0003-2697(79)90235-5
+4. Covarrubias-Pazaran G, Diaz-Garcia L, Schlautman B, Salazar W, Zalapa J (2016). Fragman: an R package for fragment analysis. *BMC Genetics*, 17, 62. https://doi.org/10.1186/s12863-016-0365-6
 
 ### Recommended Validation Before Routine Production Use
 

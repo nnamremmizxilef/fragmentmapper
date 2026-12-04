@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIntValidator, QKeySequence, QPen, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -37,12 +38,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.analysis import AlleleCall, MarkerCall, call_marker
+from ..core.analysis import AlleleCall, MarkerCall, call_marker, estimate_marker_offset
 from ..core.archive import Archive
 from ..core.panels import DYE_COLOURS, DYE_HEX, Bin, Marker, Panel
 from ..core.project import ProjectAnalyser, std_channel
 from .common import app_icon, dye_qcolor, icon, status_icon
-from .theme import plot_font, style_clean_plot
+from .theme import (
+    UiPreferences,
+    active_theme_tokens,
+    current_preferences,
+    is_dark_theme,
+    plot_font,
+    style_clean_plot,
+    theme_dye_hex,
+)
 from .viewbox import SmartPlotViewBox
 
 LABEL_MODES = ["Allele", "Allele + size", "Allele + size + height", "Hidden"]
@@ -57,6 +66,16 @@ OVERLAY_COLOURS = [
     "#86198F",  # Deep orchid
     "#3F6212",  # Dark olive
 ]
+OVERLAY_COLOURS_DARK = [
+    "#F1F5F9",  # Crisp silver-white
+    "#C4B5FD",  # Soft lavender
+    "#5EEAD4",  # Bright teal
+    "#F472B6",  # Rose plum
+    "#D6B59C",  # Warm taupe
+    "#94A3B8",  # Cool slate
+    "#E879F9",  # Light orchid
+    "#A3C9A8",  # Muted sage
+]
 # Subtle channel-tinted plot backgrounds for Split Dyes + Overlay Samples panes
 DYE_BG_TINT = {
     "blue": "#EEF5FF",
@@ -66,6 +85,25 @@ DYE_BG_TINT = {
     "orange": "#FFF4EB",
     "purple": "#F5F0FE",
 }
+DYE_BG_TINT_DARK = {
+    "blue": "#161F2E",
+    "green": "#15241D",
+    "yellow": "#252216",
+    "red": "#28171A",
+    "orange": "#271D15",
+    "purple": "#21192D",
+}
+
+
+def _overlay_palette() -> List[str]:
+    return OVERLAY_COLOURS_DARK if is_dark_theme() else OVERLAY_COLOURS
+
+
+def _overlay_bg_tint(dye_name: str) -> str:
+    if not current_preferences().overlay_dye_tint:
+        return str(active_theme_tokens()["plot_bg"])
+    table = DYE_BG_TINT_DARK if is_dark_theme() else DYE_BG_TINT
+    return table.get(dye_name, str(active_theme_tokens()["plot_bg"]))
 
 
 # ---------------------------------------------------------------- undo
@@ -159,6 +197,69 @@ class BatchToggleReviewedCommand(QUndoCommand):
         self._apply(False)
 
 
+class EditCommentCommand(QUndoCommand):
+    """Undoable marker comment edit made from the Samples Plot context menu."""
+
+    def __init__(self, win: "PlotWindow", sid: int, marker: str, old_text: str, new_text: str):
+        super().__init__(f"edit comment ({marker})")
+        self.ar, self.pid = win.ar, win.pid
+        self.win = win
+        self.sid = sid
+        self.marker = marker
+        self.old_text = old_text
+        self.new_text = new_text
+
+    def _apply(self, text: str):
+        with self.ar.con:
+            self.ar.con.execute(
+                "UPDATE calls SET comment=? WHERE project_id=? AND sample_id=? AND marker=?",
+                (text, self.pid, self.sid, self.marker),
+            )
+        try:
+            self.win.call_edited(self.sid)
+        except RuntimeError:
+            pass
+
+    def redo(self):
+        self._apply(self.new_text)
+
+    def undo(self):
+        self._apply(self.old_text)
+
+
+class EditMarkerOffsetCommand(QUndoCommand):
+    """Undoable per-project linear marker mobility offset y = a + b*x (Peccoud, 2025)."""
+
+    def __init__(
+        self,
+        win: "PlotWindow",
+        marker_name: str,
+        old_offset: Tuple[float, float],
+        new_offset: Tuple[float, float],
+        text: str = "set marker offset",
+    ):
+        super().__init__(f"{text} ({marker_name})")
+        self.ar, self.pid = win.ar, win.pid
+        self.win = win
+        self.marker_name = marker_name
+        self.old_off = (float(old_offset[0]), float(old_offset[1]))
+        self.new_off = (float(new_offset[0]), float(new_offset[1]))
+
+    def _apply(self, off: Tuple[float, float]):
+        a, b = off
+        self.ar.set_marker_offset(self.pid, self.marker_name, a, b)
+        try:
+            self.win._apply_marker_offset_recall(self.marker_name, off)
+        except RuntimeError:
+            pass
+
+    def redo(self):
+        self._apply(self.new_off)
+
+    def undo(self):
+        self._apply(self.old_off)
+
+
 # ------------------------------------------------------- graphics items
 class OverlayRegionsItem(pg.GraphicsObject):
     """Fast batched renderer for allele bins and top marker range bars."""
@@ -209,13 +310,18 @@ class OverlayRegionsItem(pg.GraphicsObject):
                         continue
                     rc = QRectF(b0, r.top(), b1 - b0, bh)
                     (virt_rects if virt else solid_rects).append(rc)
+            dark = is_dark_theme()
             if solid_rects:
-                p.setPen(QPen(QColor(190, 195, 204, 110), 0))
-                p.setBrush(QColor(226, 229, 235, 110))
+                if dark:
+                    p.setPen(QPen(QColor(135, 145, 165, 85), 0))
+                    p.setBrush(QColor(150, 160, 185, 36))
+                else:
+                    p.setPen(QPen(QColor(190, 195, 204, 110), 0))
+                    p.setBrush(QColor(226, 229, 235, 110))
                 p.drawRects(solid_rects)
             if virt_rects:
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(232, 235, 240, 65))
+                p.setBrush(QColor(150, 160, 185, 20) if dark else QColor(232, 235, 240, 65))
                 p.drawRects(virt_rects)
 
         if self.markers:
@@ -274,9 +380,14 @@ class Pane:
         self.calls: Dict[str, MarkerCall] = {}
         self.labels: List = []
         self.curves: List[pg.PlotDataItem] = []
+        self.pullup_fills: List[pg.PlotCurveItem] = []
         self.overlay: Optional[OverlayRegionsItem] = None
         self.marker_texts: List[pg.TextItem] = []
         self.edit_regions: List[pg.LinearRegionItem] = []
+        self.overlay_traces: List[dict] = []
+        self.hover_label: Optional[pg.TextItem] = None
+        self.hover_dot: Optional[pg.ScatterPlotItem] = None
+        self._hovered_idx: Optional[int] = None
 
     @property
     def is_overlay(self) -> bool:
@@ -315,6 +426,17 @@ class PlotWindow(QMainWindow):
         self.last_active_sid: Optional[int] = self.all_rows[0]["sample_id"] if self.all_rows else None
         self._fitting_y = False
         self._last_hover_t = 0.0
+        self._hovered_pane: Optional[Pane] = None
+
+        # Independent Zoom/Pan view history (separate from Undo/Redo data edits)
+        self._view_history: List[Tuple[float, float, List[Tuple[float, float]]]] = []
+        self._view_idx: int = -1
+        self._restoring_view: bool = False
+        self._rebuilding_page: bool = False
+        self._vh_timer = QTimer(self)
+        self._vh_timer.setSingleShot(True)
+        self._vh_timer.setInterval(260)
+        self._vh_timer.timeout.connect(self._commit_view_history)
 
         self._y_timer = QTimer(self)
         self._y_timer.setSingleShot(True)
@@ -341,6 +463,7 @@ class PlotWindow(QMainWindow):
         else:
             self.show_page(0)
             self.zoom_genotyping_region()
+        self._reset_view_history()
 
     @property
     def rows(self) -> List[dict]:
@@ -353,6 +476,7 @@ class PlotWindow(QMainWindow):
 
     # ------------------------------------------------------------- ui
     def _build_ui(self):
+        prefs = current_preferences()
         tb = QToolBar("Plot")
         tb.setMovable(False)
         tb.setIconSize(pg.QtCore.QSize(15, 15))
@@ -360,7 +484,7 @@ class PlotWindow(QMainWindow):
         self.addToolBar(tb)
 
         lbl_dye = QLabel("Channels:")
-        lbl_dye.setStyleSheet("color:#515154; font-weight:600; padding-right:2px;")
+        lbl_dye.setStyleSheet("font-weight:600; padding-right:2px;")
         tb.addWidget(lbl_dye)
 
         self.dye_btns = []
@@ -371,15 +495,10 @@ class PlotWindow(QMainWindow):
             b.setCheckable(True)
             b.setChecked(i != self._std_dye_index(n_dyes))
             b.setToolTip(f"Toggle {DYE_COLOURS[i]} channel")
-            col = DYE_HEX[DYE_COLOURS[i]]
-            b.setStyleSheet(
-                f"QToolButton {{ color: #FFFFFF; background-color: {col}; font-weight: 700; "
-                f"min-width: 22px; padding: 3px 5px; border-radius: 4px; border: 1px solid {col}; }}"
-                f"QToolButton:!checked {{ background-color: #EAEAEE; color: #8E8E93; border: 1px solid #C7C7CC; }}"
-            )
             b.toggled.connect(lambda _=None: self._on_dye_toggled())
             tb.addWidget(b)
             self.dye_btns.append(b)
+        self._style_dye_buttons()
 
         self.split_dyes_chk = QCheckBox("Split Dyes")
         self.split_dyes_chk.setToolTip(
@@ -404,7 +523,8 @@ class PlotWindow(QMainWindow):
         self.pp_cb.setFixedWidth(66)
         self.pp_cb.addItems(["1", "2", "4", "6", "8", "12", "16"])
         self.pp_cb.setValidator(QIntValidator(1, 16, self))
-        self.pp_cb.setCurrentText("4" if len(self.all_rows) > 1 else "1")
+        init_pp = prefs.default_samples_per_page if len(self.all_rows) > 1 else 1
+        self.pp_cb.setCurrentText(str(init_pp))
         self.pp_cb.setToolTip("Choose from the dropdown or type any number from 1 to 16")
         self.pp_cb.activated.connect(lambda _: self._on_per_page_changed())
         self.pp_cb.lineEdit().editingFinished.connect(self._on_per_page_changed)
@@ -424,11 +544,11 @@ class PlotWindow(QMainWindow):
         tb.addWidget(self.marker_cb)
 
         tb.addSeparator()
-        a_reg = QAction(icon("region"), "Genotyping Region", self)
-        a_reg.setShortcut("Ctrl+G")
-        a_reg.setToolTip("Zoom X axis to the active panel's genotyping marker range (Ctrl+G)")
-        a_reg.triggered.connect(self.zoom_genotyping_region)
-        tb.addAction(a_reg)
+        self.a_reg = QAction(icon("region"), "Genotyping Region", self)
+        self.a_reg.setShortcut("Ctrl+G")
+        self.a_reg.setToolTip("Zoom X axis to the active panel's genotyping marker range (Ctrl+G)")
+        self.a_reg.triggered.connect(self.zoom_genotyping_region)
+        tb.addAction(self.a_reg)
 
         a_full = QAction("Full Trace", self)
         a_full.setShortcut("Ctrl+0")
@@ -453,7 +573,7 @@ class PlotWindow(QMainWindow):
             a.triggered.connect(fn)
             tb.addAction(a)
 
-        # Second compact toolbar row for overlays, interactive bin/marker editing, Auto Y, pan/zoom, undo/redo, review & export
+        # Second compact toolbar row for overlays, interactive bin/marker editing, Auto Y, pan/zoom, view history, undo/redo, review & export
         self.addToolBarBreak()
         tb2 = QToolBar("Overlays & Editing")
         tb2.setMovable(False)
@@ -462,14 +582,23 @@ class PlotWindow(QMainWindow):
         self.addToolBar(tb2)
 
         self.bins_chk = QCheckBox("Bins")
-        self.bins_chk.setChecked(True)
+        self.bins_chk.setChecked(prefs.default_show_bins)
         self.bins_chk.toggled.connect(self._toggle_bins)
         tb2.addWidget(self.bins_chk)
 
         self.marker_bp_chk = QCheckBox("Marker bp")
+        self.marker_bp_chk.setChecked(prefs.default_show_marker_bp)
         self.marker_bp_chk.setToolTip("Show min–max bp boundaries inside marker header bars")
         self.marker_bp_chk.toggled.connect(self._refresh_marker_header_texts)
         tb2.addWidget(self.marker_bp_chk)
+
+        self.pullup_chk = QCheckBox("Pull-Up")
+        self.pullup_chk.setChecked(True)
+        self.pullup_chk.setToolTip(
+            "Shade detected spectral crosstalk (pull-up) peaks in the offending dye channel's colour"
+        )
+        self.pullup_chk.toggled.connect(lambda _: self.redraw_curves())
+        tb2.addWidget(self.pullup_chk)
 
         self.edit_bins_btn = QToolButton()
         self.edit_bins_btn.setText("Edit Bins/Markers")
@@ -490,6 +619,7 @@ class PlotWindow(QMainWindow):
         tb2.addWidget(QLabel("Labels:"))
         self.label_cb = QComboBox()
         self.label_cb.addItems(LABEL_MODES)
+        self.label_cb.setCurrentIndex(max(0, min(3, prefs.default_label_mode)))
         self.label_cb.currentIndexChanged.connect(lambda _: (self.auto_fit_y(), [self.draw_labels(p) for p in self.panes]))
         tb2.addWidget(self.label_cb)
 
@@ -499,17 +629,33 @@ class PlotWindow(QMainWindow):
         self.zoom_btn = QToolButton()
         self.zoom_btn.setText("Zoom Box")
         self.zoom_btn.setCheckable(True)
-        self.zoom_btn.setChecked(True)
+        self.zoom_btn.setChecked(prefs.default_drag_mode != "Pan")
         self.zoom_btn.setToolTip("Left-drag draws a blue zoom box (Alt+Drag still pans horizontally)")
         self.pan_btn = QToolButton()
         self.pan_btn.setText("Pan")
         self.pan_btn.setCheckable(True)
+        self.pan_btn.setChecked(prefs.default_drag_mode == "Pan")
         self.pan_btn.setToolTip("Left-drag pans left/right along X (Shift+Drag still draws a zoom box)")
         self.drag_mode_group.addButton(self.zoom_btn, 0)
         self.drag_mode_group.addButton(self.pan_btn, 1)
         self.pan_btn.toggled.connect(self._toggle_mouse_mode)
         tb2.addWidget(self.zoom_btn)
         tb2.addWidget(self.pan_btn)
+
+        # Separate Zoom / Pan navigation history arrows (does not mix with data Undo/Redo)
+        self.act_zoom_back = QAction(icon("back"), "", self)
+        self.act_zoom_back.setShortcuts([QKeySequence("Alt+Left"), QKeySequence("[")])
+        self.act_zoom_back.setToolTip("Zoom / Pan Back (Alt+Left or [)")
+        self.act_zoom_back.setEnabled(False)
+        self.act_zoom_back.triggered.connect(self.zoom_back)
+        tb2.addAction(self.act_zoom_back)
+
+        self.act_zoom_fwd = QAction(icon("forward"), "", self)
+        self.act_zoom_fwd.setShortcuts([QKeySequence("Alt+Right"), QKeySequence("]")])
+        self.act_zoom_fwd.setToolTip("Zoom / Pan Forward (Alt+Right or ])")
+        self.act_zoom_fwd.setEnabled(False)
+        self.act_zoom_fwd.triggered.connect(self.zoom_forward)
+        tb2.addAction(self.act_zoom_fwd)
 
         for text, key, step in (("Prev Marker", Qt.Key_Left, -1), ("Next Marker", Qt.Key_Right, 1)):
             a = QAction(text, self)
@@ -550,10 +696,10 @@ class PlotWindow(QMainWindow):
         a_rev.triggered.connect(self.toggle_checked_reviewed)
         tb2.addAction(a_rev)
 
-        a_exp = QAction(icon("export"), "Export Plots...", self)
-        a_exp.setShortcut("Ctrl+P")
-        a_exp.triggered.connect(self.export_plots_dialog)
-        tb2.addAction(a_exp)
+        self.a_exp = QAction(icon("export"), "Export Plots...", self)
+        self.a_exp.setShortcut("Ctrl+P")
+        self.a_exp.triggered.connect(self.export_plots_dialog)
+        tb2.addAction(self.a_exp)
 
         d = QAction("Delete Allele", self)
         d.setShortcuts([QKeySequence.Delete, QKeySequence(Qt.Key_Backspace)])
@@ -601,11 +747,12 @@ class PlotWindow(QMainWindow):
         sl.addWidget(self.list, 1)
 
         self.glw = pg.GraphicsLayoutWidget()
-        self.glw.setBackground("#FFFFFF")
+        self.glw.setBackground(str(active_theme_tokens()["plot_bg"]))
         self.glw.ci.layout.setSpacing(5)
         self.glw.ci.layout.setContentsMargins(8, 8, 12, 8)
         self.glw.scene().sigMouseClicked.connect(self._clicked)
         self.glw.scene().sigMouseMoved.connect(self._moved)
+        self.glw.installEventFilter(self)
 
         self.plot_scroll = QScrollArea()
         self.plot_scroll.setWidgetResizable(True)
@@ -620,6 +767,123 @@ class PlotWindow(QMainWindow):
         self.status.showMessage(
             "Drag box zooms · Wheel zooms X (Shift+Wheel scales Y) · Alt+Drag pans · Click Auto Y to refit Y · Right-click to edit alleles, bins, or markers."
         )
+
+    def _style_dye_buttons(self):
+        tok = active_theme_tokens()
+        for i, b in enumerate(self.dye_btns):
+            col = theme_dye_hex(i)
+            b.setStyleSheet(
+                f"QToolButton {{ color: #FFFFFF; background-color: {col}; font-weight: 700; "
+                f"min-width: 22px; padding: 3px 5px; border-radius: 4px; border: 1px solid {col}; }}"
+                f"QToolButton:!checked {{ background-color: {tok['bg_tab_idle']}; color: {tok['text_muted']}; "
+                f"border: 1px solid {tok['border_strong']}; }}"
+            )
+
+    def apply_appearance(self, prefs: Optional[UiPreferences] = None):
+        """Re-apply theme, dye palette, gridlines, trace line width, and overlay tints live."""
+        tok = active_theme_tokens(prefs)
+        self.glw.setBackground(str(tok["plot_bg"]))
+        self._style_dye_buttons()
+        self.a_reg.setIcon(icon("region"))
+        self.a_exp.setIcon(icon("export"))
+        self.act_zoom_back.setIcon(icon("back"))
+        self.act_zoom_fwd.setIcon(icon("forward"))
+        self.show_page(self.page, preserve_x=True)
+
+    # ---------------------------------------------- Zoom / Pan View History
+    def _sync_view_history_actions(self):
+        can_b = self._view_idx > 0
+        can_f = 0 <= self._view_idx < len(self._view_history) - 1
+        self.act_zoom_back.setEnabled(can_b)
+        self.act_zoom_fwd.setEnabled(can_f)
+        self.act_zoom_back.setToolTip(
+            f"Zoom / Pan Back ({self._view_idx}/{len(self._view_history) - 1}, Alt+Left or [)"
+            if can_b
+            else "Zoom / Pan Back (Alt+Left or [)"
+        )
+        self.act_zoom_fwd.setToolTip(
+            f"Zoom / Pan Forward ({self._view_idx + 1}/{len(self._view_history) - 1}, Alt+Right or ])"
+            if can_f
+            else "Zoom / Pan Forward (Alt+Right or ])"
+        )
+
+    def _reset_view_history(self):
+        self._vh_timer.stop()
+        self._view_history = []
+        self._view_idx = -1
+        self._commit_view_history(force=True)
+
+    def _schedule_view_history(self):
+        if self._restoring_view or self._rebuilding_page or self._fitting_y:
+            return
+        self._vh_timer.start()
+
+    def _snapshot_view(self) -> Optional[Tuple[float, float, List[Tuple[float, float]]]]:
+        if not self.panes or self.panes[0].plot is None:
+            return None
+        (x0, x1), _ = self.panes[0].plot.vb.viewRange()
+        if not (np.isfinite(x0) and np.isfinite(x1)) or x1 <= x0:
+            return None
+        ys: List[Tuple[float, float]] = []
+        for pn in self.panes:
+            if pn.plot is not None:
+                _, (y0, y1) = pn.plot.vb.viewRange()
+                ys.append((float(y0), float(y1)))
+        return (float(x0), float(x1), ys)
+
+    def _commit_view_history(self, force: bool = False):
+        if self._restoring_view or self._rebuilding_page:
+            return
+        snap = self._snapshot_view()
+        if snap is None:
+            return
+        x0, x1, ys = snap
+        if not force and 0 <= self._view_idx < len(self._view_history):
+            px0, px1, pys = self._view_history[self._view_idx]
+            xspan = max(abs(px1 - px0), 1e-6)
+            same_x = abs(x0 - px0) / xspan < 0.002 and abs(x1 - px1) / xspan < 0.002
+            same_y = len(ys) == len(pys) and all(
+                abs(a0 - b0) / max(abs(b1 - b0), 1.0) < 0.005 and abs(a1 - b1) / max(abs(b1 - b0), 1.0) < 0.005
+                for (a0, a1), (b0, b1) in zip(ys, pys)
+            )
+            if same_x and same_y:
+                return
+        if self._view_idx < len(self._view_history) - 1:
+            self._view_history = self._view_history[: self._view_idx + 1]
+        self._view_history.append(snap)
+        if len(self._view_history) > 50:
+            self._view_history.pop(0)
+        self._view_idx = len(self._view_history) - 1
+        self._sync_view_history_actions()
+
+    def _apply_view_snapshot(self, snap: Tuple[float, float, List[Tuple[float, float]]]):
+        if not self.panes or self.panes[0].plot is None:
+            return
+        x0, x1, ys = snap
+        self._vh_timer.stop()
+        self._restoring_view = True
+        try:
+            self.panes[0].plot.setXRange(x0, x1, padding=0.0)
+            if len(ys) == len(self.panes):
+                for pn, (y0, y1) in zip(self.panes, ys):
+                    if pn.plot is not None:
+                        pn.plot.vb.setYRange(y0, y1, padding=0.0)
+                        self._place_marker_names(pn)
+            else:
+                self.auto_fit_y()
+        finally:
+            self._restoring_view = False
+        self._sync_view_history_actions()
+
+    def zoom_back(self):
+        if self._view_idx > 0:
+            self._view_idx -= 1
+            self._apply_view_snapshot(self._view_history[self._view_idx])
+
+    def zoom_forward(self):
+        if 0 <= self._view_idx < len(self._view_history) - 1:
+            self._view_idx += 1
+            self._apply_view_snapshot(self._view_history[self._view_idx])
 
     def _sync_undo_actions(self):
         try:
@@ -826,27 +1090,32 @@ class PlotWindow(QMainWindow):
         self.edit_bins_btn.setChecked(False)
         self.edit_bins_btn.blockSignals(False)
 
+        prefs = current_preferences()
         self.bins_chk.blockSignals(True)
-        self.bins_chk.setChecked(True)
+        self.bins_chk.setChecked(prefs.default_show_bins)
         self.bins_chk.blockSignals(False)
 
         self.marker_bp_chk.blockSignals(True)
-        self.marker_bp_chk.setChecked(False)
+        self.marker_bp_chk.setChecked(prefs.default_show_marker_bp)
         self.marker_bp_chk.blockSignals(False)
+
+        self.pullup_chk.blockSignals(True)
+        self.pullup_chk.setChecked(True)
+        self.pullup_chk.blockSignals(False)
 
         self.zoom_btn.blockSignals(True)
         self.pan_btn.blockSignals(True)
-        self.zoom_btn.setChecked(True)
-        self.pan_btn.setChecked(False)
+        self.zoom_btn.setChecked(prefs.default_drag_mode != "Pan")
+        self.pan_btn.setChecked(prefs.default_drag_mode == "Pan")
         self.zoom_btn.blockSignals(False)
         self.pan_btn.blockSignals(False)
 
         self.label_cb.blockSignals(True)
-        self.label_cb.setCurrentIndex(0)
+        self.label_cb.setCurrentIndex(max(0, min(3, prefs.default_label_mode)))
         self.label_cb.blockSignals(False)
 
         self.pp_cb.blockSignals(True)
-        self.pp_cb.setCurrentText("4" if len(self.all_rows) > 1 else "1")
+        self.pp_cb.setCurrentText(str(prefs.default_samples_per_page if len(self.all_rows) > 1 else 1))
         self.pp_cb.blockSignals(False)
 
         n_dyes = len(self.dye_btns)
@@ -996,40 +1265,44 @@ class PlotWindow(QMainWindow):
     def _update_pane_title(self, pane: Pane):
         if pane.plot is None:
             return
+        tok = active_theme_tokens()
+        txt_col = str(tok["text"])
+        muted_col = str(tok["text_muted"])
         if pane.is_overlay and pane.forced_dye is not None:
             dn = DYE_COLOURS[pane.forced_dye]
-            dc = DYE_HEX.get(dn, "#3A3A3C")
+            dc = theme_dye_hex(dn)
+            ov_pal = _overlay_palette()
             legend_parts = []
             for idx_o, r_o in enumerate(pane.overlay_rows[:12]):
-                c_hex = OVERLAY_COLOURS[idx_o % len(OVERLAY_COLOURS)]
-                glyph = "━" if idx_o < len(OVERLAY_COLOURS) else "┄"
+                c_hex = ov_pal[idx_o % len(ov_pal)]
+                glyph = "━" if idx_o < len(ov_pal) else "┄"
                 short_name = r_o.get("sample_name") or r_o["file_name"]
                 if len(short_name) > 18:
                     short_name = short_name[:17] + "…"
                 bold_s = "font-weight:700;" if r_o["sample_id"] == pane.sid else ""
                 legend_parts.append(
                     f"<span style='color:{c_hex}; font-weight:700;'>{glyph}</span> "
-                    f"<span style='color:#1D1D1F; {bold_s}'>{short_name}</span>"
+                    f"<span style='color:{txt_col}; {bold_s}'>{short_name}</span>"
                 )
             if len(pane.overlay_rows) > 12:
-                legend_parts.append(f"<span style='color:#6E6E73;'>+{len(pane.overlay_rows) - 12} more</span>")
+                legend_parts.append(f"<span style='color:{muted_col};'>+{len(pane.overlay_rows) - 12} more</span>")
             title = (
                 f"<span style='color:{dc}; font-weight:700;'>{dn.capitalize()} Channel</span>"
-                f" <span style='color:#6E6E73;'>({len(pane.overlay_rows)} overlaid)</span>"
+                f" <span style='color:{muted_col};'>({len(pane.overlay_rows)} overlaid)</span>"
                 f"  &nbsp;&nbsp; " + " &nbsp; ".join(legend_parts)
             )
             pane.plot.setTitle(title, size="8.4pt", justify="left")
             return
 
         row = pane.row
-        sname = f"  ·  <span style='color:#6E6E73;'>{row['sample_name']}</span>" if row.get("sample_name") else ""
+        sname = f"  ·  <span style='color:{muted_col};'>{row['sample_name']}</span>" if row.get("sample_name") else ""
         dye_tag = ""
         if pane.forced_dye is not None:
             dn = DYE_COLOURS[pane.forced_dye]
-            dc = DYE_HEX.get(dn, "#3A3A3C")
+            dc = theme_dye_hex(dn)
             dye_tag = f"  ·  <span style='color:{dc}; font-weight:700;'>[{dn.capitalize()}]</span>"
         rev_tag = "   <span style='color:#248A3D; font-weight:700;'>✓ Reviewed</span>" if row.get("reviewed") else ""
-        title = f"<span style='color:#1D1D1F; font-weight:600;'>{row['file_name']}</span>{sname}{dye_tag}"
+        title = f"<span style='color:{txt_col}; font-weight:600;'>{row['file_name']}</span>{sname}{dye_tag}"
         if pane.ana is not None and not pane.ana.sizing.ok:
             title += "   <span style='color:#C9342B; font-weight:600;'>(Sizing failed — open Size Match Editor)</span>"
         elif pane.ana is not None and pane.forced_dye in (None, self.visible_dyes()[0] if self.visible_dyes() else None):
@@ -1059,98 +1332,111 @@ class PlotWindow(QMainWindow):
         if preserve_x and self.panes and self.panes[0].plot is not None:
             xr = self.panes[0].plot.vb.viewRange()[0]
 
-        self.glw.clear()
-        self.panes = []
-        self.selected = None
-        first = None
-        page_rows = active[page * n : (page + 1) * n]
-        pan_active = self.pan_btn.isChecked()
-        mouse_mode = pg.ViewBox.PanMode if pan_active else pg.ViewBox.RectMode
-        cursor = Qt.OpenHandCursor if pan_active else Qt.CrossCursor
-        vis_dyes = self.visible_dyes() or [0]
-        split_mode = self.split_dyes_chk.isChecked()
-        overlay_mode = split_mode and self.overlay_samples_chk.isChecked() and len(page_rows) > 1
+        self._rebuilding_page = True
+        self._hovered_pane = None
+        try:
+            self.glw.clear()
+            self.panes = []
+            self.selected = None
+            first = None
+            page_rows = active[page * n : (page + 1) * n]
+            pan_active = self.pan_btn.isChecked()
+            mouse_mode = pg.ViewBox.PanMode if pan_active else pg.ViewBox.RectMode
+            cursor = Qt.OpenHandCursor if pan_active else Qt.CrossCursor
+            vis_dyes = self.visible_dyes() or [0]
+            split_mode = self.split_dyes_chk.isChecked()
+            overlay_mode = split_mode and self.overlay_samples_chk.isChecked() and len(page_rows) > 1
 
-        # Build list of (primary_row, forced_dye, overlay_rows) pane specs
-        specs: List[Tuple[dict, Optional[int], Optional[List[dict]]]] = []
-        if overlay_mode:
-            primary = next((r for r in page_rows if r["sample_id"] == self.last_active_sid), page_rows[0])
-            for d in vis_dyes:
-                specs.append((primary, d, page_rows))
-        else:
-            for row in page_rows:
-                if split_mode:
-                    for d in vis_dyes:
-                        specs.append((row, d, None))
-                else:
-                    specs.append((row, None, None))
-
-        # Give each pane >= 155 px height inside the scroll area when >4 panes are shown
-        self.glw.setMinimumHeight(len(specs) * 155 if len(specs) > 4 else 0)
-
-        for i, (row, f_dye, ov_rows) in enumerate(specs):
-            pane = Pane(row, forced_dye=f_dye, overlay_rows=ov_rows)
-            pane.cached = self.cached_analysis(row)
-            if pane.is_overlay:
-                pane.overlay_cached = [(r_o, self.cached_analysis(r_o)) for r_o in pane.overlay_rows]
-            self.load_calls(pane)
-            vb = SmartPlotViewBox()
-            plt = self.glw.addPlot(row=i, col=0, viewBox=vb)
-            plt.setMenuEnabled(False)
-            is_last = i == len(specs) - 1
-            bp = pane.ana is not None and pane.ana.sizing.ok
-            style_clean_plot(
-                plt,
-                bottom_label=("Fragment Size (bp)" if bp else "Scan") if is_last else "",
-                left_label="RFU",
-                left_width=54,
-            )
-            if pane.is_overlay and f_dye is not None:
-                dn = DYE_COLOURS[f_dye] if f_dye < len(DYE_COLOURS) else "blue"
-                plt.getViewBox().setBackgroundColor(DYE_BG_TINT.get(dn, "#F8F8FA"))
-            pane.plot = plt
-            self._update_pane_title(pane)
-            plt.vb.setMouseMode(mouse_mode)
-            plt.vb.setCursor(cursor)
-            if first is None:
-                first = plt
-                plt.vb.sigXRangeChanged.connect(lambda *_: self._on_x_range_changed())
+            # Build list of (primary_row, forced_dye, overlay_rows) pane specs
+            specs: List[Tuple[dict, Optional[int], Optional[List[dict]]]] = []
+            if overlay_mode:
+                primary = next((r for r in page_rows if r["sample_id"] == self.last_active_sid), page_rows[0])
+                for d in vis_dyes:
+                    specs.append((primary, d, page_rows))
             else:
-                plt.setXLink(first)
-            plt.vb.sigRangeChanged.connect(lambda *_, pn=pane: self._place_marker_names(pn))
-            self.panes.append(pane)
-            self._rebuild_pane_overlays(pane)
-            self.redraw_curves(pane)
-            self.draw_labels(pane)
+                for row in page_rows:
+                    if split_mode:
+                        for d in vis_dyes:
+                            specs.append((row, d, None))
+                    else:
+                        specs.append((row, None, None))
 
-        if self.edit_bins_btn.isChecked() and self.panes:
-            self._install_interactive_bin_editors(self.panes[0])
+            # Give each pane >= configured minimum height inside the scroll area when >4 panes are shown
+            min_h = current_preferences().pane_min_height
+            self.glw.setMinimumHeight(len(specs) * min_h if len(specs) > 4 else 0)
 
-        self.setWindowTitle(
-            f"Samples Plot — Page {page + 1}/{n_pages} ({len(active)} shown of {len(self.all_rows)} samples)"
-        )
+            for i, (row, f_dye, ov_rows) in enumerate(specs):
+                pane = Pane(row, forced_dye=f_dye, overlay_rows=ov_rows)
+                pane.cached = self.cached_analysis(row)
+                if pane.is_overlay:
+                    pane.overlay_cached = [(r_o, self.cached_analysis(r_o)) for r_o in pane.overlay_rows]
+                self.load_calls(pane)
+                vb = SmartPlotViewBox()
+                plt = self.glw.addPlot(row=i, col=0, viewBox=vb)
+                plt.setMenuEnabled(False)
+                is_last = i == len(specs) - 1
+                bp = pane.ana is not None and pane.ana.sizing.ok
+                style_clean_plot(
+                    plt,
+                    bottom_label=("Fragment Size (bp)" if bp else "Scan") if is_last else "",
+                    left_label="RFU",
+                    left_width=54,
+                )
+                if pane.is_overlay and f_dye is not None:
+                    dn = DYE_COLOURS[f_dye] if f_dye < len(DYE_COLOURS) else "blue"
+                    plt.getViewBox().setBackgroundColor(_overlay_bg_tint(dn))
+                pane.plot = plt
+                self._update_pane_title(pane)
+                plt.vb.setMouseMode(mouse_mode)
+                plt.vb.setCursor(cursor)
+                if first is None:
+                    first = plt
+                    plt.vb.sigXRangeChanged.connect(lambda *_: self._on_x_range_changed())
+                else:
+                    plt.setXLink(first)
+                plt.vb.sigRangeChanged.connect(lambda *_, pn=pane: self._on_pane_range_changed(pn))
+                self.panes.append(pane)
+                self._rebuild_pane_overlays(pane)
+                self.redraw_curves(pane)
+                self.draw_labels(pane)
 
-        page_sids = {r["sample_id"] for r in page_rows}
-        self.list.blockSignals(True)
-        for k in range(self.list.count()):
-            it = self.list.item(k)
-            it.setSelected(it.data(Qt.UserRole) in page_sids)
-        self.list.blockSignals(False)
+            if self.edit_bins_btn.isChecked() and self.panes:
+                self._install_interactive_bin_editors(self.panes[0])
 
-        if first is not None:
-            if xr is not None:
-                first.setXRange(*xr, padding=0)
-            elif self.marker_cb.currentIndex() >= 2:
-                self._apply_marker_xrange(self.marker_cb.currentText())
-            elif self.marker_cb.currentIndex() == 0:
-                bounds = self.genotyping_bounds()
-                if bounds:
-                    first.setXRange(*bounds, padding=0)
-        self.auto_fit_y()
+            self.setWindowTitle(
+                f"Samples Plot — Page {page + 1}/{n_pages} ({len(active)} shown of {len(self.all_rows)} samples)"
+            )
+
+            page_sids = {r["sample_id"] for r in page_rows}
+            self.list.blockSignals(True)
+            for k in range(self.list.count()):
+                it = self.list.item(k)
+                it.setSelected(it.data(Qt.UserRole) in page_sids)
+            self.list.blockSignals(False)
+
+            if first is not None:
+                if xr is not None:
+                    first.setXRange(*xr, padding=0)
+                elif self.marker_cb.currentIndex() >= 2:
+                    self._apply_marker_xrange(self.marker_cb.currentText())
+                elif self.marker_cb.currentIndex() == 0:
+                    bounds = self.genotyping_bounds()
+                    if bounds:
+                        first.setXRange(*bounds, padding=0)
+            self.auto_fit_y()
+        finally:
+            self._rebuilding_page = False
+        if not preserve_x:
+            self._schedule_view_history()
+
+    def _on_pane_range_changed(self, pn: Pane):
+        self._place_marker_names(pn)
+        self._schedule_view_history()
 
     def _on_x_range_changed(self):
         for pn in self.panes:
             self._place_marker_names(pn)
+        self._schedule_view_history()
 
     def auto_fit_y(self):
         """One-shot auto-fit of Y-axis (RFU) on all visible panes with label & marker-bar headroom."""
@@ -1186,9 +1472,20 @@ class PlotWindow(QMainWindow):
                 self._place_marker_names(pane)
         finally:
             self._fitting_y = False
+        self._schedule_view_history()
 
     def _fit_all_y_with_headroom(self):
         self.auto_fit_y()
+
+    def _marker_offset(self, marker_name: str) -> Tuple[float, float]:
+        if not marker_name:
+            return (0.0, 1.0)
+        return self.ar.project_marker_offsets(self.pid).get(marker_name, (0.0, 1.0))
+
+    @staticmethod
+    def _inv_offset_bp(bp_val: float, off: Tuple[float, float]) -> float:
+        a, b = off
+        return float((bp_val - a) / (b if abs(b) > 1e-6 else 1.0))
 
     def _rebuild_pane_overlays(self, pane: Pane):
         plt = pane.plot
@@ -1206,15 +1503,20 @@ class PlotWindow(QMainWindow):
         p = self.panel(pane)
         if p:
             vis = self.pane_Visible_dyes(pane)
+            offsets = self.ar.project_marker_offsets(self.pid)
             bins_by_dye: Dict[int, List[Tuple[float, float, bool]]] = {}
             mk = []
             for m in p.markers:
                 if m.dye_index not in vis:
                     continue
+                off = offsets.get(m.name, (0.0, 1.0))
                 rank = vis.index(m.dye_index)
-                mk.append((m.min_bp, m.max_bp, DYE_HEX.get(m.dye, "#6E6E73"), rank))
+                m_lo = self._inv_offset_bp(m.min_bp, off)
+                m_hi = self._inv_offset_bp(m.max_bp, off)
+                mk.append((m_lo, m_hi, theme_dye_hex(m.dye), rank))
                 bins_by_dye.setdefault(m.dye_index, []).extend(
-                    (b.size - b.left, b.size + b.right, b.virtual) for b in m.bins
+                    (self._inv_offset_bp(b.size - b.left, off), self._inv_offset_bp(b.size + b.right, off), b.virtual)
+                    for b in m.bins
                 )
             ov = OverlayRegionsItem(bins_by_dye, mk)
             ov.show_bins = self.bins_chk.isChecked()
@@ -1227,13 +1529,25 @@ class PlotWindow(QMainWindow):
             mfont = plot_font(7.5, bold=True)
             for m in p.markers:
                 if m.dye_index in vis:
-                    txt = f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else m.name
-                    t = pg.TextItem(txt, color=DYE_HEX.get(m.dye, "#3A3A3C"), anchor=(0.5, 0.0))
+                    off = offsets.get(m.name, (0.0, 1.0))
+                    a_off, b_off = off
+                    has_off = abs(a_off) > 1e-4 or abs(b_off - 1.0) > 1e-4
+                    off_tag = ""
+                    if has_off:
+                        off_tag = (
+                            f" [off {a_off:+.2f} bp, ×{b_off:.4f}]"
+                            if abs(b_off - 1.0) > 1e-4
+                            else f" [off {a_off:+.2f} bp]"
+                        )
+                    txt = (f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else m.name) + off_tag
+                    t = pg.TextItem(txt, color=theme_dye_hex(m.dye), anchor=(0.5, 0.0))
                     t.setFont(mfont)
                     t.setZValue(5)
                     plt.addItem(t, ignoreBounds=True)
-                    t._marker_x = (m.min_bp + m.max_bp) / 2.0
-                    t._marker_w = m.max_bp - m.min_bp
+                    m_lo = self._inv_offset_bp(m.min_bp, off)
+                    m_hi = self._inv_offset_bp(m.max_bp, off)
+                    t._marker_x = (m_lo + m_hi) / 2.0
+                    t._marker_w = m_hi - m_lo
                     t._rank = vis.index(m.dye_index)
                     pane.marker_texts.append(t)
             self._place_marker_names(pane)
@@ -1251,12 +1565,32 @@ class PlotWindow(QMainWindow):
 
     def redraw_curves(self, pane: Optional[Pane] = None):
         panes = [pane] if pane else self.panes
+        lw_base = float(current_preferences().trace_line_width)
+        ov_pal = _overlay_palette()
         for pn in panes:
             if pn.plot is None:
                 continue
             for c in pn.curves:
                 pn.plot.removeItem(c)
             pn.curves = []
+            for pf in pn.pullup_fills:
+                pn.plot.removeItem(pf)
+            pn.pullup_fills = []
+            pn.overlay_traces = []
+            if pn.hover_label is not None:
+                try:
+                    pn.plot.removeItem(pn.hover_label)
+                except Exception:
+                    pass
+                pn.hover_label = None
+            if pn.hover_dot is not None:
+                try:
+                    pn.plot.removeItem(pn.hover_dot)
+                except Exception:
+                    pass
+                pn.hover_dot = None
+            pn._hovered_idx = None
+
             if pn.cached is None:
                 pn.plot.addItem(pg.TextItem("Size standard / method not set for this sample", color="#C9342B"))
                 continue
@@ -1270,34 +1604,95 @@ class PlotWindow(QMainWindow):
                     yso = cd_o.y_bp if bp_o else cd_o.y_scan
                     if len(xo) == 0 or d >= len(yso):
                         continue
-                    col_o = QColor(OVERLAY_COLOURS[idx_o % len(OVERLAY_COLOURS)])
+                    c_hex = ov_pal[idx_o % len(ov_pal)]
+                    col_o = QColor(c_hex)
                     is_primary = r_o["sample_id"] == pn.sid
-                    width = 1.9 if is_primary else 1.2
-                    style = Qt.SolidLine if idx_o < len(OVERLAY_COLOURS) else Qt.DashLine
-                    if not is_primary:
-                        col_o.setAlpha(215)
+                    width = (lw_base + 0.6) if is_primary else max(0.9, lw_base - 0.1)
+                    dashed = idx_o >= len(ov_pal)
+                    style = Qt.DashLine if dashed else Qt.SolidLine
+                    alpha = 255 if is_primary else 215
+                    col_o.setAlpha(alpha)
+                    zval = 2 if is_primary else 1
                     c = pg.PlotDataItem(xo, yso[d], pen=pg.mkPen(col_o, width=width, style=style))
-                    c.setZValue(2 if is_primary else 1)
+                    c.setZValue(zval)
                     pn.plot.addItem(c)
                     c.setDownsampling(auto=True, method="peak")
                     c.setClipToView(True)
                     pn.curves.append(c)
+                    pn.overlay_traces.append(
+                        {
+                            "sid": r_o["sample_id"],
+                            "name": r_o.get("sample_name") or r_o["file_name"],
+                            "file_name": r_o["file_name"],
+                            "color": c_hex,
+                            "dashed": dashed,
+                            "is_primary": is_primary,
+                            "bp": bp_o,
+                            "x": xo,
+                            "y": yso[d],
+                            "curve": c,
+                            "base_width": width,
+                            "base_alpha": alpha,
+                            "base_z": zval,
+                        }
+                    )
             else:
                 bp = pn.ana.sizing.ok
                 x = pn.cached.x_bp if bp else pn.cached.x_scan
                 ys = pn.cached.y_bp if bp else pn.cached.y_scan
                 if len(x) == 0:
                     continue
+                show_pu = self.pullup_chk.isChecked()
+                n_scans = pn.ana.signal.shape[1]
                 for d in self.pane_Visible_dyes(pn):
                     if d >= len(ys):
                         continue
                     col = dye_qcolor(d)
-                    c = pg.PlotDataItem(x, ys[d], pen=pg.mkPen(col, width=1.2))
+                    c = pg.PlotDataItem(x, ys[d], pen=pg.mkPen(col, width=lw_base))
                     c.setZValue(1)
                     pn.plot.addItem(c)
                     c.setDownsampling(auto=True, method="peak")
                     c.setClipToView(True)
                     pn.curves.append(c)
+
+                    # Shade detected spectral crosstalk (pull-up) peaks in the offending dye channel's colour
+                    if show_pu and d < len(pn.ana.pullup_source) and d < len(pn.ana.peaks):
+                        pu_src = pn.ana.pullup_source[d]
+                        pt = pn.ana.peaks[d]
+                        for j in np.where(pu_src >= 0)[0]:
+                            src_d = int(pu_src[j])
+                            if src_d < 0 or src_d >= len(DYE_COLOURS):
+                                continue
+                            l_sc = max(0, int(np.floor(pt.left[j])))
+                            r_sc = min(n_scans - 1, int(np.ceil(pt.right[j])))
+                            if r_sc <= l_sc:
+                                continue
+                            seg_y = np.maximum(0.0, pn.ana.signal[d, l_sc : r_sc + 1].astype(np.float64))
+                            if bp:
+                                seg_x = pn.ana.sizes[l_sc : r_sc + 1].astype(np.float64)
+                                ok_m = np.isfinite(seg_x)
+                                seg_x, seg_y = seg_x[ok_m], seg_y[ok_m]
+                                if len(seg_x) < 2:
+                                    continue
+                                ord_i = np.argsort(seg_x)
+                                seg_x, seg_y = seg_x[ord_i], seg_y[ord_i]
+                            else:
+                                seg_x = np.arange(l_sc, r_sc + 1, dtype=np.float64)
+                            src_hex = theme_dye_hex(src_d)
+                            fill_col = QColor(src_hex)
+                            fill_col.setAlpha(95)
+                            edge_col = QColor(src_hex)
+                            edge_col.setAlpha(185)
+                            fi = pg.PlotCurveItem(
+                                seg_x,
+                                seg_y,
+                                pen=pg.mkPen(edge_col, width=1.0, style=Qt.DotLine),
+                                fillLevel=0.0,
+                                brush=pg.mkBrush(fill_col),
+                            )
+                            fi.setZValue(0.5)
+                            pn.plot.addItem(fi)
+                            pn.pullup_fills.append(fi)
             if not pane:
                 self.draw_labels(pn)
         if not pane:
@@ -1318,12 +1713,14 @@ class PlotWindow(QMainWindow):
         bp = pane.ana.sizing.ok
 
         entries = []
+        offsets = self.ar.project_marker_offsets(self.pid)
         for mname, c in pane.calls.items():
             dye_i = DYE_COLOURS.index(c.dye) if c.dye in DYE_COLOURS else 0
             if dye_i not in vis:
                 continue
+            off = offsets.get(mname, (0.0, 1.0))
             for k, a in enumerate(c.alleles):
-                x = a.size if bp else float(a.scan)
+                x = self._inv_offset_bp(a.size, off) if bp else float(a.scan)
                 entries.append((x, mname, c, k, a))
         entries.sort(key=lambda e: e[0])
 
@@ -1339,22 +1736,29 @@ class PlotWindow(QMainWindow):
                 stagger = 0
             prev_px = cur_px
 
-            dcol = DYE_HEX.get(c.dye, "#3A3A3C")
+            dcol = theme_dye_hex(c.dye)
+            dark = is_dark_theme()
             head = f"<b>{a.allele}</b>"
             sub = ""
+            sub_col1 = "#C8CCD6" if dark else "#515154"
+            sub_col2 = "#9BA1B0" if dark else "#6E6E73"
             if mode >= 1:
-                sub += f"<br><span style='color:#515154;font-size:7pt;'>{a.size:.2f}</span>"
+                sub += f"<br><span style='color:{sub_col1};font-size:7pt;'>{a.size:.2f}</span>"
             if mode >= 2:
-                sub += f"<br><span style='color:#6E6E73;font-size:7pt;'>{a.height:.0f}</span>"
+                sub += f"<br><span style='color:{sub_col2};font-size:7pt;'>{a.height:.0f}</span>"
             sel = (
                 self.selected
                 and self.selected[0] is pane
                 and self.selected[1] == mname
                 and self.selected[2] == k
             )
-            bg = "#FEF08A" if sel else ("#E8F1FC" if a.edited or c.edited else "rgba(255,255,255,225)")
-            fg = "#C9342B" if a.allele == "?" else dcol
-            bdr = "#CA8A04" if sel else ("#93B8E8" if (a.edited or c.edited) else "#D2D2D7")
+            if dark:
+                bg = "#4A3F14" if sel else ("#1E324D" if a.edited or c.edited else "rgba(32,34,42,232)")
+                bdr = "#EAB308" if sel else ("#3B82F6" if (a.edited or c.edited) else "#4A4E5E")
+            else:
+                bg = "#FEF08A" if sel else ("#E8F1FC" if a.edited or c.edited else "rgba(255,255,255,225)")
+                bdr = "#CA8A04" if sel else ("#93B8E8" if (a.edited or c.edited) else "#D2D2D7")
+            fg = "#F87171" if (dark and a.allele == "?") else ("#C9342B" if a.allele == "?" else dcol)
             html = (
                 f"<div style='background-color:{bg}; color:{fg}; border:1px solid {bdr}; "
                 f"padding:0px 2px; font-size:7.5pt; line-height:1.05; text-align:center;'>{head}{sub}</div>"
@@ -1373,13 +1777,15 @@ class PlotWindow(QMainWindow):
         if not p or top_pane.plot is None:
             return
         vis = self.pane_Visible_dyes(top_pane)
+        offsets = self.ar.project_marker_offsets(self.pid)
         for m in p.markers:
             if m.dye_index not in vis:
                 continue
+            off = offsets.get(m.name, (0.0, 1.0))
             dcol = QColor(DYE_HEX.get(m.dye, "#0066CC"))
             # Draggable marker boundary region (dashed dye lines)
             m_reg = pg.LinearRegionItem(
-                values=(m.min_bp, m.max_bp),
+                values=(self._inv_offset_bp(m.min_bp, off), self._inv_offset_bp(m.max_bp, off)),
                 movable=True,
                 brush=pg.mkBrush(0, 0, 0, 0),
                 pen=pg.mkPen(dcol, width=1.6, style=Qt.DashLine),
@@ -1397,7 +1803,10 @@ class PlotWindow(QMainWindow):
             if len(vis) <= 1 or self.marker_cb.currentIndex() >= 2 or (vx1 - vx0) <= 145.0:
                 for b in m.bins:
                     b_reg = pg.LinearRegionItem(
-                        values=(b.size - b.left, b.size + b.right),
+                        values=(
+                            self._inv_offset_bp(b.size - b.left, off),
+                            self._inv_offset_bp(b.size + b.right, off),
+                        ),
                         movable=True,
                         brush=pg.mkBrush(0, 102, 204, 28),
                         pen=pg.mkPen(QColor(0, 102, 204, 150), width=1.1),
@@ -1418,6 +1827,7 @@ class PlotWindow(QMainWindow):
         m = panel.marker(marker_name)
         if m is not None:
             methods = self.ar.methods()
+            off = self._marker_offset(marker_name)
             for r in self.all_rows:
                 if r.get("panel") != panel.name:
                     continue
@@ -1426,7 +1836,7 @@ class PlotWindow(QMainWindow):
                 if cd is None:
                     continue
                 meth = methods.get(r.get("method") or "") or next(iter(methods.values()))
-                new_mc = call_marker(cd.ana, m, meth)
+                new_mc = call_marker(cd.ana, m, meth, offset=off)
                 cd.ana.calls[marker_name] = new_mc
                 existing = self.ar.get_call(self.pid, sid, marker_name)
                 if existing is None or not existing.edited:
@@ -1435,6 +1845,134 @@ class PlotWindow(QMainWindow):
         self.panelEdited.emit()
         self.callsChanged.emit(0)
         self.show_page(self.page, preserve_x=True)
+
+    def _apply_marker_offset_recall(self, marker_name: str, off: Tuple[float, float]):
+        """Update cached offsets and re-call `marker_name` across unedited project samples."""
+        methods = self.ar.methods()
+        a_off, b_off = off
+        is_identity = abs(a_off) < 1e-6 and abs(b_off - 1.0) < 1e-6
+        for cd in self.cache.values():
+            if is_identity:
+                cd.ana.marker_offsets.pop(marker_name, None)
+            else:
+                cd.ana.marker_offsets[marker_name] = off
+        for r in self.all_rows:
+            p = self.an._panels.get(r.get("panel") or "")
+            m = p.marker(marker_name) if p else None
+            if m is None:
+                continue
+            sid = r["sample_id"]
+            cd = self.cached_analysis(r)
+            if cd is None:
+                continue
+            if is_identity:
+                cd.ana.marker_offsets.pop(marker_name, None)
+            else:
+                cd.ana.marker_offsets[marker_name] = off
+            meth = methods.get(r.get("method") or "") or next(iter(methods.values()))
+            new_mc = call_marker(cd.ana, m, meth, offset=off)
+            cd.ana.calls[marker_name] = new_mc
+            existing = self.ar.get_call(self.pid, sid, marker_name)
+            if existing is None or not existing.edited:
+                with self.ar.con:
+                    self.ar._write_call(self.pid, sid, p.name, new_mc)
+        self.callsChanged.emit(0)
+        self.show_page(self.page, preserve_x=True)
+
+    def auto_align_marker_offset(self, marker: Marker):
+        """Estimate and apply a per-project linear mobility offset y = a + b*x for `marker`."""
+        if not marker.bins:
+            QMessageBox.information(
+                self, "Auto-Align Marker Offset", f"Marker '{marker.name}' has no allele bins defined."
+            )
+            return
+        obs_sizes: List[float] = []
+        for r in self.all_rows:
+            p = self.an._panels.get(r.get("panel") or "")
+            if not p or p.marker(marker.name) is None:
+                continue
+            cd = self.cached_analysis(r)
+            if cd is None or not cd.ana.sizing.ok or marker.dye_index >= len(cd.ana.peaks):
+                continue
+            d = marker.dye_index
+            pt, ps, pu = cd.ana.peaks[d], cd.ana.peak_sizes[d], cd.ana.pullup[d]
+            sel = np.where(
+                np.isfinite(ps) & (ps >= marker.min_bp - 2.5) & (ps <= marker.max_bp + 2.5) & ~pu
+            )[0]
+            if len(sel) == 0:
+                continue
+            hmax = float(np.max(pt.height[sel]))
+            strong = sel[pt.height[sel] >= 0.35 * hmax]
+            obs_sizes.extend(float(ps[i]) for i in strong)
+
+        a_new, b_new, n_matched = estimate_marker_offset(obs_sizes, marker)
+        if n_matched == 0:
+            QMessageBox.information(
+                self,
+                "Auto-Align Marker Offset",
+                f"No peaks matched the bins of '{marker.name}' within alignment tolerance.",
+            )
+            return
+        old_off = self._marker_offset(marker.name)
+        new_off = (a_new, b_new)
+        if abs(old_off[0] - new_off[0]) < 1e-4 and abs(old_off[1] - new_off[1]) < 1e-5:
+            self.status.showMessage(
+                f"Marker {marker.name} is already aligned ({n_matched} peaks matched; offset {a_new:+.2f} bp).", 5000
+            )
+            return
+        self.undo.push(
+            EditMarkerOffsetCommand(
+                self, marker.name, old_off, new_off, f"auto-align offset ({a_new:+.2f} bp)"
+            )
+        )
+        self.status.showMessage(
+            f"Aligned {marker.name} for this project: y = {a_new:+.3f} + {b_new:.5f}·x ({n_matched} peaks matched).",
+            7000,
+        )
+
+    def edit_marker_offset_dialog(self, marker: Marker):
+        old_off = self._marker_offset(marker.name)
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Run Mobility Offset — {marker.name}")
+        fl = QFormLayout(dlg)
+        note = QLabel(
+            "Applies <b>y = a + b · x</b> to this project only without modifying the master panel.<br>"
+            "<span style='color:#6E6E73;'>Example: +0.60 bp shift moves peaks right into bins shifted +0.60 bp higher.</span>"
+        )
+        note.setWordWrap(True)
+        fl.addRow(note)
+
+        s_a = QDoubleSpinBox()
+        s_a.setRange(-15.0, 15.0)
+        s_a.setDecimals(3)
+        s_a.setSingleStep(0.05)
+        s_a.setValue(old_off[0])
+        s_b = QDoubleSpinBox()
+        s_b.setRange(0.95, 1.05)
+        s_b.setDecimals(5)
+        s_b.setSingleStep(0.0005)
+        s_b.setValue(old_off[1])
+        fl.addRow("Shift a (bp):", s_a)
+        fl.addRow("Slope b (1.00000 = pure shift):", s_b)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        fl.addRow(btns)
+        if dlg.exec() == QDialog.Accepted:
+            new_off = (round(s_a.value(), 3), round(s_b.value(), 5))
+            if abs(new_off[0] - old_off[0]) > 1e-6 or abs(new_off[1] - old_off[1]) > 1e-6:
+                self.undo.push(
+                    EditMarkerOffsetCommand(
+                        self, marker.name, old_off, new_off, f"set offset ({new_off[0]:+.2f} bp)"
+                    )
+                )
+
+    def reset_marker_offset(self, marker: Marker):
+        old_off = self._marker_offset(marker.name)
+        if abs(old_off[0]) < 1e-6 and abs(old_off[1] - 1.0) < 1e-6:
+            return
+        self.undo.push(EditMarkerOffsetCommand(self, marker.name, old_off, (0.0, 1.0), "reset offset"))
+        self.status.showMessage(f"Reset project mobility offset for {marker.name} to 0.", 5000)
 
     def _push_panel_edit(self, old_panel_json: str, new_panel: Panel, marker_name: str, action: str):
         new_json = new_panel.to_json()
@@ -1448,7 +1986,8 @@ class PlotWindow(QMainWindow):
         if not m:
             return
         old_json = p.to_json()
-        lo, hi = sorted(bounds)
+        a_off, b_off = self._marker_offset(mname)
+        lo, hi = sorted((a_off + b_off * float(bounds[0]), a_off + b_off * float(bounds[1])))
         m.min_bp, m.max_bp = round(float(lo), 2), round(float(hi), 2)
         self.status.showMessage(f"Updated marker {mname} range to {m.min_bp:.2f} – {m.max_bp:.2f} bp", 6000)
         self._push_panel_edit(old_json, p, mname, "resize marker")
@@ -1460,7 +1999,8 @@ class PlotWindow(QMainWindow):
         if not b:
             return
         old_json = p.to_json()
-        lo, hi = sorted(bounds)
+        a_off, b_off = self._marker_offset(mname)
+        lo, hi = sorted((a_off + b_off * float(bounds[0]), a_off + b_off * float(bounds[1])))
         center = 0.5 * (lo + hi)
         hw = max(0.05, 0.5 * (hi - lo))
         b.size = round(float(center), 2)
@@ -1661,11 +2201,14 @@ class PlotWindow(QMainWindow):
             self._on_dye_toggled()
 
     def _apply_marker_xrange(self, name: str):
+        off = self._marker_offset(name)
         for pn in self.panes:
             p = self.panel(pn)
             m = p.marker(name) if p else None
             if m and self.panes[0].plot is not None:
-                self.panes[0].plot.setXRange(m.min_bp - 2.5, m.max_bp + 2.5, padding=0)
+                lo = self._inv_offset_bp(m.min_bp, off)
+                hi = self._inv_offset_bp(m.max_bp, off)
+                self.panes[0].plot.setXRange(lo - 2.5, hi + 2.5, padding=0)
                 break
 
     def zoom_marker(self, name: str):
@@ -1747,25 +2290,205 @@ class PlotWindow(QMainWindow):
                         best, bd = (d, j), dist
         return best
 
+    def eventFilter(self, obj, ev):
+        if obj is getattr(self, "glw", None) and ev.type() == QEvent.Leave:
+            self._clear_overlay_hover()
+        return super().eventFilter(obj, ev)
+
+    def _clear_overlay_hover(self, pn: Optional[Pane] = None):
+        target = pn if pn is not None else self._hovered_pane
+        if target is None:
+            return
+        if target._hovered_idx is not None:
+            for tr in target.overlay_traces:
+                col = QColor(tr["color"])
+                col.setAlpha(tr["base_alpha"])
+                style = Qt.DashLine if tr["dashed"] else Qt.SolidLine
+                tr["curve"].setPen(pg.mkPen(col, width=tr["base_width"], style=style))
+                tr["curve"].setZValue(tr["base_z"])
+            target._hovered_idx = None
+        if target.hover_label is not None:
+            target.hover_label.setVisible(False)
+        if target.hover_dot is not None:
+            target.hover_dot.setVisible(False)
+        if target is self._hovered_pane:
+            self._hovered_pane = None
+
+    def _find_hovered_overlay_trace(
+        self, pn: Pane, mx: float, my: float, tol_px: float = 11.0
+    ) -> Optional[Tuple[int, float, float, float]]:
+        if pn.plot is None or not pn.overlay_traces:
+            return None
+        vb = pn.plot.vb
+        rect = vb.sceneBoundingRect()
+        (x0, x1), (y0, y1) = vb.viewRange()
+        px_per_x = max(1.0, rect.width()) / max(x1 - x0, 1e-9)
+        px_per_y = max(1.0, rect.height()) / max(y1 - y0, 1e-9)
+        x_tol = (tol_px + 3.0) / px_per_x
+
+        best: Optional[Tuple[int, float, float, float]] = None
+        for idx, tr in enumerate(pn.overlay_traces):
+            x = tr["x"]
+            y = tr["y"]
+            if len(x) == 0:
+                continue
+            i0 = max(0, int(np.searchsorted(x, mx - x_tol, side="left")) - 1)
+            i1 = min(len(x), int(np.searchsorted(x, mx + x_tol, side="right")) + 1)
+            if i1 <= i0:
+                continue
+            xs = x[i0:i1]
+            ys = y[i0:i1]
+            if len(xs) == 1:
+                d_px = float(np.hypot((xs[0] - mx) * px_per_x, (ys[0] - my) * px_per_y))
+                cx, cy = float(xs[0]), float(ys[0])
+            else:
+                ax = (xs[:-1] - mx) * px_per_x
+                ay = (ys[:-1] - my) * px_per_y
+                bx = (xs[1:] - mx) * px_per_x
+                by = (ys[1:] - my) * px_per_y
+                dx = bx - ax
+                dy = by - ay
+                seg2 = dx * dx + dy * dy
+                t = np.where(
+                    seg2 > 1e-12,
+                    np.clip(-(ax * dx + ay * dy) / np.maximum(seg2, 1e-12), 0.0, 1.0),
+                    0.0,
+                )
+                dists = np.hypot(ax + t * dx, ay + t * dy)
+                k = int(np.argmin(dists))
+                d_px = float(dists[k])
+                tk = float(t[k])
+                cx = float(xs[k] + tk * (xs[k + 1] - xs[k]))
+                cy = float(ys[k] + tk * (ys[k + 1] - ys[k]))
+            if d_px <= tol_px and (best is None or d_px < best[3]):
+                best = (idx, cx, cy, d_px)
+        return best
+
+    def _update_overlay_hover(self, pn: Pane, mx: float, my: float) -> Optional[Tuple[dict, float, float]]:
+        if self._hovered_pane is not None and self._hovered_pane is not pn:
+            self._clear_overlay_hover(self._hovered_pane)
+
+        hit = self._find_hovered_overlay_trace(pn, mx, my)
+        if hit is None:
+            self._clear_overlay_hover(pn)
+            return None
+
+        idx, cx, cy, _ = hit
+        tr = pn.overlay_traces[idx]
+        if pn._hovered_idx != idx:
+            for i_t, t_item in enumerate(pn.overlay_traces):
+                col = QColor(t_item["color"])
+                style = Qt.DashLine if t_item["dashed"] else Qt.SolidLine
+                if i_t == idx:
+                    col.setAlpha(255)
+                    t_item["curve"].setPen(pg.mkPen(col, width=t_item["base_width"] + 1.35, style=style))
+                    t_item["curve"].setZValue(12)
+                else:
+                    col.setAlpha(95)
+                    t_item["curve"].setPen(pg.mkPen(col, width=t_item["base_width"], style=style))
+                    t_item["curve"].setZValue(t_item["base_z"])
+            pn._hovered_idx = idx
+
+        dark = is_dark_theme()
+        tok = active_theme_tokens()
+        if pn.hover_dot is None:
+            pn.hover_dot = pg.ScatterPlotItem(size=8.5, symbol="o")
+            pn.hover_dot.setZValue(49)
+            pn.plot.addItem(pn.hover_dot, ignoreBounds=True)
+        pn.hover_dot.setData(
+            [cx],
+            [cy],
+            brush=pg.mkBrush(tr["color"]),
+            pen=pg.mkPen("#181A20" if dark else "#FFFFFF", width=1.6),
+        )
+        pn.hover_dot.setVisible(True)
+
+        if pn.hover_label is None:
+            pn.hover_label = pg.TextItem(html="", anchor=(0.0, 1.0))
+            pn.hover_label.setZValue(50)
+            pn.plot.addItem(pn.hover_label, ignoreBounds=True)
+
+        (x0, x1), (y0, y1) = pn.plot.vb.viewRange()
+        x_frac = (mx - x0) / max(x1 - x0, 1e-9)
+        y_frac = (my - y0) / max(y1 - y0, 1e-9)
+        anc_x = 1.0 if x_frac > 0.62 else 0.0
+        anc_y = 0.0 if y_frac > 0.48 else 1.0
+        pn.hover_label.setAnchor((anc_x, anc_y))
+
+        px_per_x = self._px_per_x(pn)
+        rect = pn.plot.vb.sceneBoundingRect()
+        px_per_y = max(1.0, rect.height()) / max(y1 - y0, 1e-9)
+        off_x = (-10.0 if anc_x > 0.5 else 10.0) / px_per_x
+        off_y = (-6.0 if anc_y < 0.5 else 8.0) / px_per_y
+
+        glyph = "┄" if tr["dashed"] else "━"
+        fill_col = QColor(32, 34, 42, 245) if dark else QColor(255, 255, 255, 248)
+        pn.hover_label.fill = pg.mkBrush(fill_col)
+        pn.hover_label.border = pg.mkPen(tr["color"], width=1.4)
+        fg = str(tok["text"])
+        sub_fg = str(tok["text_muted"])
+        name_txt = tr["name"]
+        file_sub = (
+            f" <span style='color:{sub_fg}; font-size:7.6pt;'>({tr['file_name']})</span>"
+            if tr["file_name"] and tr["file_name"] != name_txt
+            else ""
+        )
+        unit = f"{cx:.2f} bp" if tr["bp"] else f"scan {cx:.0f}"
+        html = (
+            f"<div style='color:{fg}; padding:2px 5px; font-size:8.2pt; line-height:1.25;'>"
+            f"<span style='color:{tr['color']}; font-weight:700;'>{glyph}</span> "
+            f"<b>{name_txt}</b>{file_sub}"
+            f"<br><span style='color:{sub_fg}; font-size:7.6pt;'>{unit} &middot; {cy:,.0f} RFU</span>"
+            f"</div>"
+        )
+        pn.hover_label.setHtml(html)
+        pn.hover_label.setPos(mx + off_x, my + off_y)
+        pn.hover_label.setVisible(True)
+        self._hovered_pane = pn
+        return (tr, cx, cy)
+
     def _moved(self, pos):
         now = time.monotonic()
-        if now - self._last_hover_t < 0.025:
+        if now - self._last_hover_t < 0.018:
             return
         self._last_hover_t = now
         pn = self._pane_at(pos)
         if pn is None or pn.ana is None:
+            self._clear_overlay_hover()
             return
         v = pn.plot.vb.mapSceneToView(pos)
+        if pn.is_overlay and pn.overlay_traces:
+            ov_hit = self._update_overlay_hover(pn, v.x(), v.y())
+            if ov_hit is not None:
+                tr, cx, cy = ov_hit
+                unit = f"{cx:.2f} bp" if tr["bp"] else f"scan {cx:.0f}"
+                self.status.showMessage(
+                    f"{tr['file_name']}   ·   {tr['name']}   ·   {unit}   ·   {cy:,.0f} RFU"
+                )
+                return
+        else:
+            self._clear_overlay_hover()
         hit = self._nearest_peak(pn, v.x(), v.y())
         msg = f"{pn.row['file_name']}   ·   x = {v.x():.2f} bp"
         if hit:
             d, j = hit
             pt = pn.ana.peaks[d]
+            pu_txt = ""
+            if pn.ana.pullup[d][j]:
+                src_d = (
+                    int(pn.ana.pullup_source[d][j])
+                    if d < len(pn.ana.pullup_source) and j < len(pn.ana.pullup_source[d])
+                    else -1
+                )
+                if 0 <= src_d < len(DYE_COLOURS):
+                    pu_txt = f"  ·  Pull-up from {DYE_COLOURS[src_d].capitalize()}"
+                else:
+                    pu_txt = "  ·  pull-up?"
             msg += (
                 f"   |   Peak: {DYE_COLOURS[d]}  ·  {pn.ana.peak_sizes[d][j]:.2f} bp  "
                 f"·  scan {pt.scan[j]}  ·  {pt.height[j]:.0f} RFU  ·  area {pt.area[j]:.0f}"
                 + ("  ·  SATURATED" if pt.saturated[j] else "")
-                + ("  ·  pull-up?" if pn.ana.pullup[d][j] else "")
+                + pu_txt
             )
         self.status.showMessage(msg)
 
@@ -1817,11 +2540,14 @@ class PlotWindow(QMainWindow):
 
         mk = self._marker_at(pn, vx)
         if mk:
+            a_off, b_off = self._marker_offset(mk.name)
+            eff_vx = a_off + b_off * vx
+            eff_peak_bp = (a_off + b_off * peak_bp) if peak_bp is not None else None
             menu.addSection(f"Marker {mk.name} ({mk.min_bp:.1f}–{mk.max_bp:.1f} bp)")
-            snap_bp = peak_bp if (peak_bp is not None and mk.min_bp <= peak_bp <= mk.max_bp) else vx
+            snap_bp = eff_peak_bp if (eff_peak_bp is not None and mk.min_bp <= eff_peak_bp <= mk.max_bp) else eff_vx
             menu.addAction(f"Add Bin Here ({snap_bp:.2f} bp)...", lambda: self.add_bin_dialog(pn, mk, snap_bp))
 
-            hit_bin = mk.bin_for(vx)
+            hit_bin = mk.bin_for(eff_vx)
             if hit_bin:
                 b_sub = menu.addMenu(f"Bin '{hit_bin.name}' ({hit_bin.size:.2f} ± {hit_bin.left:.2f} bp)")
                 b_sub.addAction("Edit Bin (Name, Size & Width)...", lambda: self.edit_bin_dialog(pn, mk, hit_bin))
@@ -1832,8 +2558,16 @@ class PlotWindow(QMainWindow):
 
             m_sub = menu.addMenu(f"Marker Range ({mk.name})")
             m_sub.addAction("Edit Min / Max bp...", lambda: self.edit_marker_range_dialog(pn, mk))
-            m_sub.addAction(f"Set Left Boundary Here ({vx:.2f} bp)", lambda: self.edit_marker_range_dialog(pn, mk, ("left", vx)))
-            m_sub.addAction(f"Set Right Boundary Here ({vx:.2f} bp)", lambda: self.edit_marker_range_dialog(pn, mk, ("right", vx)))
+            m_sub.addAction(f"Set Left Boundary Here ({eff_vx:.2f} bp)", lambda: self.edit_marker_range_dialog(pn, mk, ("left", eff_vx)))
+            m_sub.addAction(f"Set Right Boundary Here ({eff_vx:.2f} bp)", lambda: self.edit_marker_range_dialog(pn, mk, ("right", eff_vx)))
+
+            has_off = abs(a_off) > 1e-4 or abs(b_off - 1.0) > 1e-4
+            off_lbl = f"Run Mobility Offset ({mk.name}: {a_off:+.2f} bp)" if has_off else f"Run Mobility Offset ({mk.name})"
+            off_sub = menu.addMenu(off_lbl)
+            off_sub.addAction("Auto-Align Marker Offset to Bins (This Project)...", lambda: self.auto_align_marker_offset(mk))
+            off_sub.addAction("Set Manual Offset (Shift / Slope)...", lambda: self.edit_marker_offset_dialog(mk))
+            a_rst = off_sub.addAction("Reset Offset to 0", lambda: self.reset_marker_offset(mk))
+            a_rst.setEnabled(has_off)
 
             menu.addSeparator()
             menu.addAction("Clear Calls (No Call)", lambda: self.clear_marker(pn, mk.name))
@@ -1864,7 +2598,15 @@ class PlotWindow(QMainWindow):
         if not p:
             return None
         vis = self.pane_Visible_dyes(pn)
-        cands = [m for m in p.markers if m.min_bp <= x <= m.max_bp and m.dye_index in vis]
+        offsets = self.ar.project_marker_offsets(self.pid)
+        cands = []
+        for m in p.markers:
+            if m.dye_index not in vis:
+                continue
+            a_off, b_off = offsets.get(m.name, (0.0, 1.0))
+            eff_x = a_off + b_off * float(x)
+            if m.min_bp <= eff_x <= m.max_bp:
+                cands.append(m)
         if cands:
             return cands[0]
         # Fallback to active Marker dropdown selection so Add Bin / Resize Boundary works just outside marker edges too
@@ -1888,15 +2630,23 @@ class PlotWindow(QMainWindow):
         self.undo.push(EditCallCommand(self, pn.sid, p.name if p else "", old, new, text))
 
     def add_allele(self, pn: Pane, d: int, j: int):
-        size = float(pn.ana.peak_sizes[d][j])
+        raw_size = float(pn.ana.peak_sizes[d][j])
         p = self.panel(pn)
         if p is None:
             return
-        cands = [m for m in p.markers if m.dye_index == d and m.min_bp <= size <= m.max_bp]
+        offsets = self.ar.project_marker_offsets(self.pid)
+        cands = []
+        for m in p.markers:
+            if m.dye_index != d:
+                continue
+            a_off, b_off = offsets.get(m.name, (0.0, 1.0))
+            eff_sz = a_off + b_off * raw_size
+            if m.min_bp <= eff_sz <= m.max_bp:
+                cands.append((m, eff_sz))
         if not cands:
             self.status.showMessage("Peak is outside all marker windows of the panel", 4000)
             return
-        m = cands[0]
+        m, size = cands[0]
         old = pn.calls.get(m.name)
         new = copy.deepcopy(self._current(pn, m.name))
         pt = pn.ana.peaks[d]
@@ -1972,14 +2722,10 @@ class PlotWindow(QMainWindow):
 
     def comment(self, pn: Pane, mname: str):
         c = pn.calls.get(mname)
-        text, ok = QInputDialog.getText(self, "Comment", f"Comment for {mname}:", text=c.comment if c else "")
-        if ok and c is not None:
-            with self.ar.con:
-                self.ar.con.execute(
-                    "UPDATE calls SET comment=? WHERE project_id=? AND sample_id=? AND marker=?",
-                    (text, self.pid, pn.sid, mname),
-                )
-            self.call_edited(pn.sid)
+        old_text = c.comment if c else ""
+        text, ok = QInputDialog.getText(self, "Comment", f"Comment for {mname}:", text=old_text)
+        if ok and c is not None and text != old_text:
+            self.undo.push(EditCommentCommand(self, pn.sid, mname, old_text, text))
 
     def call_edited(self, sid: int):
         for pn in self.panes:

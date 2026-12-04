@@ -32,6 +32,15 @@ if TYPE_CHECKING:
     from .main_window import MainWindow
 
 
+BUILTIN_SMART_FILTERS = [
+    ("Recent 30 Days", {"date_preset": 2}),
+    ("Unassigned Samples (0 Projects)", {"project_filter": "unassigned"}),
+    ("Flagged Calls (GQ < Pass)", {"call_filter": "flagged"}),
+    ("Off-Bin Calls (?)", {"call_filter": "offbin"}),
+    ("Manually Edited Calls", {"call_filter": "edited"}),
+]
+
+
 class ArchiveBrowser(QDialog):
     def __init__(self, main: "MainWindow"):
         super().__init__(main)
@@ -53,6 +62,27 @@ class ArchiveBrowser(QDialog):
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(12, 12, 12, 12)
         sl.setSpacing(8)
+
+        sf_hdr = QLabel("SMART FILTERS")
+        sf_hdr.setObjectName("SidebarTitle")
+        sl.addWidget(sf_hdr)
+
+        self.smart_cb = QComboBox()
+        self.smart_cb.setToolTip("Apply a built-in or saved smart search filter")
+        self.smart_cb.currentIndexChanged.connect(self._on_smart_filter_changed)
+        sl.addWidget(self.smart_cb)
+
+        sf_btns = QHBoxLayout()
+        sf_btns.setSpacing(6)
+        self.btn_save_sf = QPushButton("Save Filter...")
+        self.btn_save_sf.setToolTip("Save the current search facets as a reusable Smart Filter")
+        self.btn_save_sf.clicked.connect(lambda: self.save_smart_filter())
+        self.btn_del_sf = QPushButton("Delete")
+        self.btn_del_sf.setEnabled(False)
+        self.btn_del_sf.clicked.connect(self.delete_smart_filter)
+        sf_btns.addWidget(self.btn_save_sf, 1)
+        sf_btns.addWidget(self.btn_del_sf)
+        sl.addLayout(sf_btns)
 
         hdr = QLabel("SEARCH FACETS")
         hdr.setObjectName("SidebarTitle")
@@ -195,7 +225,103 @@ class ArchiveBrowser(QDialog):
 
         self._last_rows = []
         self._populate_facets()
+        self._populate_smart_filters()
         self.search()
+
+    def _populate_smart_filters(self, select_name: str = ""):
+        self.smart_cb.blockSignals(True)
+        self.smart_cb.clear()
+        self.smart_cb.addItem("(Custom / Manual Search)", None)
+        for nm, cfg in BUILTIN_SMART_FILTERS:
+            self.smart_cb.addItem(f"★ {nm}", {"name": nm, "builtin": True, "cfg": dict(cfg)})
+        saved = self.ar.saved_archive_filters()
+        if saved:
+            self.smart_cb.insertSeparator(self.smart_cb.count())
+            for item in saved:
+                if isinstance(item, dict) and item.get("name"):
+                    self.smart_cb.addItem(
+                        str(item["name"]),
+                        {"name": str(item["name"]), "builtin": False, "cfg": dict(item.get("cfg", {}))},
+                    )
+        if select_name:
+            for idx in range(self.smart_cb.count()):
+                d = self.smart_cb.itemData(idx)
+                if isinstance(d, dict) and d.get("name") == select_name:
+                    self.smart_cb.setCurrentIndex(idx)
+                    break
+        self.smart_cb.blockSignals(False)
+        d_cur = self.smart_cb.currentData()
+        self.btn_del_sf.setEnabled(isinstance(d_cur, dict) and not d_cur.get("builtin", True))
+
+    def _current_filter_dict(self) -> dict:
+        return {
+            "text": self.text.text().strip(),
+            "date_preset": int(self.date_preset.currentIndex()),
+            "d_from": self.d_from.date().toString("yyyy-MM-dd"),
+            "d_to": self.d_to.date().toString("yyyy-MM-dd"),
+            "run_name": self.run_cb.currentData() or "",
+            "container": self.plate_cb.currentData() or "",
+            "instrument": self.inst_cb.currentData() or "",
+            "project_filter": self.proj_cb.currentData() or "any",
+            "marker": self.marker_cb.currentText().strip(),
+            "allele": self.allele.text().strip(),
+            "call_filter": self.call_filter.currentData() or "any",
+        }
+
+    def _apply_filter_dict(self, cfg: dict):
+        self.text.setText(str(cfg.get("text", "")))
+        dp = int(cfg.get("date_preset", 0))
+        self.date_preset.setCurrentIndex(max(0, min(4, dp)))
+        if cfg.get("d_from"):
+            qdf = QDate.fromString(str(cfg["d_from"]), "yyyy-MM-dd")
+            if qdf.isValid():
+                self.d_from.setDate(qdf)
+        if cfg.get("d_to"):
+            qdt = QDate.fromString(str(cfg["d_to"]), "yyyy-MM-dd")
+            if qdt.isValid():
+                self.d_to.setDate(qdt)
+        self._on_date_preset(self.date_preset.currentIndex())
+
+        for cb, key, default in (
+            (self.run_cb, "run_name", ""),
+            (self.plate_cb, "container", ""),
+            (self.inst_cb, "instrument", ""),
+            (self.proj_cb, "project_filter", "any"),
+            (self.call_filter, "call_filter", "any"),
+        ):
+            want = cfg.get(key, default)
+            idx = cb.findData(want)
+            cb.setCurrentIndex(idx if idx >= 0 else 0)
+        self.marker_cb.setCurrentText(str(cfg.get("marker", "")))
+        self.allele.setText(str(cfg.get("allele", "")))
+        self.search()
+
+    def _on_smart_filter_changed(self, _idx: int):
+        data = self.smart_cb.currentData()
+        self.btn_del_sf.setEnabled(isinstance(data, dict) and not data.get("builtin", True))
+        if isinstance(data, dict):
+            self._apply_filter_dict(data.get("cfg", {}))
+
+    def save_smart_filter(self, name: str = ""):
+        if not name:
+            name, ok = QInputDialog.getText(self, "Save Smart Filter", "Smart filter name:")
+            if not ok or not name.strip():
+                return
+        nm = name.strip()
+        cfg = self._current_filter_dict()
+        saved = [f for f in self.ar.saved_archive_filters() if isinstance(f, dict) and f.get("name") != nm]
+        saved.append({"name": nm, "cfg": cfg})
+        self.ar.save_archive_filters(saved)
+        self._populate_smart_filters(select_name=nm)
+
+    def delete_smart_filter(self):
+        data = self.smart_cb.currentData()
+        if not isinstance(data, dict) or data.get("builtin", True):
+            return
+        nm = data.get("name", "")
+        saved = [f for f in self.ar.saved_archive_filters() if isinstance(f, dict) and f.get("name") != nm]
+        self.ar.save_archive_filters(saved)
+        self._populate_smart_filters()
 
     def _populate_facets(self):
         facets = self.ar.archive_facets()
@@ -239,6 +365,10 @@ class ArchiveBrowser(QDialog):
         return self.d_from.date().toString("yyyy-MM-dd"), self.d_to.date().toString("yyyy-MM-dd")
 
     def reset_filters(self):
+        self.smart_cb.blockSignals(True)
+        self.smart_cb.setCurrentIndex(0)
+        self.smart_cb.blockSignals(False)
+        self.btn_del_sf.setEnabled(False)
         self.text.clear()
         self.date_preset.setCurrentIndex(0)
         self.run_cb.setCurrentIndex(0)

@@ -9,7 +9,15 @@ import pytest
 
 from fragmentmapper.cli import main as cli_main
 from fragmentmapper.core.abif import AbifFile
-from fragmentmapper.core.analysis import AnalysisMethod, analyse_traces, auto_bins
+from fragmentmapper.core.analysis import (
+    AnalysisMethod,
+    SampleAnalysis,
+    analyse_traces,
+    apply_project_1bp_rescue,
+    auto_bins,
+    call_marker,
+    estimate_marker_offset,
+)
 from fragmentmapper.core.archive import Archive
 from fragmentmapper.core.mockdata import (
     DEMO_PANEL_NAME,
@@ -17,9 +25,10 @@ from fragmentmapper.core.mockdata import (
     build_demo_panel,
     load_demo_project,
 )
-from fragmentmapper.core.panels import load_panel_kit, write_bins, write_panels
+from fragmentmapper.core.panels import Bin, Marker, Panel, load_panel_kit, write_bins, write_panels
+from fragmentmapper.core.peaks import PeakTable, baseline_correct_peak_preserving, detect_crosstalk, find_trace_peaks
 from fragmentmapper.core.project import ProjectAnalyser
-from fragmentmapper.core.sizing import BUILTIN_SIZE_STANDARDS, Calibrator, _southern3, size_sample
+from fragmentmapper.core.sizing import BUILTIN_SIZE_STANDARDS, Calibrator, SizingResult, _southern3, size_sample
 from fragmentmapper.core.tables import read_genotype_table, write_genotype_table
 
 D = os.environ.get("FM_TESTDATA", os.path.join(os.path.dirname(__file__), "data"))
@@ -151,7 +160,8 @@ def test_mock_demo_project_and_edit_audit(tmp_path):
 
     # Built-in analysis methods seeded
     methods = ar.methods()
-    assert len(methods) >= 5
+    assert len(methods) >= 6
+    assert "Microsatellite (Peak-Preserving Baseline)" in methods
     assert "Polyploid Microsatellite (4n)" in methods
     assert "Dominant / AFLP (Presence-Absence)" in methods
 
@@ -222,3 +232,191 @@ def test_external_fsa_ladder_matching(fname, expect):
     got_no250 = dict(zip(r_no250.ladder_sizes.astype(int).tolist(), r_no250.ladder_scans.astype(int).tolist()))
     assert got_no250[500] == expect[500]
     assert r_no250.sq >= 0.75
+
+
+def test_baseline_peak_preserving():
+    """3-pass peak-preserving baseline drops troughs near 0 while preserving true apex heights."""
+    n = 400
+    x = np.arange(n, dtype=float)
+    slope_base = 250.0 - 0.35 * x
+    raw = slope_base + 1200.0 * np.exp(-0.5 * ((x - 140.0) / 3.0) ** 2) + 700.0 * np.exp(-0.5 * ((x - 260.0) / 3.0) ** 2)
+    corr = baseline_correct_peak_preserving(raw, min_height=50.0, preserve_height=True)
+    # Trough far from peaks is brought near zero
+    assert float(np.median(corr[40:100])) < 15.0
+    assert float(np.median(corr[180:220])) < 15.0
+    # Peak apex heights are preserved near their original raw amplitudes (>1250 and >750)
+    assert float(corr[140]) > 1250.0
+    assert float(corr[260]) > 750.0
+
+
+def test_detect_crosstalk_enhanced():
+    """Enhanced crosstalk flags aligned pull-up and saturation bleed with exact source dye, preserving true peaks."""
+    n = 600
+    x = np.arange(n, dtype=float)
+    sig = np.zeros((4, n), dtype=np.float32)
+    # 1. Tall blue peak at scan 150 with exact-aligned green pull-up (7%)
+    sig[0] += (5000.0 * np.exp(-0.5 * ((x - 150.0) / 3.0) ** 2)).astype(np.float32)
+    sig[1] += (350.0 * np.exp(-0.5 * ((x - 150.0) / 3.0) ** 2)).astype(np.float32)
+    # 2. Saturated blue peak at scan 320 with green bleed inside saturated span
+    sat_blue = np.minimum(32000.0, 45000.0 * np.exp(-0.5 * ((x - 320.0) / 4.0) ** 2))
+    sig[0] += sat_blue.astype(np.float32)
+    sig[1] += (1800.0 * np.exp(-0.5 * ((x - 320.0) / 3.2) ** 2)).astype(np.float32)
+    offscale = np.where(sat_blue >= 31999.0)[0]
+    # 3. Genuine independent green peak at scan 460
+    sig[1] += (1200.0 * np.exp(-0.5 * ((x - 460.0) / 3.0) ** 2)).astype(np.float32)
+
+    tables = [find_trace_peaks(sig[d], min_height=50.0, min_fwhm=1.0, offscale=offscale) for d in range(4)]
+    masks, sources = detect_crosstalk(sig, tables, offscale=offscale, ratio=0.1, mode="enhanced")
+
+    # Green channel has 3 peaks: 150 (pull-up from blue=0), 320 (sat pull-up from blue=0), 460 (genuine)
+    g_scans = tables[1].scan.tolist()
+    assert len(g_scans) == 3
+    idx_150 = int(np.argmin(np.abs(tables[1].scan - 150)))
+    idx_320 = int(np.argmin(np.abs(tables[1].scan - 320)))
+    idx_460 = int(np.argmin(np.abs(tables[1].scan - 460)))
+    assert masks[1][idx_150] and sources[1][idx_150] == 0
+    assert masks[1][idx_320] and sources[1][idx_320] == 0
+    assert not masks[1][idx_460] and sources[1][idx_460] == -1
+
+
+def _synthetic_sample_analysis(peak_specs, n_dyes=4):
+    """Build a minimal SampleAnalysis with synthetic peaks at specified (bp, height, sat_scans) in dye 0."""
+    n = 1000
+    sizes = np.linspace(50.0, 300.0, n)
+    sig = np.zeros((n_dyes, n), dtype=np.float32)
+    scans = np.array([int(np.argmin(np.abs(sizes - bp))) for bp, _, _ in peak_specs], dtype=int)
+    ps = np.array([float(bp) for bp, _, _ in peak_specs], dtype=float)
+    heights = np.array([float(h) for _, h, _ in peak_specs], dtype=float)
+    sat_cnt = np.array([int(sc) for _, _, sc in peak_specs], dtype=int)
+    pt0 = PeakTable(
+        scan=scans,
+        height=heights,
+        area=heights * 4.0,
+        fwhm=np.full(len(scans), 3.0),
+        left=scans - 4.0,
+        right=scans + 4.0,
+        saturated=sat_cnt > 0,
+        sat_scans=sat_cnt,
+    )
+    empty_pt = PeakTable(
+        np.zeros(0, int), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, bool)
+    )
+    peaks = [pt0] + [empty_pt] * (n_dyes - 1)
+    psizes = [ps] + [np.zeros(0)] * (n_dyes - 1)
+    pullup = [np.zeros(len(p), bool) for p in peaks]
+    pull_src = [np.full(len(p), -1, int) for p in peaks]
+    sizing = SizingResult(
+        np.array([100.0, 300.0, 600.0, 900.0]),
+        np.array([75.0, 125.0, 200.0, 275.0]),
+        "local_southern",
+        0.99,
+    )
+    return SampleAnalysis(sizing, sig, sizes, peaks, psizes, pullup, {}, pull_src, {})
+
+
+def test_enhanced_microsatellite_calling():
+    """Verify stutter-chain suppression, 1-repeat het guard, plus-A filtering, short-allele rescue, and 4n polyploidy."""
+    m = Marker(
+        "M_Test",
+        "blue",
+        100.0,
+        200.0,
+        repeat=2,
+        bins=[Bin(str(sz), float(sz), 0.5, 0.5) for sz in range(110, 180, 1)],
+    )
+    meth = AnalysisMethod(calling_mode="enhanced", ploidy=2, min_het_ratio=0.25)
+
+    # 1. Cascading stutter chain (-2 bp and -4 bp) -> calls only main allele 120
+    res_stut = _synthetic_sample_analysis([(116.0, 280.0, 0), (118.0, 900.0, 0), (120.0, 2000.0, 0)])
+    mc_stut = call_marker(res_stut, m, meth)
+    assert [a.allele for a in mc_stut.alleles] == ["120"]
+
+    # 2. 1-repeat heterozygote guard (118 at 80% of 120, no -4 stutter) -> calls 118 and 120
+    res_1rep = _synthetic_sample_analysis([(118.0, 1600.0, 0), (120.0, 2000.0, 0)])
+    mc_1rep = call_marker(res_1rep, m, meth)
+    assert [a.allele for a in mc_1rep.alleles] == ["118", "120"]
+
+    # 3. Plus-A adenylation shoulder (+1 bp smaller than allele) -> calls only 150
+    res_pa = _synthetic_sample_analysis([(150.0, 2200.0, 0), (151.0, 950.0, 0)])
+    mc_pa = call_marker(res_pa, m, meth)
+    assert [a.allele for a in mc_pa.alleles] == ["150"]
+
+    # 4. Short-allele dominance rescue: ratio = 600/4000 = 0.15 < 0.25, but 0.15 * 50 bp = 7.5 > 4
+    res_sad = _synthetic_sample_analysis([(120.0, 4000.0, 0), (170.0, 600.0, 0)])
+    mc_sad = call_marker(res_sad, m, meth)
+    assert [a.allele for a in mc_sad.alleles] == ["120", "170"]
+
+    # 5. Polyploid 4n preserves up to 4 alleles cleanly
+    meth_4n = AnalysisMethod(calling_mode="enhanced", ploidy=4, min_het_ratio=0.15)
+    res_4n = _synthetic_sample_analysis([(112.0, 1500.0, 0), (120.0, 1800.0, 0), (128.0, 1400.0, 0), (136.0, 1100.0, 0)])
+    mc_4n = call_marker(res_4n, m, meth_4n)
+    assert [a.allele for a in mc_4n.alleles] == ["112", "120", "128", "136"]
+
+
+def test_project_1bp_rescue():
+    """Project-wide rescue distinguishes a true 1-bp microvariant heterozygote from plus-A adenylation."""
+    m = Marker(
+        "M_1bp",
+        "blue",
+        100.0,
+        160.0,
+        repeat=2,
+        bins=[Bin(str(sz), float(sz), 0.4, 0.4) for sz in range(115, 136)],
+    )
+    panel = Panel("P1", "Kit1", markers=[m])
+    meth = AnalysisMethod(name="M", calling_mode="enhanced", ploidy=2, plus_a_filter=True, project_1bp_rescue=True)
+
+    # Two reference heterozygotes with negligible +1 bp shoulders
+    ana1 = _synthetic_sample_analysis([(120.0, 2000.0, 0), (130.0, 1900.0, 0)])
+    ana2 = _synthetic_sample_analysis([(122.0, 2100.0, 0), (132.0, 1800.0, 0)])
+    # Third sample is a genuine 120/121 1-bp heterozygote (ratio 0.85)
+    ana3 = _synthetic_sample_analysis([(120.0, 2000.0, 0), (121.0, 1700.0, 0)])
+    for ana in (ana1, ana2, ana3):
+        ana.calls[m.name] = call_marker(ana, m, meth)
+    # Single-sample calling initially suppresses 121 as plus-A
+    assert [a.allele for a in ana3.calls[m.name].alleles] == ["120"]
+
+    recs = [
+        (1, panel.name, meth.name, ana1, set()),
+        (2, panel.name, meth.name, ana2, set()),
+        (3, panel.name, meth.name, ana3, set()),
+    ]
+    promoted = apply_project_1bp_rescue(recs, {panel.name: panel}, {meth.name: meth})
+    assert len(promoted) == 1 and promoted[0][0] == 3
+    assert [a.allele for a in ana3.calls[m.name].alleles] == ["120", "121"]
+
+
+def test_marker_offset_and_archive_persistence(tmp_path):
+    """Per-project linear marker offset aligns drifted runs to bins and persists alongside saved Smart Filters."""
+    m = Marker(
+        "M_Drift",
+        "blue",
+        108.0,
+        132.0,
+        repeat=2,
+        bins=[Bin(str(sz), float(sz), 0.45, 0.45) for sz in (110, 114, 118, 122, 126)],
+    )
+    # Peaks systematically shifted -0.75 bp (outside +-0.45 bp bins!)
+    drifted = [109.25, 113.25, 117.25, 121.25, 125.25]
+    a, b, n_matched = estimate_marker_offset(drifted, m)
+    assert n_matched == 5
+    assert abs((a + b * 117.25) - 118.0) < 0.05
+
+    meth = AnalysisMethod(calling_mode="enhanced")
+    ana = _synthetic_sample_analysis([(113.25, 2000.0, 0), (121.25, 1800.0, 0)])
+    mc_raw = call_marker(ana, m, meth)
+    assert "OB" in mc_raw.flags
+    mc_corr = call_marker(ana, m, meth, offset=(a, b))
+    assert "OB" not in mc_corr.flags
+    assert [al.allele for al in mc_corr.alleles] == ["114", "122"]
+
+    ar = Archive(str(tmp_path / "offsets.sqlite"))
+    pid = ar.create_project("RunDrift")
+    ar.set_marker_offset(pid, "M_Drift", a, b)
+    got = ar.project_marker_offsets(pid)
+    assert "M_Drift" in got and abs(got["M_Drift"][0] - a) < 1e-6
+    ar.set_marker_offset(pid, "M_Drift", 0.0, 1.0)
+    assert "M_Drift" not in ar.project_marker_offsets(pid)
+
+    ar.save_archive_filters([{"name": "Beech Flagged", "cfg": {"text": "Beech", "call_filter": "flagged"}}])
+    assert ar.saved_archive_filters()[0]["name"] == "Beech Flagged"

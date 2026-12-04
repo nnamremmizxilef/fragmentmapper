@@ -9,6 +9,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
 from ..core.panels import DYE_COLOURS, DYE_HEX
+from .theme import icon_stroke_color, theme_dye_hex
 
 
 def _resources_dir() -> str:
@@ -34,12 +35,7 @@ ICON_STROKE = "#3A3A3C"
 
 
 def dye_qcolor(i_or_name) -> QColor:
-    name = (
-        DYE_COLOURS[i_or_name]
-        if isinstance(i_or_name, int) and i_or_name < len(DYE_COLOURS)
-        else i_or_name
-    )
-    return QColor(DYE_HEX.get(str(name), "#3A3A3C"))
+    return QColor(theme_dye_hex(i_or_name))
 
 
 def app_icon() -> QIcon:
@@ -67,8 +63,8 @@ def _draw(fn, size: int = 20) -> QPixmap:
     return pm
 
 
-def _pen(colour: str = ICON_STROKE, width: float = 1.45) -> QPen:
-    pen = QPen(QColor(colour), width)
+def _pen(colour: str = "", width: float = 1.45) -> QPen:
+    pen = QPen(QColor(colour or icon_stroke_color()), width)
     pen.setCapStyle(Qt.RoundCap)
     pen.setJoinStyle(Qt.RoundJoin)
     return pen
@@ -84,11 +80,13 @@ def _peaks(q: QPainter, s: float):
     path.cubicTo(s * 0.61, s * 0.16, s * 0.63, s * 0.82, s * 0.68, s * 0.82)
     path.cubicTo(s * 0.72, s * 0.82, s * 0.74, s * 0.48, s * 0.78, s * 0.48)
     path.cubicTo(s * 0.82, s * 0.48, s * 0.84, s * 0.82, s * 0.90, s * 0.82)
-    q.setPen(_pen(ICON_STROKE, 1.45))
+    q.setPen(_pen("", 1.45))
     q.drawPath(path)
 
 
 def icon(kind: str) -> QIcon:
+    stroke = icon_stroke_color()
+
     def play_green(q: QPainter, s: float):
         q.setBrush(QColor("#248A3D"))
         q.setPen(Qt.NoPen)
@@ -97,27 +95,27 @@ def icon(kind: str) -> QIcon:
         )
 
     def plus(q: QPainter, s: float):
-        q.setPen(_pen(ICON_STROKE, 1.55))
+        q.setPen(_pen(stroke, 1.55))
         q.drawLine(QPointF(s * 0.50, s * 0.20), QPointF(s * 0.50, s * 0.80))
         q.drawLine(QPointF(s * 0.20, s * 0.50), QPointF(s * 0.80, s * 0.50))
 
     def ruler(q: QPainter, s: float):
         q.setBrush(Qt.NoBrush)
-        q.setPen(_pen(ICON_STROKE, 1.35))
+        q.setPen(_pen(stroke, 1.35))
         q.drawRoundedRect(QRectF(s * 0.10, s * 0.30, s * 0.80, s * 0.40), 2.5, 2.5)
         for i in range(1, 6):
             x = s * (0.10 + 0.133 * i)
             q.drawLine(QPointF(x, s * 0.30), QPointF(x, s * (0.45 if i % 2 else 0.54)))
 
     def bins(q: QPainter, s: float):
-        q.setPen(_pen(ICON_STROKE, 1.3))
+        q.setPen(_pen(stroke, 1.3))
         q.setBrush(Qt.NoBrush)
         q.drawLine(QPointF(s * 0.12, s * 0.20), QPointF(s * 0.88, s * 0.20))
         for i in range(3):
             q.drawRoundedRect(QRectF(s * (0.14 + 0.27 * i), s * 0.34, s * 0.18, s * 0.50), 1.5, 1.5)
 
     def export_ic(q: QPainter, s: float):
-        q.setPen(_pen(ICON_STROKE, 1.4))
+        q.setPen(_pen(stroke, 1.4))
         q.setBrush(Qt.NoBrush)
         q.drawRoundedRect(QRectF(s * 0.18, s * 0.42, s * 0.64, s * 0.42), 2.5, 2.5)
         q.drawLine(QPointF(s * 0.50, s * 0.62), QPointF(s * 0.50, s * 0.15))
@@ -125,20 +123,20 @@ def icon(kind: str) -> QIcon:
         q.drawLine(QPointF(s * 0.66, s * 0.30), QPointF(s * 0.50, s * 0.15))
 
     def doc_ic(q: QPainter, s: float):
-        q.setPen(_pen(ICON_STROKE, 1.35))
+        q.setPen(_pen(stroke, 1.35))
         q.setBrush(Qt.NoBrush)
         q.drawRoundedRect(QRectF(s * 0.20, s * 0.12, s * 0.60, s * 0.76), 2.5, 2.5)
         for y in (0.34, 0.50, 0.66):
             q.drawLine(QPointF(s * 0.32, s * y), QPointF(s * 0.68, s * y))
 
     def search(q: QPainter, s: float):
-        q.setPen(_pen(ICON_STROKE, 1.45))
+        q.setPen(_pen(stroke, 1.45))
         q.setBrush(Qt.NoBrush)
         q.drawEllipse(QRectF(s * 0.16, s * 0.16, s * 0.46, s * 0.46))
         q.drawLine(QPointF(s * 0.56, s * 0.56), QPointF(s * 0.84, s * 0.84))
 
     def zoom_region(q: QPainter, s: float):
-        q.setPen(_pen(ICON_STROKE, 1.35))
+        q.setPen(_pen(stroke, 1.35))
         q.setBrush(Qt.NoBrush)
         q.drawLine(QPointF(s * 0.16, s * 0.22), QPointF(s * 0.16, s * 0.78))
         q.drawLine(QPointF(s * 0.84, s * 0.22), QPointF(s * 0.84, s * 0.78))
@@ -147,6 +145,16 @@ def icon(kind: str) -> QIcon:
         q.drawLine(QPointF(s * 0.36, s * 0.62), QPointF(s * 0.24, s * 0.50))
         q.drawLine(QPointF(s * 0.64, s * 0.38), QPointF(s * 0.76, s * 0.50))
         q.drawLine(QPointF(s * 0.64, s * 0.62), QPointF(s * 0.76, s * 0.50))
+
+    def nav_back(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.6))
+        q.drawLine(QPointF(s * 0.62, s * 0.22), QPointF(s * 0.34, s * 0.50))
+        q.drawLine(QPointF(s * 0.34, s * 0.50), QPointF(s * 0.62, s * 0.78))
+
+    def nav_fwd(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.6))
+        q.drawLine(QPointF(s * 0.38, s * 0.22), QPointF(s * 0.66, s * 0.50))
+        q.drawLine(QPointF(s * 0.66, s * 0.50), QPointF(s * 0.38, s * 0.78))
 
     fns = {
         "analyse": play_green,
@@ -159,6 +167,8 @@ def icon(kind: str) -> QIcon:
         "report": doc_ic,
         "search": search,
         "region": zoom_region,
+        "back": nav_back,
+        "forward": nav_fwd,
     }
     return QIcon(_draw(fns.get(kind, _peaks), 18))
 

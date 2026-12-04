@@ -1,23 +1,30 @@
-"""Analysis pipeline: preprocessing -> sizing -> peak detection -> allele calls.
+"""Analysis pipeline: preprocessing -> sizing -> peak & crosstalk detection -> allele calling.
 
 Quality flags (open-source rule set for Sizing Quality and Genotype Quality):
   SQ  sizing quality below threshold      OB  peak outside any bin ('?')
   LP  allele peak below min height        HB  heterozygote imbalance
-  XP  more candidate peaks than ploidy    SP  saturated (off-scale) peak
+  XP  extra / supplementary peaks         SP  saturated (off-scale) peak
   PU  allele peak flagged as pull-up      NC  no call
 GQ = 1 - sum(weights of raised flags), clipped to 0..1.
+
+Enhanced microsatellite calling incorporates stutter-chain clustering, plus-A
+adenylation suppression, saturation-aware peak ranking, short-allele dominance
+rescue, and project-wide 1-bp heterozygote vs. adenylation rescue adapted from
+Peccoud (2025, PLOS ONE 20(3): e0318806), generalized to arbitrary ploidy (1-8n).
 """
 from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
 from .panels import DYE_COLOURS, Marker, Panel
-from .peaks import PeakTable, find_trace_peaks, flag_pullup, preprocess
+from .peaks import PeakTable, detect_crosstalk, find_trace_peaks, preprocess
 from .sizing import SizingResult, size_sample
+
+CALLING_MODES = ["enhanced", "classic"]
 
 FLAG_WEIGHTS = {
     "SQ": 1.0,
@@ -46,14 +53,20 @@ class AnalysisMethod:
     )
     size_std_min_height: float = 50.0
     sizing_method: str = "local_southern"
-    baseline_window: int = 51        # scans; 0 = off
-    smoothing: str = "light"         # none | light | heavy
-    min_fwhm: float = 1.0            # scans
+    baseline_method: str = "rolling_min"   # rolling_min | peak_preserving (Peccoud 2025)
+    baseline_window: int = 51              # scans for rolling_min; 0 = off
+    smoothing: str = "light"               # none | light | heavy
+    min_fwhm: float = 1.0                  # scans
     size_range: tuple = (0.0, 2000.0)
-    ploidy: int = 2                  # max alleles called per marker
-    min_het_ratio: float = 0.25      # minor/major peak height to call heterozygote
+    ploidy: int = 2                        # max alleles called per marker (1-8)
+    min_het_ratio: float = 0.25            # minor/major peak height to call heterozygote
     stutter_filter: bool = True
-    stutter_default: float = 0.15    # used when the marker defines none
+    stutter_default: float = 0.15          # used in classic mode when marker defines none
+    calling_mode: str = "enhanced"         # enhanced (Peccoud 2025) | classic
+    plus_a_filter: bool = True             # suppress +-1 bp incomplete adenylation shoulders
+    short_allele_dominance: bool = True    # protect longer alleles when ratio * delta_bp > 4
+    project_1bp_rescue: bool = True        # cross-sample 1-bp microvariant vs. adenylation check
+    crosstalk_mode: str = "enhanced"       # enhanced (Peccoud 2025) | simple
     pullup_ratio: float = 0.1
     sq_pass: float = 0.75
     sq_low: float = 0.25
@@ -76,12 +89,24 @@ def builtin_methods() -> List[AnalysisMethod]:
     return [
         AnalysisMethod(name="Microsatellite Default"),
         AnalysisMethod(
+            name="Microsatellite (Peak-Preserving Baseline)",
+            baseline_method="peak_preserving",
+            smoothing="light",
+            calling_mode="enhanced",
+            crosstalk_mode="enhanced",
+            plus_a_filter=True,
+            short_allele_dominance=True,
+            project_1bp_rescue=True,
+        ),
+        AnalysisMethod(
             name="Polyploid Microsatellite (4n)",
             ploidy=4,
             min_height={d: 40.0 for d in DYE_COLOURS},
             min_het_ratio=0.15,
             stutter_filter=True,
             stutter_default=0.12,
+            calling_mode="enhanced",
+            project_1bp_rescue=False,
         ),
         AnalysisMethod(
             name="Low-Input / High Sensitivity",
@@ -107,6 +132,10 @@ def builtin_methods() -> List[AnalysisMethod]:
             min_height={d: 50.0 for d in DYE_COLOURS},
             min_het_ratio=0.10,
             stutter_filter=False,
+            calling_mode="classic",
+            plus_a_filter=False,
+            short_allele_dominance=False,
+            project_1bp_rescue=False,
         ),
     ]
 
@@ -156,10 +185,63 @@ class SampleAnalysis:
     peak_sizes: List[np.ndarray]
     pullup: List[np.ndarray]
     calls: Dict[str, MarkerCall] = field(default_factory=dict)
+    pullup_source: List[np.ndarray] = field(default_factory=list)  # offending dye index per peak (-1 = none)
+    marker_offsets: Dict[str, Tuple[float, float]] = field(default_factory=dict)
 
 
 def gq_from_flags(flags: List[str]) -> float:
     return float(np.clip(1.0 - sum(FLAG_WEIGHTS.get(f, 0.2) for f in set(flags)), 0.0, 1.0))
+
+
+def apply_marker_offset(size_bp: float, offset: Tuple[float, float] = (0.0, 1.0)) -> float:
+    """Apply linear mobility offset y = a + b * x (Peccoud, 2025)."""
+    a, b = offset
+    return float(a + b * size_bp)
+
+
+def estimate_marker_offset(
+    peak_sizes: Sequence[float],
+    marker: Marker,
+    allow_slope: bool = True,
+) -> Tuple[float, float, int]:
+    """Estimate per-project linear offset (a, b) aligning observed marker peaks to defined bins.
+
+    Returns (a, b, n_matched). Falls back to pure shift (a, 1.0) when fewer than
+    4 distinct bins are represented or span < 12 bp.
+    """
+    if not marker.bins or not peak_sizes:
+        return 0.0, 1.0, 0
+    bin_centers = np.array([b.size for b in marker.bins], dtype=float)
+    max_tol = max(0.95, 0.45 * max(marker.repeat, 1))
+    obs_matched: List[float] = []
+    bin_matched: List[float] = []
+    for sz in peak_sizes:
+        if not np.isfinite(sz):
+            continue
+        if sz < marker.min_bp - 2.5 or sz > marker.max_bp + 2.5:
+            continue
+        j = int(np.argmin(np.abs(bin_centers - sz)))
+        if abs(float(bin_centers[j]) - float(sz)) <= max_tol:
+            obs_matched.append(float(sz))
+            bin_matched.append(float(bin_centers[j]))
+    n = len(obs_matched)
+    if n == 0:
+        return 0.0, 1.0, 0
+    obs_arr = np.asarray(obs_matched, dtype=float)
+    bin_arr = np.asarray(bin_matched, dtype=float)
+    shift = float(np.median(bin_arr - obs_arr))
+    distinct_bins = np.unique(bin_arr)
+    if allow_slope and len(distinct_bins) >= 4 and (distinct_bins.max() - distinct_bins.min()) >= 12.0:
+        # Robust median-per-bin linear regression
+        bx, by = [], []
+        for bc in distinct_bins:
+            sel = bin_arr == bc
+            bx.append(float(np.median(obs_arr[sel])))
+            by.append(float(bc))
+        slope, intercept = np.polyfit(np.asarray(bx), np.asarray(by), 1)
+        if 0.97 <= float(slope) <= 1.03 and abs(float(intercept) + (float(slope) - 1.0) * float(np.mean(bx))) <= max_tol:
+            return round(float(intercept), 3), round(float(slope), 5), n
+    return round(shift, 3), 1.0, n
 
 
 def analyse_traces(
@@ -170,8 +252,16 @@ def analyse_traces(
     panel: Optional[Panel] = None,
     sizing: Optional[SizingResult] = None,
     offscale=None,
+    marker_offsets: Optional[Dict[str, Tuple[float, float]]] = None,
 ) -> SampleAnalysis:
-    sig = preprocess(traces, method.baseline_window, method.smoothing)
+    min_h_ref = min(method.min_height.values()) if method.min_height else 50.0
+    sig = preprocess(
+        traces,
+        method.baseline_window,
+        method.smoothing,
+        baseline_method=method.baseline_method,
+        min_height=min_h_ref,
+    )
     if sizing is None or not sizing.ok:
         sizing = size_sample(sig, std_channel, ladder, method.sizing_method, method.size_std_min_height)
     elif not sizing.manual and sizing.method != method.sizing_method:
@@ -195,55 +285,184 @@ def analyse_traces(
         pt = find_trace_peaks(sig[d], method.min_height.get(colour, 50), method.min_fwhm, offscale)
         peaks.append(pt)
         psizes.append(cal.size(pt.scan) if cal is not None else np.full(len(pt), np.nan))
-    pull = flag_pullup(peaks, method.pullup_ratio)
-    res = SampleAnalysis(sizing, sig, sizes, peaks, psizes, pull)
+    pull, pull_src = detect_crosstalk(
+        sig,
+        peaks,
+        offscale=offscale,
+        ratio=method.pullup_ratio,
+        mode=method.crosstalk_mode,
+    )
+    offsets = dict(marker_offsets) if marker_offsets else {}
+    res = SampleAnalysis(sizing, sig, sizes, peaks, psizes, pull, {}, pull_src, offsets)
     if panel is not None:
         for m in panel.markers:
-            res.calls[m.name] = call_marker(res, m, method)
+            off = offsets.get(m.name, (0.0, 1.0))
+            res.calls[m.name] = call_marker(res, m, method, offset=off)
     return res
 
 
-def call_marker(res: SampleAnalysis, m: Marker, method: AnalysisMethod) -> MarkerCall:
+def _call_marker_enhanced(
+    pt: PeakTable,
+    eff_ps: np.ndarray,
+    sel: np.ndarray,
+    m: Marker,
+    method: AnalysisMethod,
+) -> Tuple[np.ndarray, bool]:
+    """Cluster-based microsatellite calling (Peccoud, 2025, S1 Text pp. 5-7), generalized to 1-8n.
+
+    Returns (selected_peak_indices_sorted_by_size, has_supplementary_peak).
+    """
+    motif = float(max(m.repeat, 1))
+    sat_counts = pt.sat_scans if pt.sat_scans is not None else pt.saturated.astype(int)
+
+    # Sort candidates by position for neighbor traversal, and build rank order (-sat_scans, -height)
+    order_pos = sel[np.argsort(eff_ps[sel])]
+    n_c = len(order_pos)
+    pos_of = {int(idx): pos for pos, idx in enumerate(order_pos)}
+    ranked = sorted(order_pos.tolist(), key=lambda i: (-int(sat_counts[i]), -float(pt.height[i])))
+
+    is_child: Set[int] = set()
+    has_children: Set[int] = set()
+
+    # Step 1: Identify stutter-chain and plus-A adenylation children for each reference peak
+    for ref in ranked:
+        if ref in is_child:
+            continue
+        ref_pos = pos_of[ref]
+        ref_h = float(pt.height[ref])
+
+        # Inspect left neighbors (shorter fragments: decreasing position)
+        cur = ref
+        cur_kind = "ref"  # "ref" | "stutter" | "adenyl"
+        cur_h = ref_h
+        for p in range(ref_pos - 1, -1, -1):
+            nbr = int(order_pos[p])
+            if nbr in is_child:
+                break
+            gap = float(eff_ps[cur] - eff_ps[nbr])
+            if gap > motif + 0.5:
+                break
+            nbr_h = float(pt.height[nbr])
+            # Check stutter (motif +- 0.5 bp)
+            if abs(gap - motif) <= 0.5 and nbr_h < cur_h:
+                # 1-repeat heterozygote guard (Peccoud 2025 lines 160-167)
+                if cur_kind == "ref" and (nbr_h / max(ref_h, 1e-6)) >= 0.70:
+                    # Require a further stutter peak at motif +- 0.5 left of nbr to confirm stutter chain
+                    found_next_stutter = False
+                    for q in range(p - 1, -1, -1):
+                        q_idx = int(order_pos[q])
+                        q_gap = float(eff_ps[nbr] - eff_ps[q_idx])
+                        if q_gap > motif + 0.5:
+                            break
+                        if abs(q_gap - motif) <= 0.5 and float(pt.height[q_idx]) < nbr_h:
+                            found_next_stutter = True
+                            break
+                    if not found_next_stutter:
+                        break
+                is_child.add(nbr)
+                has_children.add(ref)
+                cur = nbr
+                cur_h = nbr_h
+                cur_kind = "adenyl" if cur_kind == "adenyl" else "stutter"
+                continue
+            # Check plus-A adenylation shoulder (0.5 - 1.5 bp, smaller than reference)
+            if method.plus_a_filter and 0.5 <= gap <= 1.5 and nbr_h < ref_h:
+                is_child.add(nbr)
+                has_children.add(ref)
+                cur = nbr
+                cur_h = nbr_h
+                cur_kind = "adenyl"
+                continue
+
+        # Inspect right neighbors (longer fragments: increasing position)
+        cur = ref
+        cur_kind = "ref"
+        cur_h = ref_h
+        for p in range(ref_pos + 1, n_c):
+            nbr = int(order_pos[p])
+            if nbr in is_child:
+                break
+            gap = float(eff_ps[nbr] - eff_ps[cur])
+            if gap > motif + 0.5:
+                break
+            nbr_h = float(pt.height[nbr])
+            # Right stutter only if height < 30% of reference (protects short-allele dominance)
+            if abs(gap - motif) <= 0.5 and nbr_h < 0.30 * ref_h and nbr_h < cur_h:
+                is_child.add(nbr)
+                has_children.add(ref)
+                cur = nbr
+                cur_h = nbr_h
+                cur_kind = "stutter"
+                continue
+            # Plus-A adenylation shoulder on the right (0.5 - 1.5 bp, smaller than reference)
+            if method.plus_a_filter and 0.5 <= gap <= 1.5 and nbr_h < ref_h:
+                is_child.add(nbr)
+                has_children.add(ref)
+                cur = nbr
+                cur_h = nbr_h
+                cur_kind = "adenyl"
+                continue
+
+    # Step 2: Promote alleles in ranked order & flag supplementary peaks (Peccoud 2025 lines 170-181)
+    chosen: List[int] = []
+    supplementary = False
+    for idx in ranked:
+        if idx in is_child:
+            continue
+        if not chosen:
+            chosen.append(idx)
+            continue
+        prev = chosen[-1]
+        h_prev = max(float(pt.height[prev]), 1e-6)
+        h_cur = float(pt.height[idx])
+        ratio = h_cur / h_prev
+        dbp = abs(float(eff_ps[idx] - eff_ps[prev]))
+
+        promote = False
+        if len(chosen) < method.ploidy:
+            if eff_ps[idx] < eff_ps[prev]:
+                # Guard close left neighbor (+-1 repeat) against unchained stutter; use min_het_ratio for distant alleles
+                req = max(0.70, method.min_het_ratio) if dbp <= motif + 0.5 else method.min_het_ratio
+                promote = ratio >= req
+            else:
+                # Right neighbor: standard ratio or short-allele dominance rescue (ratio * delta_bp > 4)
+                req_r = max(0.30, method.min_het_ratio) if method.ploidy <= 2 else method.min_het_ratio
+                promote = ratio >= req_r or (method.short_allele_dominance and ratio * dbp > 4.0 and ratio >= 0.08)
+
+        if promote:
+            chosen.append(idx)
+        else:
+            # Non-child peak not promoted -> supplementary peak warning if substantial
+            if ratio >= 0.20 or (idx in has_children and ratio >= 0.12):
+                supplementary = True
+
+    arr = np.array(chosen, dtype=int)
+    arr = arr[np.argsort(eff_ps[arr])]
+    return arr, supplementary
+
+
+def _finalize_marker_call(
+    res: SampleAnalysis,
+    m: Marker,
+    method: AnalysisMethod,
+    keep: np.ndarray,
+    eff_ps: np.ndarray,
+    extra_xp: bool,
+    pullup_in_range: bool,
+) -> MarkerCall:
     d = m.dye_index
+    pt = res.peaks[d]
     mc = MarkerCall(m.name, m.dye)
-    if not res.sizing.ok or d >= len(res.peaks):
-        mc.flags = ["SQ", "NC"]
-        mc.gq = 0.0
-        return mc
-    pt, ps, pu = res.peaks[d], res.peak_sizes[d], res.pullup[d]
-    sel = np.where(np.isfinite(ps) & (ps >= m.min_bp) & (ps <= m.max_bp) & ~pu)[0]
-    pullup_in_range = np.any(np.isfinite(ps) & (ps >= m.min_bp) & (ps <= m.max_bp) & pu)
-    if len(sel) == 0:
-        mc.flags = ["NC"] + (["SQ"] if res.sizing.sq < method.sq_low else [])
-        mc.gq = 0.0
-        return mc
-    keep = []
-    ratio = m.stutter_ratio if m.stutter_ratio > 0 else method.stutter_default
-    for i in sel:
-        is_stutter = False
-        if method.stutter_filter:
-            for j in sel:
-                if j == i or pt.height[j] <= pt.height[i]:
-                    continue
-                if abs((ps[j] - ps[i]) - m.repeat) <= 0.6 and pt.height[i] <= ratio * pt.height[j]:
-                    is_stutter = True
-                    break
-        if not is_stutter:
-            keep.append(i)
-    keep = np.array(keep, int)
-    hmax = pt.height[keep].max()
-    keep = keep[pt.height[keep] >= method.min_het_ratio * hmax]
-    flags = []
-    if len(keep) > method.ploidy:
+    flags: List[str] = []
+    if extra_xp:
         flags.append("XP")
-    keep = keep[np.argsort(-pt.height[keep])][: method.ploidy]
-    keep = keep[np.argsort(ps[keep])]
     for i in keep:
-        b = m.bin_for(ps[i])
-        name = b.name if b is not None else ("?" if m.bins else f"{ps[i]:.0f}")
+        sz = float(eff_ps[i])
+        b = m.bin_for(sz)
+        name = b.name if b is not None else ("?" if m.bins else f"{sz:.0f}")
         if b is None and m.bins:
             flags.append("OB")
-        mc.alleles.append(AlleleCall(name, float(ps[i]), float(pt.height[i]), float(pt.area[i]), int(pt.scan[i])))
+        mc.alleles.append(AlleleCall(name, sz, float(pt.height[i]), float(pt.area[i]), int(pt.scan[i])))
         if pt.saturated[i]:
             flags.append("SP")
     if len(mc.alleles) == 2 and min(a.height for a in mc.alleles) < 0.5 * max(a.height for a in mc.alleles):
@@ -258,6 +477,173 @@ def call_marker(res: SampleAnalysis, m: Marker, method: AnalysisMethod) -> Marke
     mc.flags = sorted(set(flags))
     mc.gq = gq_from_flags(mc.flags)
     return mc
+
+
+def call_marker(
+    res: SampleAnalysis,
+    m: Marker,
+    method: AnalysisMethod,
+    offset: Optional[Tuple[float, float]] = None,
+) -> MarkerCall:
+    d = m.dye_index
+    mc = MarkerCall(m.name, m.dye)
+    if not res.sizing.ok or d >= len(res.peaks):
+        mc.flags = ["SQ", "NC"]
+        mc.gq = 0.0
+        return mc
+    pt, ps, pu = res.peaks[d], res.peak_sizes[d], res.pullup[d]
+    off = offset if offset is not None else res.marker_offsets.get(m.name, (0.0, 1.0))
+    a_off, b_off = off
+    eff_ps = a_off + b_off * ps
+
+    in_win = np.isfinite(eff_ps) & (eff_ps >= m.min_bp) & (eff_ps <= m.max_bp)
+    sel = np.where(in_win & ~pu)[0]
+    pullup_in_range = bool(np.any(in_win & pu))
+    if len(sel) == 0:
+        mc.flags = ["NC"] + (["SQ"] if res.sizing.sq < method.sq_low else []) + (["PU"] if pullup_in_range else [])
+        mc.gq = 0.0
+        return mc
+
+    if method.calling_mode == "enhanced" and method.stutter_filter:
+        keep, extra_xp = _call_marker_enhanced(pt, eff_ps, sel, m, method)
+        return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range)
+
+    # Classic calling mode (simple single-step stutter filter + flat ratio)
+    keep_list = []
+    ratio = m.stutter_ratio if m.stutter_ratio > 0 else method.stutter_default
+    for i in sel:
+        is_stutter = False
+        if method.stutter_filter:
+            for j in sel:
+                if j == i or pt.height[j] <= pt.height[i]:
+                    continue
+                if abs((eff_ps[j] - eff_ps[i]) - m.repeat) <= 0.6 and pt.height[i] <= ratio * pt.height[j]:
+                    is_stutter = True
+                    break
+        if not is_stutter:
+            keep_list.append(i)
+    keep = np.array(keep_list, int)
+    hmax = pt.height[keep].max()
+    keep = keep[pt.height[keep] >= method.min_het_ratio * hmax]
+    extra_xp = len(keep) > method.ploidy
+    keep = keep[np.argsort(-pt.height[keep])][: method.ploidy]
+    keep = keep[np.argsort(eff_ps[keep])]
+    return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range)
+
+
+def apply_project_1bp_rescue(
+    sample_records: List[Tuple[int, str, str, SampleAnalysis, Set[str]]],
+    panels: Dict[str, Panel],
+    methods: Dict[str, AnalysisMethod],
+    marker_offsets: Optional[Dict[str, Tuple[float, float]]] = None,
+) -> List[Tuple[int, str, str, MarkerCall]]:
+    """Project-wide 1-bp heterozygote vs. adenylation rescue (Peccoud, 2025, S1 Text lines 182-197).
+
+    sample_records: list of (sid, panel_name, method_name, SampleAnalysis, manually_edited_markers).
+    Returns list of (sid, panel_name, marker_name, updated_MarkerCall) for promoted calls.
+    """
+    offsets = marker_offsets or {}
+    # Group candidate records by (panel_name, marker_name)
+    by_marker: Dict[Tuple[str, str], List[dict]] = {}
+
+    for sid, pname, mname_method, ana, edited_markers in sample_records:
+        panel = panels.get(pname)
+        meth = methods.get(mname_method)
+        if panel is None or meth is None:
+            continue
+        if meth.ploidy != 2 or meth.calling_mode != "enhanced" or not (meth.plus_a_filter and meth.project_1bp_rescue):
+            continue
+        if not ana.sizing.ok:
+            continue
+        for m in panel.markers:
+            if m.name in edited_markers:
+                continue
+            mc = ana.calls.get(m.name)
+            if mc is None or not mc.alleles or mc.edited:
+                continue
+            d = m.dye_index
+            if d >= len(ana.peaks):
+                continue
+            pt, ps, pu = ana.peaks[d], ana.peak_sizes[d], ana.pullup[d]
+            a_off, b_off = offsets.get(m.name, ana.marker_offsets.get(m.name, (0.0, 1.0)))
+            eff_ps = a_off + b_off * ps
+            in_win = np.where(np.isfinite(eff_ps) & (eff_ps >= m.min_bp) & (eff_ps <= m.max_bp) & ~pu)[0]
+            called_scans = {a.scan for a in mc.alleles}
+
+            max_l, max_s = 0.0, 0.0
+            best_cand = None  # (ratio, dir_str, peak_idx)
+            for a in mc.alleles:
+                if a.height <= 0:
+                    continue
+                for idx in in_win:
+                    if int(pt.scan[idx]) in called_scans:
+                        continue
+                    diff = float(eff_ps[idx] - a.size)
+                    if 0.5 <= diff <= 1.5:
+                        r_l = float(pt.height[idx]) / a.height
+                        if r_l > max_l:
+                            max_l = r_l
+                        if best_cand is None or r_l > best_cand[0]:
+                            best_cand = (r_l, "L", int(idx))
+                    elif -1.5 <= diff <= -0.5:
+                        r_s = float(pt.height[idx]) / a.height
+                        if r_s > max_s:
+                            max_s = r_s
+                        if best_cand is None or r_s > best_cand[0]:
+                            best_cand = (r_s, "S", int(idx))
+
+            by_marker.setdefault((pname, m.name), []).append(
+                {
+                    "sid": sid,
+                    "panel": panel,
+                    "marker": m,
+                    "method": meth,
+                    "ana": ana,
+                    "mc": mc,
+                    "eff_ps": eff_ps,
+                    "is_het": len(mc.alleles) >= 2,
+                    "L": max_l,
+                    "S": max_s,
+                    "best": best_cand,
+                }
+            )
+
+    promoted: List[Tuple[int, str, str, MarkerCall]] = []
+    for (pname, marker_name), recs in by_marker.items():
+        hets = [r for r in recs if r["is_het"]]
+        homs = [r for r in recs if not r["is_het"]]
+        if len(hets) < 2 or len(homs) < 1:
+            continue
+        mean_l = float(np.mean([r["L"] for r in hets]))
+        mean_s = float(np.mean([r["S"] for r in hets]))
+        for r in homs:
+            cand = r["best"]
+            if cand is None:
+                continue
+            ratio, direction, pk_idx = cand
+            ok = (direction == "L" and ratio > 6.0 * mean_l and ratio >= 0.5) or (
+                direction == "S" and ratio > 6.0 * mean_s and ratio >= 0.5
+            )
+            if not ok:
+                continue
+            m = r["marker"]
+            ana = r["ana"]
+            pt = ana.peaks[m.dye_index]
+            eff_ps = r["eff_ps"]
+            existing_scans = {a.scan for a in r["mc"].alleles}
+            # Combine existing allele index + promoted peak index
+            cur_idxs = [int(np.argmin(np.abs(pt.scan - sc))) for sc in existing_scans if len(pt.scan)]
+            if pk_idx not in cur_idxs:
+                cur_idxs.append(pk_idx)
+            keep = np.array(cur_idxs, dtype=int)
+            keep = keep[np.argsort(eff_ps[keep])]
+            in_win_pu = bool(
+                np.any(np.isfinite(eff_ps) & (eff_ps >= m.min_bp) & (eff_ps <= m.max_bp) & ana.pullup[m.dye_index])
+            )
+            new_mc = _finalize_marker_call(ana, m, r["method"], keep, eff_ps, "XP" in r["mc"].flags, in_win_pu)
+            ana.calls[marker_name] = new_mc
+            promoted.append((r["sid"], pname, marker_name, new_mc))
+    return promoted
 
 
 def quality_class(value: float, pass_thr: float, low_thr: float) -> str:

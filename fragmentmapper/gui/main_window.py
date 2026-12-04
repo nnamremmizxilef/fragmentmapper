@@ -1,13 +1,14 @@
 """Main window: minimal macOS-style project sidebar, Samples tab, and Genotypes tab."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 import shutil
 from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QUndoStack
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -52,7 +53,19 @@ from .export_studio import ExportStudioDialog
 from .library import LibraryManager
 from .models import ComboDelegate, GenotypesModel, SamplesModel, SortFilterProxy, sample_type_items
 from .plotwindow import PlotWindow
+from .preferences import AppearancePreferencesDialog
 from .sizematch import SizeMatchEditor
+from .theme import (
+    ACCENT_PRESETS,
+    TABLE_DENSITY_PX,
+    THEME_PRESETS,
+    UiPreferences,
+    active_theme_tokens,
+    apply_desktop_theme,
+    current_preferences,
+    load_preferences,
+    save_preferences,
+)
 
 PLOIDY_CHOICES = (1, 2, 3, 4, 6, 8)
 
@@ -249,13 +262,18 @@ class MainWindow(QMainWindow):
         self.pid: Optional[int] = None
         self.undo = QUndoStack(self)
         self.plot_windows: List[PlotWindow] = []
+        self.prefs: UiPreferences = current_preferences()
         self.setWindowIcon(app_icon())
         self.resize(1460, 860)
         self._build()
+        self._apply_preferences(self.prefs, save=False, retheme_app=False)
+        self._restore_window_layout()
         self.refresh_projects()
         last = self.ar.setting("last_project")
         if last is not None:
             self.open_project(last)
+        if self.prefs.default_tab in (0, 1):
+            self.tabs.setCurrentIndex(self.prefs.default_tab)
         self._update_title()
 
     # -------------------------------------------------------------- ui
@@ -320,6 +338,81 @@ class MainWindow(QMainWindow):
         e.addSeparator()
         act(e, "Remove Selected Samples from Project", self.remove_samples)
 
+        # Native macOS app menu Settings... (Cmd+,) via PreferencesRole
+        a_prefs_role = QAction("Settings...", self)
+        a_prefs_role.setMenuRole(QAction.PreferencesRole)
+        a_prefs_role.setShortcut(QKeySequence.Preferences)
+        a_prefs_role.triggered.connect(self.open_preferences)
+        e.addAction(a_prefs_role)
+
+        # --- View menu: quick appearance & layout customization ---
+        v = mb.addMenu("&View")
+
+        m_theme = v.addMenu("Theme")
+        self._theme_group = QActionGroup(self)
+        self._theme_group.setExclusive(True)
+        self._theme_actions = {}
+        for tname in THEME_PRESETS:
+            ta = QAction(tname, self)
+            ta.setCheckable(True)
+            ta.setData(tname)
+            ta.triggered.connect(lambda _=False, n=tname: self._set_pref("theme", n))
+            self._theme_group.addAction(ta)
+            m_theme.addAction(ta)
+            self._theme_actions[tname] = ta
+
+        m_accent = v.addMenu("Accent Colour")
+        self._accent_group = QActionGroup(self)
+        self._accent_group.setExclusive(True)
+        self._accent_actions = {}
+        for aname in ACCENT_PRESETS:
+            aa = QAction(aname, self)
+            aa.setCheckable(True)
+            aa.setData(aname)
+            aa.triggered.connect(lambda _=False, n=aname: self._set_pref("accent", n))
+            self._accent_group.addAction(aa)
+            m_accent.addAction(aa)
+            self._accent_actions[aname] = aa
+
+        m_dens = v.addMenu("Table Row Density")
+        self._density_group = QActionGroup(self)
+        self._density_group.setExclusive(True)
+        self._density_actions = {}
+        for dname in TABLE_DENSITY_PX:
+            da = QAction(dname, self)
+            da.setCheckable(True)
+            da.setData(dname)
+            da.triggered.connect(lambda _=False, n=dname: self._set_pref("table_density", n))
+            self._density_group.addAction(da)
+            m_dens.addAction(da)
+            self._density_actions[dname] = da
+
+        v.addSeparator()
+        self.a_show_sidebar = QAction("Show Projects Sidebar", self)
+        self.a_show_sidebar.setCheckable(True)
+        self.a_show_sidebar.setShortcut("Ctrl+B")
+        self.a_show_sidebar.toggled.connect(lambda on: self._set_pref("show_sidebar", bool(on)))
+        v.addAction(self.a_show_sidebar)
+
+        self.a_toolbar_labels = QAction("Show Toolbar Labels", self)
+        self.a_toolbar_labels.setCheckable(True)
+        self.a_toolbar_labels.toggled.connect(
+            lambda on: self._set_pref("toolbar_style", "Icons & Text" if on else "Icons Only")
+        )
+        v.addAction(self.a_toolbar_labels)
+
+        self.a_show_statusbar = QAction("Show Status Bar", self)
+        self.a_show_statusbar.setCheckable(True)
+        self.a_show_statusbar.toggled.connect(lambda on: self._set_pref("show_statusbar", bool(on)))
+        v.addAction(self.a_show_statusbar)
+
+        v.addSeparator()
+        a_appearance = QAction("Appearance && Layout...", self)
+        a_appearance.setMenuRole(QAction.NoRole)
+        a_appearance.triggered.connect(self.open_preferences)
+        v.addAction(a_appearance)
+        act(v, "Reset Appearance && Layout to Defaults", self.reset_appearance_defaults)
+
         an = mb.addMenu("&Analysis")
         self.a_analyse = act(an, "Analyze", self.analyse, "Ctrl+R", "analyse")
         act(an, "Re-analyze All (Redo Automatic Sizing)", lambda: self.analyse(force=True))
@@ -336,11 +429,12 @@ class MainWindow(QMainWindow):
         h = mb.addMenu("&Help")
         act(h, "About FragmentMapper", self.about)
 
-        # Minimal Apple-grey toolbar
+        # Minimal toolbar
         tb = QToolBar("Main")
         tb.setMovable(False)
         tb.setIconSize(QSize(16, 16))
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.main_tb = tb
 
         tb.addAction(self.a_add)
 
@@ -358,20 +452,20 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
         tb.addSeparator()
 
-        a_exp_tb = QAction(icon("export"), "Export / Report...", self)
-        a_exp_tb.setToolTip(
+        self.a_exp_tb = QAction(icon("export"), "Export / Report...", self)
+        self.a_exp_tb.setToolTip(
             "Open Export & Print Studio for Plots, Tables, File Renaming, and Full PDF/HTML Reports (Ctrl+P)"
         )
-        a_exp_tb.triggered.connect(lambda: self.open_export_studio(2))
-        tb.addAction(a_exp_tb)
+        self.a_exp_tb.triggered.connect(lambda: self.open_export_studio(2))
+        tb.addAction(self.a_exp_tb)
 
         spacer = QWidget()
         spacer.setSizePolicy(spacer.sizePolicy().Policy.Expanding, spacer.sizePolicy().Policy.Preferred)
         tb.addWidget(spacer)
 
-        lbl_cols = QLabel("Allele columns:")
-        lbl_cols.setStyleSheet("color: #515154; padding-right: 4px;")
-        tb.addWidget(lbl_cols)
+        self.lbl_cols = QLabel("Allele columns:")
+        self.lbl_cols.setStyleSheet("padding-right: 4px;")
+        tb.addWidget(self.lbl_cols)
         self.n_alleles = QComboBox()
         for k in PLOIDY_CHOICES:
             self.n_alleles.addItem(f"{k} allele{'s' if k > 1 else ''}", k)
@@ -381,15 +475,15 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.n_alleles)
         self.addToolBar(tb)
 
-        # Main horizontal splitter: macOS neutral sidebar + clean data workspace
-        main_split = QSplitter(Qt.Horizontal)
-        main_split.setChildrenCollapsible(False)
+        # Main horizontal splitter: neutral sidebar + clean data workspace
+        self.main_split = QSplitter(Qt.Horizontal)
+        self.main_split.setChildrenCollapsible(False)
 
-        sidebar = QWidget()
-        sidebar.setObjectName("SidebarPanel")
-        sidebar.setMinimumWidth(215)
-        sidebar.setMaximumWidth(275)
-        dl = QVBoxLayout(sidebar)
+        self.sidebar = QWidget()
+        self.sidebar.setObjectName("SidebarPanel")
+        self.sidebar.setMinimumWidth(215)
+        self.sidebar.setMaximumWidth(295)
+        dl = QVBoxLayout(self.sidebar)
         dl.setContentsMargins(10, 12, 10, 10)
         dl.setSpacing(6)
 
@@ -421,11 +515,11 @@ class MainWindow(QMainWindow):
         ar_lay.setContentsMargins(9, 7, 9, 7)
         self.archive_label = QLabel()
         self.archive_label.setWordWrap(True)
-        self.archive_label.setStyleSheet("color: #515154; font-size: 11px;")
+        self.archive_label.setStyleSheet("font-size: 11px;")
         ar_lay.addWidget(self.archive_label)
         dl.addWidget(ar_card)
 
-        main_split.addWidget(sidebar)
+        self.main_split.addWidget(self.sidebar)
 
         # Right workspace area — clean, minimal, focused on tables
         workspace = QWidget()
@@ -436,7 +530,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
 
         # --- Samples tab ---
-        self.sm = SamplesModel(self.ar)
+        self.sm = SamplesModel(self.ar, undo_stack=self.undo)
         self.sp = SortFilterProxy()
         self.sp.setSourceModel(self.sm)
         self.sv = SamplesTableView()
@@ -514,7 +608,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(sw, "Samples")
 
         # --- Genotypes tab ---
-        self.gm = GenotypesModel(self.ar)
+        self.gm = GenotypesModel(self.ar, undo_stack=self.undo)
         self.gp = SortFilterProxy()
         self.gp.setSourceModel(self.gm)
         self.gv = QTableView()
@@ -558,12 +652,124 @@ class MainWindow(QMainWindow):
 
         self.tabs.currentChanged.connect(lambda i: self.refresh_genotypes() if i == 1 else None)
         wl.addWidget(self.tabs, 1)
-        main_split.addWidget(workspace)
-        main_split.setStretchFactor(1, 1)
-        self.setCentralWidget(main_split)
+        self.main_split.addWidget(workspace)
+        self.main_split.setStretchFactor(1, 1)
+        self.setCentralWidget(self.main_split)
         self.statusBar().showMessage(
-            "Ready — Double-click dropdown cells to edit (applies to all selected rows) · Ctrl+C / Ctrl+V copies & pastes cells."
+            "Ready — Double-click dropdown cells to edit (applies to all selected rows) · Ctrl+C / Ctrl+V copies & pastes cells · View menu customizes theme & layout."
         )
+
+    # ---------------------------------------- Appearance & Layout Preferences
+    def _set_pref(self, key: str, value):
+        if getattr(self.prefs, key, None) == value:
+            return
+        new_prefs = replace(self.prefs, **{key: value})
+        self._apply_preferences(new_prefs, save=True, retheme_app=True)
+
+    def open_preferences(self):
+        dlg = AppearancePreferencesDialog(self.prefs, parent=self)
+        dlg.preferencesApplied.connect(lambda p: self._apply_preferences(p, save=True, retheme_app=True))
+        dlg.exec()
+
+    def reset_appearance_defaults(self):
+        self._apply_preferences(UiPreferences(), save=True, retheme_app=True)
+        self.main_split.setSizes([235, max(600, self.width() - 235)])
+        self.statusBar().showMessage("Appearance and workspace layout restored to defaults.", 5000)
+
+    def _refresh_toolbar_icons(self):
+        self.a_add.setIcon(icon("add"))
+        self.a_analyse.setIcon(icon("analyse"))
+        self.btn_analyse.setIcon(icon("analyse"))
+        self.a_plot.setIcon(icon("plot"))
+        self.a_size.setIcon(icon("sizematch"))
+        self.a_panels.setIcon(icon("panels"))
+        self.a_archive.setIcon(icon("search"))
+        self.a_exp_tb.setIcon(icon("export"))
+        self.a_export_studio.setIcon(icon("report"))
+
+    def _apply_preferences(self, prefs: UiPreferences, save: bool = True, retheme_app: bool = True):
+        self.prefs = prefs
+        if save:
+            save_preferences(prefs)
+        app = QApplication.instance()
+        if retheme_app and app is not None:
+            apply_desktop_theme(app, prefs)
+
+        # Toolbar display mode
+        tb_style_map = {
+            "Icons & Text": Qt.ToolButtonTextBesideIcon,
+            "Icons Only": Qt.ToolButtonIconOnly,
+            "Text Only": Qt.ToolButtonTextOnly,
+        }
+        tb_style = tb_style_map.get(prefs.toolbar_style, Qt.ToolButtonTextBesideIcon)
+        self.main_tb.setToolButtonStyle(tb_style)
+        self.btn_analyse.setToolButtonStyle(tb_style)
+        self._refresh_toolbar_icons()
+
+        # Sidebar & Status bar
+        self.sidebar.setVisible(prefs.show_sidebar)
+        self.statusBar().setVisible(prefs.show_statusbar)
+
+        # Table row density
+        row_h = TABLE_DENSITY_PX.get(prefs.table_density, 26)
+        self.sv.verticalHeader().setDefaultSectionSize(row_h)
+        self.gv.verticalHeader().setDefaultSectionSize(row_h)
+        self.sv.viewport().update()
+        self.gv.viewport().update()
+
+        # Sync View menu check states without re-triggering signals
+        for name, act_item in self._theme_actions.items():
+            act_item.blockSignals(True)
+            act_item.setChecked(name == prefs.theme)
+            act_item.blockSignals(False)
+        for name, act_item in self._accent_actions.items():
+            act_item.blockSignals(True)
+            act_item.setChecked(name == prefs.accent)
+            act_item.blockSignals(False)
+        for name, act_item in self._density_actions.items():
+            act_item.blockSignals(True)
+            act_item.setChecked(name == prefs.table_density)
+            act_item.blockSignals(False)
+        for act_item, val in (
+            (self.a_show_sidebar, prefs.show_sidebar),
+            (self.a_toolbar_labels, prefs.toolbar_style != "Icons Only"),
+            (self.a_show_statusbar, prefs.show_statusbar),
+        ):
+            act_item.blockSignals(True)
+            act_item.setChecked(val)
+            act_item.blockSignals(False)
+
+        self._update_title()
+
+        # Propagate live appearance updates to all open PlotWindows
+        for w in list(self.plot_windows):
+            if hasattr(w, "apply_appearance"):
+                w.apply_appearance(prefs)
+
+    def _restore_window_layout(self):
+        if not self.prefs.remember_geometry:
+            return
+        s = QSettings("FragmentMapper", "FragmentMapper")
+        geo = s.value("main_window/geometry")
+        if geo is not None:
+            try:
+                self.restoreGeometry(geo)
+            except Exception:
+                pass
+        sp = s.value("main_window/splitter")
+        if sp is not None:
+            try:
+                self.main_split.restoreState(sp)
+            except Exception:
+                pass
+
+    def closeEvent(self, ev):
+        if self.prefs.remember_geometry:
+            s = QSettings("FragmentMapper", "FragmentMapper")
+            s.setValue("main_window/geometry", self.saveGeometry())
+            s.setValue("main_window/splitter", self.main_split.saveState())
+            s.sync()
+        super().closeEvent(ev)
 
     def _current_ploidy_cols(self) -> int:
         return int(self.n_alleles.currentData() or 2)
@@ -715,8 +921,12 @@ class MainWindow(QMainWindow):
         role = Qt.CheckStateRole if field == "reviewed" else Qt.EditRole
         set_val = (Qt.Checked if value else Qt.Unchecked) if field == "reviewed" else value
         src_rows = sorted({self.sp.mapToSource(self.sp.index(r, 0)).row() for r in proxy_rows})
-        for sr in src_rows:
-            self.sm.setData(self.sm.index(sr, col), set_val, role)
+        self.undo.beginMacro(f"set {field.replace('_', ' ')} ({len(src_rows)} samples)")
+        try:
+            for sr in src_rows:
+                self.sm.setData(self.sm.index(sr, col), set_val, role)
+        finally:
+            self.undo.endMacro()
         default_keys = {"panel": "default_panel", "size_standard": "default_std", "method": "default_method"}
         if field in default_keys and value:
             self.ar.set_setting(default_keys[field], value)
@@ -757,8 +967,13 @@ class MainWindow(QMainWindow):
                 return
             val = raw.splitlines()[0].split("\t")[0].strip()
             comment_col = self.gm.cols.index("Comment")
-            for r in sorted({i.row() for i in self.gv.selectionModel().selectedIndexes()}):
-                self.gp.setData(self.gp.index(r, comment_col), val, Qt.EditRole)
+            target_rows = sorted({i.row() for i in self.gv.selectionModel().selectedIndexes()})
+            self.undo.beginMacro(f"paste comment ({len(target_rows)} rows)")
+            try:
+                for r in target_rows:
+                    self.gp.setData(self.gp.index(r, comment_col), val, Qt.EditRole)
+            finally:
+                self.undo.endMacro()
             return
 
         if self.pid is None or self.sv.selectionModel() is None:
@@ -783,9 +998,14 @@ class MainWindow(QMainWindow):
             src_targets = [
                 self.sp.mapToSource(i) for i in idxs if i.column() in editable_cols
             ]
-            for si in src_targets:
-                if self.sm.setData(si, val, Qt.EditRole):
-                    n_updated += 1
+            if src_targets:
+                self.undo.beginMacro(f"paste into {len(src_targets)} cell(s)")
+                try:
+                    for si in src_targets:
+                        if self.sm.setData(si, val, Qt.EditRole):
+                            n_updated += 1
+                finally:
+                    self.undo.endMacro()
         elif len(grid) == 1 and len(grid[0]) > 1:
             c0 = sel_cols[0]
             src_targets = []
@@ -794,9 +1014,14 @@ class MainWindow(QMainWindow):
                     c = c0 + dc
                     if c < self.sp.columnCount() and c in editable_cols:
                         src_targets.append((self.sp.mapToSource(self.sp.index(r, c)), val.strip()))
-            for si, val in src_targets:
-                if self.sm.setData(si, val, Qt.EditRole):
-                    n_updated += 1
+            if src_targets:
+                self.undo.beginMacro(f"paste into {len(src_targets)} cell(s)")
+                try:
+                    for si, val in src_targets:
+                        if self.sm.setData(si, val, Qt.EditRole):
+                            n_updated += 1
+                finally:
+                    self.undo.endMacro()
         else:
             r0, c0 = sel_rows[0], sel_cols[0]
             src_targets = []
@@ -808,9 +1033,14 @@ class MainWindow(QMainWindow):
                     c = c0 + dc
                     if c < self.sp.columnCount() and c in editable_cols:
                         src_targets.append((self.sp.mapToSource(self.sp.index(r, c)), val.strip()))
-            for si, val in src_targets:
-                if self.sm.setData(si, val, Qt.EditRole):
-                    n_updated += 1
+            if src_targets:
+                self.undo.beginMacro(f"paste into {len(src_targets)} cell(s)")
+                try:
+                    for si, val in src_targets:
+                        if self.sm.setData(si, val, Qt.EditRole):
+                            n_updated += 1
+                finally:
+                    self.undo.endMacro()
 
         self.statusBar().showMessage(f"Pasted clipboard into {n_updated} cell(s).", 4000)
 
@@ -821,8 +1051,9 @@ class MainWindow(QMainWindow):
             name = r[0] if r else ""
         self.setWindowTitle(f"FragmentMapper {__version__}" + (f"  —  {name}" if name else ""))
         db_short = os.path.basename(self.ar.db_path)
+        tok = active_theme_tokens()
         self.archive_label.setText(
-            f"<b style='color:#1D1D1F;'>Archive:</b> {db_short}<br>"
+            f"<b style='color:{tok['text']};'>Archive:</b> {db_short}<br>"
             f"<b>{self.ar.count_samples():,}</b> indexed <code>.fsa</code> files<br>"
             f"<b>{self.ar.count_historical():,}</b> historical calls"
         )
@@ -1001,13 +1232,17 @@ class MainWindow(QMainWindow):
         for i in idx:
             by_col.setdefault(i.column(), []).append(i)
         editable_cols = set(SamplesModel.EDITABLE.keys()) | {SamplesModel.COL_REVIEWED}
-        for col, items in by_col.items():
-            if col not in editable_cols:
-                continue
-            val = items[0].data(Qt.EditRole)
-            src_targets = [self.sp.mapToSource(i) for i in items[1:]]
-            for si in src_targets:
-                self.sm.setData(si, val, Qt.EditRole)
+        self.undo.beginMacro("fill down")
+        try:
+            for col, items in by_col.items():
+                if col not in editable_cols:
+                    continue
+                val = items[0].data(Qt.EditRole)
+                src_targets = [self.sp.mapToSource(i) for i in items[1:]]
+                for si in src_targets:
+                    self.sm.setData(si, val, Qt.EditRole)
+        finally:
+            self.undo.endMacro()
         for col, key in (
             (SamplesModel.COL_PANEL, "default_panel"),
             (SamplesModel.COL_STD, "default_std"),
@@ -1320,9 +1555,10 @@ class MainWindow(QMainWindow):
         ic_lbl.setFixedSize(64, 64)
         top.addWidget(ic_lbl)
 
+        tok = active_theme_tokens()
         title_lbl = QLabel(
-            f"<div style='font-size:17px; font-weight:700; color:#1D1D1F;'>FragmentMapper {__version__}</div>"
-            "<div style='color:#515154; margin-top:3px;'>Capillary-electrophoresis fragment analysis "
+            f"<div style='font-size:17px; font-weight:700; color:{tok['text']};'>FragmentMapper {__version__}</div>"
+            f"<div style='color:{tok['text_secondary']}; margin-top:3px;'>Capillary-electrophoresis fragment analysis "
             "and microsatellite genotyping for macOS, Windows, and Linux.</div>"
         )
         title_lbl.setWordWrap(True)
@@ -1333,7 +1569,7 @@ class MainWindow(QMainWindow):
             "• Reads <code>.fsa</code> / <code>.hid</code> trace files strictly read-only.<br>"
             "• Calibration: Local Southern (Elder &amp; Southern, 1983), cubic spline, and polynomial fits.<br>"
             "• High-capacity SQLite archive indexing tens to hundreds of thousands of historical traces.<br><br>"
-            "<span style='color:#6E6E73; font-size:11px;'>Independent open-source software project, not affiliated "
+            f"<span style='color:{tok['text_muted']}; font-size:11px;'>Independent open-source software project, not affiliated "
             "with or endorsed by any commercial instrument or software vendor.</span>"
         )
         body.setWordWrap(True)

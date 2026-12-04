@@ -181,11 +181,15 @@ def main() -> None:
     except Exception:
         pass
 
-    # Crisp UI chevron assets for QSpinBox, QDoubleSpinBox, and QComboBox
+    # Crisp UI chevron assets for QSpinBox, QDoubleSpinBox, and QComboBox (light & dark themes)
     _render_chevron("up", (58, 58, 60, 240)).save(os.path.join(RES_DIR, "chevron_up.png"))
     _render_chevron("down", (58, 58, 60, 240)).save(os.path.join(RES_DIR, "chevron_down.png"))
     _render_chevron("up", (174, 174, 178, 220)).save(os.path.join(RES_DIR, "chevron_up_disabled.png"))
     _render_chevron("down", (174, 174, 178, 220)).save(os.path.join(RES_DIR, "chevron_down_disabled.png"))
+    _render_chevron("up", (226, 226, 232, 240)).save(os.path.join(RES_DIR, "chevron_up_dark.png"))
+    _render_chevron("down", (226, 226, 232, 240)).save(os.path.join(RES_DIR, "chevron_down_dark.png"))
+    _render_chevron("up", (112, 112, 120, 210)).save(os.path.join(RES_DIR, "chevron_up_dark_disabled.png"))
+    _render_chevron("down", (112, 112, 120, 210)).save(os.path.join(RES_DIR, "chevron_down_dark_disabled.png"))
     print("Minimal macOS-style FragmentMapper icons and UI chevrons generated.")
 
 
