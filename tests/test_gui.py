@@ -103,13 +103,21 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     qapp.processEvents()
     assert len(pw.panes) == 4
 
-    # Split Dyes expands 4 samples x 4 visible channels = 16 sub-panes
+    # Split Dyes expands 4 samples x 4 visible channels = 16 sub-panes inside scroll area
     pw.split_dyes_chk.setChecked(True)
     qapp.processEvents()
     assert len(pw.panes) == 16
-    pw.split_dyes_chk.setChecked(False)
+    assert pw.glw.minimumHeight() >= 16 * 150
+
+    # Default Layout resets Split Dyes, channels, overlays, and checks all samples
+    pw.reset_default_layout()
     qapp.processEvents()
+    assert not pw.split_dyes_chk.isChecked()
     assert len(pw.panes) == 4
+
+    # Auto Y button fits Y cleanly on demand
+    pw.act_autoy.trigger()
+    qapp.processEvents()
 
     # Marker bp header text & Interactive Edit Bins/Markers handles + Pan
     pw.marker_bp_chk.setChecked(True)
@@ -119,11 +127,34 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     pw.pan_horizontal(0.25)
     pw.edit_bins_btn.setChecked(False)
 
-    # Syncing Reviewed state from PlotWindow back to SamplesModel
+    # Undo / Redo for Reviewed bookmark (synced with SamplesModel)
     sid1 = win.sm.rows[1]["sample_id"]
     pw.set_sample_reviewed(sid1, True)
     qapp.processEvents()
     assert win.sm.rows[1]["reviewed"] == 1
+    assert pw.act_undo.isEnabled()
+    pw.act_undo.trigger()
+    qapp.processEvents()
+    assert win.sm.rows[1]["reviewed"] == 0
+    pw.act_redo.trigger()
+    qapp.processEvents()
+    assert win.sm.rows[1]["reviewed"] == 1
+
+    # Undo / Redo for Bin width edit directly in Samples Plot
+    p_demo = ar.panels()[DEMO_PANEL_NAME]
+    m_fsyl02 = p_demo.marker("Fsyl_02")
+    orig_left = m_fsyl02.bins[0].left
+    pw.adjust_bin_width(pw.panes[0], m_fsyl02, m_fsyl02.bins[0], 0.25)
+    qapp.processEvents()
+    assert ar.panels()[DEMO_PANEL_NAME].marker("Fsyl_02").bins[0].left == pytest.approx(orig_left + 0.25)
+    pw.act_undo.trigger()
+    qapp.processEvents()
+    assert ar.panels()[DEMO_PANEL_NAME].marker("Fsyl_02").bins[0].left == pytest.approx(orig_left)
+    pw.act_redo.trigger()
+    qapp.processEvents()
+    assert ar.panels()[DEMO_PANEL_NAME].marker("Fsyl_02").bins[0].left == pytest.approx(orig_left + 0.25)
+    pw.act_undo.trigger()
+    qapp.processEvents()
 
     pw._batch_check_samples("flagged")
     qapp.processEvents()
@@ -139,8 +170,11 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
         orig_allele = pane0.calls["Fsyl_02"].alleles[0].allele
         pw.rename_allele(pane0, "Fsyl_02", 0, "192")
         assert pw.panes[0].calls["Fsyl_02"].alleles[0].allele == "192"
-        win.undo.undo()
+        pw.act_undo.trigger()
         assert pw.panes[0].calls["Fsyl_02"].alleles[0].allele == orig_allele
+        pw.act_redo.trigger()
+        assert pw.panes[0].calls["Fsyl_02"].alleles[0].allele == "192"
+        pw.act_undo.trigger()
     pw.close()
 
     # Size Match Editor: 500 nt peak matched, peak fill highlight, scale spinboxes + Reset Zoom

@@ -217,6 +217,30 @@ class MultiSortDialog(QDialog):
         return out
 
 
+class SamplesTableView(QTableView):
+    """QTableView that preserves multi-row target list when double-clicking a selected dropdown cell."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.batch_proxy_rows: List[int] = []
+
+    def mousePressEvent(self, ev):
+        idx = self.indexAt(ev.position().toPoint())
+        if ev.button() == Qt.LeftButton and idx.isValid() and self.selectionModel() is not None:
+            cur_rows = sorted({i.row() for i in self.selectionModel().selectedIndexes()})
+            if len(cur_rows) > 1 and idx.row() in cur_rows and idx.column() in SamplesModel.EDITABLE:
+                self.batch_proxy_rows = cur_rows
+            elif not (ev.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier)):
+                self.batch_proxy_rows = []
+        super().mousePressEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        idx = self.indexAt(ev.position().toPoint())
+        if idx.isValid() and idx.column() not in SamplesModel.EDITABLE:
+            self.batch_proxy_rows = []
+        super().mouseDoubleClickEvent(ev)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, archive: Archive):
         super().__init__()
@@ -274,7 +298,9 @@ class MainWindow(QMainWindow):
         e = mb.addMenu("&Edit")
         ua, ra = self.undo.createUndoAction(self, "Undo"), self.undo.createRedoAction(self, "Redo")
         ua.setShortcut(QKeySequence.Undo)
-        ra.setShortcut(QKeySequence.Redo)
+        ua.setShortcutContext(Qt.ApplicationShortcut)
+        ra.setShortcuts([QKeySequence.Redo, QKeySequence("Ctrl+Y")])
+        ra.setShortcutContext(Qt.ApplicationShortcut)
         e.addAction(ua)
         e.addAction(ra)
         e.addSeparator()
@@ -413,7 +439,7 @@ class MainWindow(QMainWindow):
         self.sm = SamplesModel(self.ar)
         self.sp = SortFilterProxy()
         self.sp.setSourceModel(self.sm)
-        self.sv = QTableView()
+        self.sv = SamplesTableView()
         self.sv.setModel(self.sp)
         self.sv.setSortingEnabled(True)
         self.sv.sortByColumn(-1, Qt.AscendingOrder)

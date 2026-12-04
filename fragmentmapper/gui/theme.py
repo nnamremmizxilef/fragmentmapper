@@ -4,8 +4,67 @@ from __future__ import annotations
 import sys
 
 import pyqtgraph as pg
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPen
+from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle
+
+
+class CleanFusionStyle(QProxyStyle):
+    """Fusion proxy style that paints crisp, Retina-sharp rounded checkboxes everywhere
+    (QListWidget, QTableView, QTableWidget, QCheckBox) without dark transparent-backing artefacts."""
+
+    def __init__(self):
+        super().__init__("Fusion")
+
+    def drawPrimitive(self, element, option, painter: QPainter, widget=None):
+        if element == QStyle.PE_IndicatorCheckBox:
+            r = QRectF(option.rect).adjusted(1.5, 1.5, -1.5, -1.5)
+            side = min(r.width(), r.height())
+            box = QRectF(
+                r.center().x() - side / 2.0,
+                r.center().y() - side / 2.0,
+                side,
+                side,
+            )
+            checked = bool(option.state & QStyle.State_On)
+            partial = bool(option.state & QStyle.State_NoChange)
+            enabled = bool(option.state & QStyle.State_Enabled)
+            hovered = bool(option.state & QStyle.State_MouseOver)
+
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            if checked or partial:
+                fill = QColor("#0066CC") if enabled else QColor("#A8C5E8")
+                border = QColor("#0055B3") if enabled else QColor("#98B6D8")
+                painter.setBrush(fill)
+                painter.setPen(QPen(border, 1.0))
+                painter.drawRoundedRect(box, 3.2, 3.2)
+
+                pen = QPen(QColor("#FFFFFF"), max(1.6, side * 0.14))
+                pen.setCapStyle(Qt.RoundCap)
+                pen.setJoinStyle(Qt.RoundJoin)
+                painter.setPen(pen)
+                if partial:
+                    y_mid = box.center().y()
+                    painter.drawLine(
+                        QPointF(box.left() + side * 0.25, y_mid),
+                        QPointF(box.right() - side * 0.25, y_mid),
+                    )
+                else:
+                    p1 = QPointF(box.left() + side * 0.23, box.top() + side * 0.52)
+                    p2 = QPointF(box.left() + side * 0.43, box.top() + side * 0.73)
+                    p3 = QPointF(box.left() + side * 0.78, box.top() + side * 0.29)
+                    painter.drawLine(p1, p2)
+                    painter.drawLine(p2, p3)
+            else:
+                fill = QColor("#FFFFFF") if enabled else QColor("#EFEFF4")
+                border = QColor("#6E6E73") if (hovered and enabled) else (QColor("#AEAEB2") if enabled else QColor("#D1D1D6"))
+                painter.setBrush(fill)
+                painter.setPen(QPen(border, 1.15))
+                painter.drawRoundedRect(box, 3.2, 3.2)
+            painter.restore()
+            return
+        super().drawPrimitive(element, option, painter, widget)
 
 
 def ui_font_family() -> str:
@@ -109,6 +168,9 @@ QToolButton:pressed, QToolButton:checked {
     background-color: #D8D8DE;
     border-color: #C7C7CC;
 }
+QToolButton:disabled {
+    color: #AEAEB2;
+}
 QToolButton#AnalyzeToolBtn {
     background-color: #FFFFFF;
     color: #1D1D1F;
@@ -135,7 +197,7 @@ QLabel#SidebarTitle {
     padding: 4px 4px 2px 4px;
 }
 QListWidget#SidebarList {
-    background-color: transparent;
+    background-color: #E4E4E9;
     border: none;
     outline: none;
     padding: 1px;
@@ -347,7 +409,7 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
 
 def apply_desktop_theme(app: QApplication) -> None:
     """Configure minimal neutral-grey macOS desktop palette and typography."""
-    app.setStyle("Fusion")
+    app.setStyle(CleanFusionStyle())
 
     font = QFont(ui_font_family())
     font.setPointSize(10 if sys.platform != "darwin" else 12)

@@ -108,10 +108,10 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
    - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`).
    - **`Edit Bins/Markers` Mode:** Activates draggable handles directly on the top trace so you can drag marker `min_bp` / `max_bp` edges or widen/narrow individual allele bins visually with the mouse.
    - **Right-Click Binning & Marker Menu (Available Anytime):** No special mode is needed to add or edit bins — simply **right-click** inside any marker on the plot to choose **`Add Bin Here...`**, **`Edit Bin...`**, **`Widen Bin (+0.2 bp)`**, **`Narrow Bin (-0.2 bp)`**, **`Delete Bin`**, or **`Edit Marker Range (min–max bp)...`**. Saving updates the panel and immediately re-calls that marker across your project.
-4. **Zooming, Panning & Manual Allele Curation:**
-   - **Zoom:** Drag a rectangle (`Left-Drag` or `Shift+Left-Drag`) to zoom into any region, click **Genotyping Region** (`Ctrl+G`) to frame all active markers, select a single marker from the **Marker** dropdown (`←` / `→` steps between markers), or click **Full Trace** (`Ctrl+0`).
+4. **Zooming, Panning, Auto Y & Manual Allele Curation:**
+   - **Zoom:** Drag a rectangle (`Left-Drag` or `Shift+Left-Drag`) to zoom into any region, scroll the **Mouse Wheel** to zoom horizontally in bp (or **`Shift + Wheel`** to scale Y-axis RFU height while keeping the baseline anchored), click **Genotyping Region** (`Ctrl+G`) to frame all active markers, select a single marker from the **Marker** dropdown (`←` / `→` steps between markers), click **Full Trace** (`Ctrl+0`), click **`Auto Y`** (`Ctrl+Shift+Y`) to refit peak heights anytime, or click **`Default Layout`** (`Ctrl+Shift+0`) to restore all channels, overlays, samples, and zoom back to defaults.
    - **Pan Left / Right While Zoomed In:** Hold **`Alt + Left-Drag`** (Option+Drag on macOS, or middle-mouse drag) to slide a zoomed plot smoothly left or right, press **`Shift+←` / `Shift+→`**, or toggle **`Drag: Pan`** in the toolbar.
-   - **Edit Allele Calls:** **Right-click** any allele label to delete it, rename/assign it to a bin, clear the marker to `No Call`, add a comment, or restore the automatic call; **double-click** (or right-click) any uncalled peak to add an allele call. Every edit supports **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)** and is logged in *Tools &rarr; Audit Trail*.
+   - **Edit Allele Calls:** **Right-click** any allele label to delete it, rename/assign it to a bin, clear the marker to `No Call`, add a comment, or restore the automatic call; **double-click** (or right-click) any uncalled peak to add an allele call. Every allele, bin, marker-range, and reviewed edit supports full **Undo / Redo (`Ctrl+Z` / `Ctrl+Y` or `Cmd+Z` / `Cmd+Shift+Z`)** and is logged in *Tools &rarr; Audit Trail*.
 5. **Review Bookmark (`✓ Mark Reviewed`) & `Export Plots...`:** Bookmark the active sample as reviewed (`Ctrl+Shift+R`, immediately synced with the `Samples` table) or open the plot styling & export studio (`Ctrl+P`).
 
 ---
@@ -221,14 +221,15 @@ FragmentMapper indexes `.fsa` metadata and genotype calls in SQLite without copy
 | **Main Window** | Run Analysis (`Analyze`) | `Ctrl+R` |
 | **Main Window** | Open `Samples Plot` / `Size Match Editor` / `Panel Manager` | `Ctrl+L` / `Ctrl+M` / `Ctrl+J` |
 | **Main Window** | Open `Archive Browser` / `Export & Print Studio` | `Ctrl+F` / `Ctrl+P` |
-| **Samples Plot** | Box-Zoom into Region | `Left-Drag` or `Shift + Left-Drag` |
+| **Samples Plot** | Box-Zoom into Region / Wheel X-Zoom (`Shift+Wheel` Y) | `Left-Drag` / `Wheel` (`Shift+Wheel`) |
 | **Samples Plot** | **Pan Left / Right While Zoomed In** | **`Alt + Left-Drag`** *(or Middle-Drag, or `Shift+←` / `Shift+→`)* |
 | **Samples Plot** | Step Previous / Next Marker | `←` / `→` |
-| **Samples Plot** | Zoom to Genotyping Region / Full Trace | `Ctrl+G` / `Ctrl+0` |
+| **Samples Plot** | Genotyping Region / Full Trace / **Default Layout** | `Ctrl+G` / `Ctrl+0` / **`Ctrl+Shift+0`** |
+| **Samples Plot** | **Auto Y** (Refit Peak Heights) | **`Ctrl+Shift+Y`** *(or click `Auto Y`)* |
 | **Samples Plot** | Previous / Next Page of Samples | `PageUp` / `PageDown` |
 | **Samples Plot** | Mark Active Sample as **Reviewed** | `Ctrl+Shift+R` |
 | **Samples Plot** | Edit Allele Call, Add/Edit Bin, or Resize Marker | `Right-Click` on peak, bin, or marker |
-| **Samples Plot** | Undo / Redo Manual Allele Edit | `Ctrl+Z` / `Ctrl+Y` |
+| **Samples Plot** | Undo / Redo (Alleles, Bins, Markers, Reviewed) | `Ctrl+Z` / `Ctrl+Y` *(macOS: `Cmd+Z` / `Cmd+Shift+Z`)* |
 | **Size Match Editor** | **Draw Zoom Box (`"Kasten"`) & Zoom on Release** | **`Shift + Left-Drag`** or **`Alt + Left-Drag`** |
 | **Size Match Editor** | Pan Across Trace | `Left-Drag` |
 | **Size Match Editor** | Highlight Peak (Blue Fill) & Assign Fragment Size | `Left-Click` + **Assign Size &#9662;**, or `Right-Click` peak |

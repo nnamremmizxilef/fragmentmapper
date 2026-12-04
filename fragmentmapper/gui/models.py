@@ -267,6 +267,10 @@ class ComboDelegate(QStyledItemDelegate):
         if self.view is not None and self.view.selectionModel() is not None:
             sel_idxs = self.view.selectionModel().selectedIndexes()
             sel_proxy_rows = sorted({i.row() for i in sel_idxs})
+            saved_batch = list(getattr(self.view, "batch_proxy_rows", []))
+            if len(saved_batch) > 1 and index.row() in saved_batch:
+                sel_proxy_rows = saved_batch
+                self.view.batch_proxy_rows = []
             if len(sel_proxy_rows) > 1 and index.row() in sel_proxy_rows:
                 if hasattr(model, "mapToSource") and model.sourceModel() is not None:
                     src_model = model.sourceModel()

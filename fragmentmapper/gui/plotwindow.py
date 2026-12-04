@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QToolBar,
     QToolButton,
@@ -57,18 +59,81 @@ class EditCallCommand(QUndoCommand):
         text: str,
     ):
         super().__init__(f"{text} ({new.marker})")
+        self.ar, self.pid = win.ar, win.pid
         self.win, self.sid, self.panel = win, sid, panel
         self.old, self.new, self.action = copy.deepcopy(old), copy.deepcopy(new), text
 
+    def _notify(self):
+        try:
+            self.win.call_edited(self.sid)
+        except RuntimeError:
+            pass
+
     def redo(self):
-        self.win.ar.edit_call(self.win.pid, self.sid, self.panel, copy.deepcopy(self.new), self.action)
-        self.win.call_edited(self.sid)
+        self.ar.edit_call(self.pid, self.sid, self.panel, copy.deepcopy(self.new), self.action)
+        self._notify()
 
     def undo(self):
-        self.win.ar.restore_call(
-            self.win.pid, self.sid, self.panel, copy.deepcopy(self.old), self.new.marker, "undo " + self.action
+        self.ar.restore_call(
+            self.pid, self.sid, self.panel, copy.deepcopy(self.old), self.new.marker, "undo " + self.action
         )
-        self.win.call_edited(self.sid)
+        self._notify()
+
+
+class EditPanelCommand(QUndoCommand):
+    """Undoable panel bin/marker boundary edit with automatic project marker re-calling."""
+
+    def __init__(
+        self,
+        win: "PlotWindow",
+        old_panel_json: str,
+        new_panel_json: str,
+        marker_name: str,
+        text: str,
+    ):
+        super().__init__(f"{text} ({marker_name})")
+        self.ar = win.ar
+        self.win = win
+        self.old_json = old_panel_json
+        self.new_json = new_panel_json
+        self.marker_name = marker_name
+
+    def _apply(self, p_json: str):
+        panel = Panel.from_json(p_json)
+        self.ar.save_panel(panel)
+        try:
+            self.win._apply_panel_recall(panel, self.marker_name)
+        except RuntimeError:
+            pass
+
+    def redo(self):
+        self._apply(self.new_json)
+
+    def undo(self):
+        self._apply(self.old_json)
+
+
+class ToggleReviewedCommand(QUndoCommand):
+    """Undoable toggle of the per-sample Reviewed bookmark."""
+
+    def __init__(self, win: "PlotWindow", sid: int, old_val: bool, new_val: bool):
+        super().__init__(("mark reviewed" if new_val else "unmark reviewed"))
+        self.ar, self.pid = win.ar, win.pid
+        self.win, self.sid = win, sid
+        self.old_val, self.new_val = bool(old_val), bool(new_val)
+
+    def _apply(self, val: bool):
+        self.ar.update_project_sample(self.pid, self.sid, reviewed=int(val))
+        try:
+            self.win._apply_reviewed_ui(self.sid, val)
+        except RuntimeError:
+            pass
+
+    def redo(self):
+        self._apply(self.new_val)
+
+    def undo(self):
+        self._apply(self.old_val)
 
 
 # ------------------------------------------------------- graphics items
@@ -322,6 +387,14 @@ class PlotWindow(QMainWindow):
         a_full.triggered.connect(self.zoom_full_trace)
         tb.addAction(a_full)
 
+        a_reset = QAction("Default Layout", self)
+        a_reset.setShortcut("Ctrl+Shift+0")
+        a_reset.setToolTip(
+            "Restore default dye channels, sample selection, overlays, Split Dyes off, and Genotyping Region zoom (Ctrl+Shift+0)"
+        )
+        a_reset.triggered.connect(self.reset_default_layout)
+        tb.addAction(a_reset)
+
         tb.addSeparator()
         for text, key, fn in (
             ("◀ Prev", QKeySequence.MoveToPreviousPage, lambda: self.show_page(self.page - 1, preserve_x=True)),
@@ -332,7 +405,7 @@ class PlotWindow(QMainWindow):
             a.triggered.connect(fn)
             tb.addAction(a)
 
-        # Second compact toolbar row for overlays, interactive bin/marker editing, pan/zoom, review & export
+        # Second compact toolbar row for overlays, interactive bin/marker editing, Auto Y, pan/zoom, undo/redo, review & export
         self.addToolBarBreak()
         tb2 = QToolBar("Overlays & Editing")
         tb2.setMovable(False)
@@ -360,15 +433,16 @@ class PlotWindow(QMainWindow):
         tb2.addWidget(self.edit_bins_btn)
 
         tb2.addSeparator()
-        self.autoy_chk = QCheckBox("Auto Y")
-        self.autoy_chk.setChecked(True)
-        self.autoy_chk.toggled.connect(lambda on: self._fit_all_y_with_headroom() if on else None)
-        tb2.addWidget(self.autoy_chk)
+        self.act_autoy = QAction("Auto Y", self)
+        self.act_autoy.setShortcut("Ctrl+Shift+Y")
+        self.act_autoy.setToolTip("Fit the Y-axis (RFU) on all visible panes to the peaks inside the current X window (Ctrl+Shift+Y)")
+        self.act_autoy.triggered.connect(self.auto_fit_y)
+        tb2.addAction(self.act_autoy)
 
         tb2.addWidget(QLabel("Labels:"))
         self.label_cb = QComboBox()
         self.label_cb.addItems(LABEL_MODES)
-        self.label_cb.currentIndexChanged.connect(lambda _: [self.draw_labels(p) for p in self.panes])
+        self.label_cb.currentIndexChanged.connect(lambda _: (self.auto_fit_y(), [self.draw_labels(p) for p in self.panes]))
         tb2.addWidget(self.label_cb)
 
         tb2.addSeparator()
@@ -393,11 +467,21 @@ class PlotWindow(QMainWindow):
             self.addAction(a)
 
         tb2.addSeparator()
-        ua, ra = self.undo.createUndoAction(self, "Undo"), self.undo.createRedoAction(self, "Redo")
-        ua.setShortcut(QKeySequence.Undo)
-        ra.setShortcut(QKeySequence.Redo)
-        tb2.addAction(ua)
-        tb2.addAction(ra)
+        self.act_undo = QAction("Undo", self)
+        self.act_redo = QAction("Redo", self)
+        self.act_undo.triggered.connect(self.undo.undo)
+        self.act_redo.triggered.connect(self.undo.redo)
+        if self.parent() is None:
+            # Standalone window without MainWindow menu bar owns shortcuts directly
+            self.act_undo.setShortcut(QKeySequence.Undo)
+            self.act_redo.setShortcuts([QKeySequence.Redo, QKeySequence("Ctrl+Y")])
+        self._sync_undo_actions()
+        self.undo.canUndoChanged.connect(lambda *_: self._sync_undo_actions())
+        self.undo.canRedoChanged.connect(lambda *_: self._sync_undo_actions())
+        self.undo.undoTextChanged.connect(lambda *_: self._sync_undo_actions())
+        self.undo.redoTextChanged.connect(lambda *_: self._sync_undo_actions())
+        tb2.addAction(self.act_undo)
+        tb2.addAction(self.act_redo)
 
         tb2.addSeparator()
         a_rev = QAction("✓ Mark Reviewed", self)
@@ -463,14 +547,30 @@ class PlotWindow(QMainWindow):
         self.glw.scene().sigMouseClicked.connect(self._clicked)
         self.glw.scene().sigMouseMoved.connect(self._moved)
 
+        self.plot_scroll = QScrollArea()
+        self.plot_scroll.setWidgetResizable(True)
+        self.plot_scroll.setFrameShape(QFrame.NoFrame)
+        self.plot_scroll.setWidget(self.glw)
+
         split.addWidget(sidebar)
-        split.addWidget(self.glw)
+        split.addWidget(self.plot_scroll)
         split.setStretchFactor(1, 1)
         self.setCentralWidget(split)
         self.status = self.statusBar()
         self.status.showMessage(
-            "Alt+Drag pans left/right · Shift+Drag box-zooms · Right-click to add/edit alleles, bins, or marker ranges · Ctrl+Shift+R marks sample Reviewed."
+            "Drag box zooms · Wheel zooms X (Shift+Wheel scales Y) · Alt+Drag pans · Click Auto Y to refit Y · Right-click to edit alleles, bins, or markers."
         )
+
+    def _sync_undo_actions(self):
+        try:
+            self.act_undo.setEnabled(self.undo.canUndo())
+            self.act_redo.setEnabled(self.undo.canRedo())
+            ut = self.undo.undoText()
+            rt = self.undo.redoText()
+            self.act_undo.setToolTip(f"Undo: {ut} (Ctrl+Z)" if ut else "Nothing to undo (Ctrl+Z)")
+            self.act_redo.setToolTip(f"Redo: {rt} (Ctrl+Y / Shift+Cmd+Z)" if rt else "Nothing to redo")
+        except RuntimeError:
+            pass
 
     def _sample_item_text(self, r: dict) -> str:
         mark = "✓ " if r.get("reviewed") else ""
@@ -576,9 +676,16 @@ class PlotWindow(QMainWindow):
         target = next((r for r in self.all_rows if r["sample_id"] == sid), None)
         if target is None:
             return
-        new_val = (not bool(target.get("reviewed"))) if state is None else bool(state)
-        target["reviewed"] = int(new_val)
-        self.ar.update_project_sample(self.pid, sid, reviewed=int(new_val))
+        old_val = bool(target.get("reviewed"))
+        new_val = (not old_val) if state is None else bool(state)
+        if new_val == old_val:
+            return
+        self.undo.push(ToggleReviewedCommand(self, sid, old_val, new_val))
+
+    def _apply_reviewed_ui(self, sid: int, new_val: bool):
+        target = next((r for r in self.all_rows if r["sample_id"] == sid), None)
+        if target is not None:
+            target["reviewed"] = int(new_val)
         self._refresh_sample_list_labels()
         self._update_checked_count()
         for pn in self.panes:
@@ -586,6 +693,64 @@ class PlotWindow(QMainWindow):
                 pn.row["reviewed"] = int(new_val)
                 self._update_pane_title(pn)
         self.sampleReviewedChanged.emit(sid, new_val)
+
+    def reset_default_layout(self):
+        """Restore default channels, overlays, sample checks, and Genotyping Region zoom."""
+        self.sample_filter.blockSignals(True)
+        self.sample_filter.clear()
+        self.sample_filter.blockSignals(False)
+        self._filter_sample_list("")
+
+        self.list.blockSignals(True)
+        self.checked_sids = {r["sample_id"] for r in self.all_rows}
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(Qt.Checked)
+        self.list.blockSignals(False)
+        self._update_checked_count()
+
+        self.split_dyes_chk.blockSignals(True)
+        self.split_dyes_chk.setChecked(False)
+        self.split_dyes_chk.blockSignals(False)
+
+        self.edit_bins_btn.blockSignals(True)
+        self.edit_bins_btn.setChecked(False)
+        self.edit_bins_btn.blockSignals(False)
+
+        self.bins_chk.blockSignals(True)
+        self.bins_chk.setChecked(True)
+        self.bins_chk.blockSignals(False)
+
+        self.marker_bp_chk.blockSignals(True)
+        self.marker_bp_chk.setChecked(False)
+        self.marker_bp_chk.blockSignals(False)
+
+        self.pan_btn.blockSignals(True)
+        self.pan_btn.setChecked(False)
+        self.pan_btn.setText("Drag: Zoom")
+        self.pan_btn.blockSignals(False)
+
+        self.label_cb.blockSignals(True)
+        self.label_cb.setCurrentIndex(0)
+        self.label_cb.blockSignals(False)
+
+        self.pp_cb.blockSignals(True)
+        self.pp_cb.setCurrentText("4" if len(self.all_rows) > 1 else "1")
+        self.pp_cb.blockSignals(False)
+
+        n_dyes = len(self.dye_btns)
+        std_idx = self._std_dye_index(n_dyes)
+        for i, b in enumerate(self.dye_btns):
+            b.blockSignals(True)
+            b.setChecked(i != std_idx)
+            b.blockSignals(False)
+
+        self.marker_cb.blockSignals(True)
+        self.marker_cb.setCurrentIndex(0)
+        self.marker_cb.blockSignals(False)
+
+        self.show_page(0, preserve_x=False)
+        self.zoom_genotyping_region()
+        self.status.showMessage("Restored default plot layout.", 4000)
 
     def pan_horizontal(self, frac: float):
         if not self.panes or self.panes[0].plot is None:
@@ -764,6 +929,9 @@ class PlotWindow(QMainWindow):
             else:
                 specs.append((row, None))
 
+        # Give each pane >= 155 px height inside the scroll area when Split Dyes or >4 panes are shown
+        self.glw.setMinimumHeight(len(specs) * 155 if len(specs) > 4 else 0)
+
         for i, (row, f_dye) in enumerate(specs):
             pane = Pane(row, forced_dye=f_dye)
             pane.cached = self.cached_analysis(row)
@@ -784,7 +952,7 @@ class PlotWindow(QMainWindow):
             plt.vb.setMouseMode(mouse_mode)
             if first is None:
                 first = plt
-                plt.vb.sigXRangeChanged.connect(lambda *_: self._schedule_y_fit())
+                plt.vb.sigXRangeChanged.connect(lambda *_: self._on_x_range_changed())
             else:
                 plt.setXLink(first)
             plt.vb.sigRangeChanged.connect(lambda *_, pn=pane: self._place_marker_names(pn))
@@ -816,24 +984,25 @@ class PlotWindow(QMainWindow):
                 bounds = self.genotyping_bounds()
                 if bounds:
                     first.setXRange(*bounds, padding=0)
-        self._fit_all_y_with_headroom()
+        self.auto_fit_y()
 
-    def _schedule_y_fit(self):
-        if self.autoy_chk.isChecked() and not self._fitting_y:
-            self._y_timer.start()
+    def _on_x_range_changed(self):
         for pn in self.panes:
             self._place_marker_names(pn)
 
-    def _fit_all_y_with_headroom(self):
+    def auto_fit_y(self):
+        """One-shot auto-fit of Y-axis (RFU) on all visible panes with label & marker-bar headroom."""
         if self._fitting_y or not self.panes:
             return
         self._fitting_y = True
         try:
+            lbl_mode = self.label_cb.currentIndex()
+            base_head = {0: 1.50, 1: 1.66, 2: 1.82, 3: 1.24}.get(lbl_mode, 1.50)
             for pane in self.panes:
                 if pane.plot is None or pane.cached is None:
                     continue
                 vis = self.pane_Visible_dyes(pane)
-                headroom = 1.48 if len(vis) >= 2 else 1.42
+                headroom = base_head + 0.08 * min(max(len(vis) - 1, 0), 4)
                 bp = pane.ana.sizing.ok
                 x = pane.cached.x_bp if bp else pane.cached.x_scan
                 ys = pane.cached.y_bp if bp else pane.cached.y_scan
@@ -853,6 +1022,9 @@ class PlotWindow(QMainWindow):
                 self._place_marker_names(pane)
         finally:
             self._fitting_y = False
+
+    def _fit_all_y_with_headroom(self):
+        self.auto_fit_y()
 
     def _rebuild_pane_overlays(self, pane: Pane):
         plt = pane.plot
@@ -888,11 +1060,11 @@ class PlotWindow(QMainWindow):
             pane.overlay = ov
 
             show_bp = self.marker_bp_chk.isChecked()
-            mfont = plot_font(7.8, bold=True)
+            mfont = plot_font(7.5, bold=True)
             for m in p.markers:
                 if m.dye_index in vis:
-                    txt = f"{m.name} ({m.min_bp:.1f}–{m.max_bp:.1f} bp)" if show_bp else m.name
-                    t = pg.TextItem(txt, color=DYE_HEX.get(m.dye, "#3A3A3C"), anchor=(0.5, 0.05))
+                    txt = f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else m.name
+                    t = pg.TextItem(txt, color=DYE_HEX.get(m.dye, "#3A3A3C"), anchor=(0.5, 0.0))
                     t.setFont(mfont)
                     t.setZValue(5)
                     plt.addItem(t, ignoreBounds=True)
@@ -942,7 +1114,7 @@ class PlotWindow(QMainWindow):
             if not pane:
                 self.draw_labels(pn)
         if not pane:
-            self._schedule_y_fit()
+            self.auto_fit_y()
 
     def draw_labels(self, pane: Pane):
         if pane.plot is None:
@@ -998,7 +1170,7 @@ class PlotWindow(QMainWindow):
             bdr = "#CA8A04" if sel else ("#93B8E8" if (a.edited or c.edited) else "#D2D2D7")
             html = (
                 f"<div style='background-color:{bg}; color:{fg}; border:1px solid {bdr}; "
-                f"padding:0px 3px; font-size:8pt; text-align:center;'>{head}{sub}</div>"
+                f"padding:0px 2px; font-size:7.5pt; line-height:1.05; text-align:center;'>{head}{sub}</div>"
             )
             anchor_y = 1.06 + (0.68 if stagger == 1 else 0.0)
             t = pg.TextItem(html=html, anchor=(0.5, anchor_y))
@@ -1033,8 +1205,9 @@ class PlotWindow(QMainWindow):
             top_pane.plot.addItem(m_reg, ignoreBounds=True)
             top_pane.edit_regions.append(m_reg)
 
-            # Draggable allele bin regions when zoomed or single-dye
-            if len(vis) <= 1 or self.marker_cb.currentIndex() >= 2:
+            # Draggable allele bin regions when single-dye, marker-selected, or zoomed into <=145 bp
+            (vx0, vx1), _ = top_pane.plot.vb.viewRange()
+            if len(vis) <= 1 or self.marker_cb.currentIndex() >= 2 or (vx1 - vx0) <= 145.0:
                 for b in m.bins:
                     b_reg = pg.LinearRegionItem(
                         values=(b.size - b.left, b.size + b.right),
@@ -1052,9 +1225,8 @@ class PlotWindow(QMainWindow):
                     top_pane.plot.addItem(b_reg, ignoreBounds=True)
                     top_pane.edit_regions.append(b_reg)
 
-    def _persist_panel_and_recall(self, panel: Panel, marker_name: str):
-        """Save edited panel, re-call `marker_name` across unedited project samples, and redraw."""
-        self.ar.save_panel(panel)
+    def _apply_panel_recall(self, panel: Panel, marker_name: str):
+        """Reload panel library, re-call `marker_name` across unedited project samples, and redraw."""
         self.an.reload_library()
         m = panel.marker(marker_name)
         if m is not None:
@@ -1077,15 +1249,22 @@ class PlotWindow(QMainWindow):
         self.callsChanged.emit(0)
         self.show_page(self.page, preserve_x=True)
 
+    def _push_panel_edit(self, old_panel_json: str, new_panel: Panel, marker_name: str, action: str):
+        new_json = new_panel.to_json()
+        if new_json == old_panel_json:
+            return
+        self.undo.push(EditPanelCommand(self, old_panel_json, new_json, marker_name, action))
+
     def _on_marker_dragged(self, pname: str, mname: str, bounds: Tuple[float, float]):
         p = self.an._panels.get(pname)
         m = p.marker(mname) if p else None
         if not m:
             return
+        old_json = p.to_json()
         lo, hi = sorted(bounds)
         m.min_bp, m.max_bp = round(float(lo), 2), round(float(hi), 2)
         self.status.showMessage(f"Updated marker {mname} range to {m.min_bp:.2f} – {m.max_bp:.2f} bp", 6000)
-        self._persist_panel_and_recall(p, mname)
+        self._push_panel_edit(old_json, p, mname, "resize marker")
 
     def _on_bin_dragged(self, pname: str, mname: str, bname: str, bounds: Tuple[float, float]):
         p = self.an._panels.get(pname)
@@ -1093,6 +1272,7 @@ class PlotWindow(QMainWindow):
         b = next((x for x in m.bins if x.name == bname), None) if m else None
         if not b:
             return
+        old_json = p.to_json()
         lo, hi = sorted(bounds)
         center = 0.5 * (lo + hi)
         hw = max(0.05, 0.5 * (hi - lo))
@@ -1101,7 +1281,7 @@ class PlotWindow(QMainWindow):
         b.right = round(float(hw), 2)
         m.bins.sort(key=lambda x: x.size)
         self.status.showMessage(f"Updated bin {b.name}: {b.size:.2f} ± {b.left:.2f} bp", 6000)
-        self._persist_panel_and_recall(p, mname)
+        self._push_panel_edit(old_json, p, mname, f"resize bin '{b.name}'")
 
     def add_bin_dialog(self, pane: Pane, marker: Marker, init_size: float):
         p = self.panel(pane)
@@ -1137,11 +1317,13 @@ class PlotWindow(QMainWindow):
             p_live = self.an._panels.get(p.name)
             m_live = p_live.marker(marker.name) if p_live else None
             if m_live:
+                old_json = p_live.to_json()
+                bname = e_name.text().strip()
                 m_live.bins.append(
-                    Bin(e_name.text().strip(), s_size.value(), s_left.value(), s_right.value(), c_virt.isChecked())
+                    Bin(bname, s_size.value(), s_left.value(), s_right.value(), c_virt.isChecked())
                 )
                 m_live.bins.sort(key=lambda x: x.size)
-                self._persist_panel_and_recall(p_live, m_live.name)
+                self._push_panel_edit(old_json, p_live, m_live.name, f"add bin '{bname}'")
 
     def edit_bin_dialog(self, pane: Pane, marker: Marker, b: Bin):
         p = self.panel(pane)
@@ -1179,13 +1361,14 @@ class PlotWindow(QMainWindow):
             m_live = p_live.marker(marker.name) if p_live else None
             target = next((x for x in m_live.bins if x.name == b.name and abs(x.size - b.size) < 1e-4), None) if m_live else None
             if target:
+                old_json = p_live.to_json()
                 target.name = e_name.text().strip()
                 target.size = s_size.value()
                 target.left = s_left.value()
                 target.right = s_right.value()
                 target.virtual = c_virt.isChecked()
                 m_live.bins.sort(key=lambda x: x.size)
-                self._persist_panel_and_recall(p_live, m_live.name)
+                self._push_panel_edit(old_json, p_live, m_live.name, f"edit bin '{target.name}'")
 
     def adjust_bin_width(self, pane: Pane, marker: Marker, b: Bin, delta: float):
         p = self.panel(pane)
@@ -1193,17 +1376,20 @@ class PlotWindow(QMainWindow):
         m_live = p_live.marker(marker.name) if p_live else None
         target = next((x for x in m_live.bins if x.name == b.name and abs(x.size - b.size) < 1e-4), None) if m_live else None
         if target:
+            old_json = p_live.to_json()
             target.left = round(max(0.10, target.left + delta), 2)
             target.right = round(max(0.10, target.right + delta), 2)
-            self._persist_panel_and_recall(p_live, m_live.name)
+            act = "widen" if delta > 0 else "narrow"
+            self._push_panel_edit(old_json, p_live, m_live.name, f"{act} bin '{target.name}'")
 
     def delete_bin(self, pane: Pane, marker: Marker, b: Bin):
         p = self.panel(pane)
         p_live = self.an._panels.get(p.name) if p else None
         m_live = p_live.marker(marker.name) if p_live else None
         if m_live:
+            old_json = p_live.to_json()
             m_live.bins = [x for x in m_live.bins if not (x.name == b.name and abs(x.size - b.size) < 1e-4)]
-            self._persist_panel_and_recall(p_live, m_live.name)
+            self._push_panel_edit(old_json, p_live, m_live.name, f"delete bin '{b.name}'")
 
     def edit_marker_range_dialog(self, pane: Pane, marker: Marker, set_edge: Optional[Tuple[str, float]] = None):
         p = self.panel(pane)
@@ -1212,12 +1398,13 @@ class PlotWindow(QMainWindow):
         if not m_live:
             return
         if set_edge is not None:
+            old_json = p_live.to_json()
             side, val = set_edge
             if side == "left" and val < m_live.max_bp - 1.0:
                 m_live.min_bp = round(val, 2)
             elif side == "right" and val > m_live.min_bp + 1.0:
                 m_live.max_bp = round(val, 2)
-            self._persist_panel_and_recall(p_live, m_live.name)
+            self._push_panel_edit(old_json, p_live, m_live.name, "resize marker range")
             return
 
         dlg = QDialog(self)
@@ -1238,9 +1425,10 @@ class PlotWindow(QMainWindow):
         btns.rejected.connect(dlg.reject)
         fl.addRow(btns)
         if dlg.exec() == QDialog.Accepted and s_max.value() > s_min.value():
+            old_json = p_live.to_json()
             m_live.min_bp = s_min.value()
             m_live.max_bp = s_max.value()
-            self._persist_panel_and_recall(p_live, m_live.name)
+            self._push_panel_edit(old_json, p_live, m_live.name, "edit marker range")
 
     # ------------------------------------------------------ navigation
     def zoom_genotyping_region(self):
@@ -1472,8 +1660,10 @@ class PlotWindow(QMainWindow):
             "Unmark Sample Reviewed" if rev_now else "✓ Mark Sample as Reviewed",
             lambda: self.set_sample_reviewed(pn.sid, not rev_now),
         )
+        menu.addAction("Auto Y (Fit Peaks)", self.auto_fit_y)
         menu.addAction("Zoom to Genotyping Region", self.zoom_genotyping_region)
         menu.addAction("Full Trace View", self.zoom_full_trace)
+        menu.addAction("Default Layout", self.reset_default_layout)
         menu.addAction("Open Size Match Editor...", lambda: self.openSizeMatch.emit([pn.sid]))
         menu.addAction("Export / Print Plots...", self.export_plots_dialog)
         menu.exec(screen_pos.toPoint())
@@ -1484,7 +1674,14 @@ class PlotWindow(QMainWindow):
             return None
         vis = self.pane_Visible_dyes(pn)
         cands = [m for m in p.markers if m.min_bp <= x <= m.max_bp and m.dye_index in vis]
-        return cands[0] if cands else None
+        if cands:
+            return cands[0]
+        # Fallback to active Marker dropdown selection so Add Bin / Resize Boundary works just outside marker edges too
+        if self.marker_cb.currentIndex() >= 2:
+            m = p.marker(self.marker_cb.currentText())
+            if m and m.dye_index in vis:
+                return m
+        return None
 
     # ------------------------------------------------------------ edits
     def _current(self, pn, mname) -> MarkerCall:
