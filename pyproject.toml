@@ -34,3 +34,6 @@ include = ["fragmentmapper*"]
 
 [tool.setuptools.package-data]
 fragmentmapper = ["resources/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

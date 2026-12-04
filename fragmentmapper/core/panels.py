@@ -222,7 +222,7 @@ def write_panels(panels: List[Panel], path: str, kit: Optional[str] = None) -> N
                     ]
                 )
             )
-    with open(path, "w", newline="") as fh:
+    with open(path, "w", encoding="utf-8", newline="") as fh:
         fh.write("\r\n".join(rows) + "\r\n")
 
 
@@ -237,7 +237,7 @@ def write_bins(panels: List[Panel], path: str, binset: Optional[str] = None, kit
             for b in m.bins:
                 row = f"{b.name}\t{b.size:.2f}\t{b.left:.2f}\t{b.right:.2f}"
                 rows.append(row + ("\tvirtual" if b.virtual else ""))
-    with open(path, "w", newline="") as fh:
+    with open(path, "w", encoding="utf-8", newline="") as fh:
         fh.write("\r\n".join(rows) + "\r\n")
 
 

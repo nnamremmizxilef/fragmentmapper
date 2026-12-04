@@ -37,8 +37,9 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
         run: |
-          pytest -v
+          python -m pytest -v
 
       - name: Generate application icons
         shell: pwsh
@@ -87,7 +88,7 @@ jobs:
 
   build-macos:
     name: macOS Installer (.dmg arm64)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -106,7 +107,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          pytest -v
+          python3 -m pytest -v
 
       - name: Build FragmentMapper.app and .dmg installer
         run: |
