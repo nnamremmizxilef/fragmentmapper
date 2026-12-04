@@ -434,6 +434,11 @@ class MainWindow(QMainWindow):
         act(t, "Audit Trail...", self.audit_trail)
 
         h = mb.addMenu("&Help")
+        self.a_check_updates = act(h, "Check for Updates...", self.check_for_updates)
+        self.a_check_updates.setToolTip(
+            "Check GitHub for a newer release of FragmentMapper (network is only contacted when you click this)."
+        )
+        h.addSeparator()
         act(h, "About FragmentMapper", self.about)
 
         # Minimal toolbar
@@ -1560,6 +1565,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(btn, alignment=Qt.AlignRight)
         dlg.exec()
 
+    def check_for_updates(self):
+        from .updater_dialog import UpdateDialog
+        UpdateDialog(self).exec()
+
     def about(self):
         dlg = QDialog(self)
         dlg.setWindowTitle("About FragmentMapper")
@@ -1587,6 +1596,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(top)
 
         body = QLabel(
+            "• Works completely offline — network access is only used when you click Check for Updates.<br>"
             "• Reads <code>.fsa</code> / <code>.hid</code> trace files strictly read-only.<br>"
             "• Calibration: Local Southern (Elder &amp; Southern, 1983), cubic spline, and polynomial fits.<br>"
             "• High-capacity SQLite archive indexing tens to hundreds of thousands of historical traces.<br><br>"
@@ -1596,10 +1606,17 @@ class MainWindow(QMainWindow):
         body.setWordWrap(True)
         lay.addWidget(body)
 
+        btn_row = QHBoxLayout()
+        upd_btn = QPushButton("Check for Updates...")
+        upd_btn.setToolTip("Check GitHub for newer FragmentMapper releases.")
+        upd_btn.clicked.connect(lambda: (dlg.accept(), self.check_for_updates()))
+        btn_row.addWidget(upd_btn)
+        btn_row.addStretch(1)
         ok_btn = QPushButton("OK")
         ok_btn.setObjectName("PrimaryButton")
         ok_btn.clicked.connect(dlg.accept)
-        lay.addWidget(ok_btn, alignment=Qt.AlignRight)
+        btn_row.addWidget(ok_btn)
+        lay.addLayout(btn_row)
         dlg.exec()
 
     # ----------------------------------------------------------- worker

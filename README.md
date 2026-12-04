@@ -34,14 +34,21 @@ FragmentMapper can be installed as a standalone desktop application (bundling Py
 
 | Platform | Installer File | Setup Instructions |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon & Intel) | `FragmentMapper-0.1.1-macos-*.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
-| **Windows 10 / 11** | `FragmentMapper-0.1.1-Setup.exe` | 1. Double-click `FragmentMapper-0.1.1-Setup.exe` *(or extract `FragmentMapper-0.1.1-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
+| **macOS** (Apple Silicon & Intel) | `FragmentMapper-0.1.2-macos-*.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
+| **Windows 10 / 11** | `FragmentMapper-0.1.2-Setup.exe` | 1. Double-click `FragmentMapper-0.1.2-Setup.exe` *(or extract `FragmentMapper-0.1.2-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
 
 > [!NOTE]
-> Compiled `.dmg` and `.exe` installers (`~70–120 MB`) are generated into the git-ignored `dist/` folder or published via **GitHub / GitLab Releases** rather than committed into Git history:
-> - **Build on macOS:** `bash packaging/build_macos.sh` &rarr; produces `dist/FragmentMapper.app` and `dist/FragmentMapper-0.1.1-macos-<arch>.dmg` (with custom app & volume icons).
-> - **Build on Windows:** `packaging\build_windows.bat` &rarr; produces `dist\FragmentMapper-0.1.1-Setup.exe` (or Portable `.zip`).
+> Compiled `.dmg` and `.exe` installers (`~70–120 MB`) are published automatically via [**GitHub Releases**](https://github.com/nnamremmizxilef/fragmentmapper/releases) (built on every `v*` tag by `.github/workflows/build-installers.yml`) or built locally into the git-ignored `dist/` folder:
+> - **Build on macOS:** `bash packaging/build_macos.sh` &rarr; produces `dist/FragmentMapper.app` and `dist/FragmentMapper-0.1.2-macos-<arch>.dmg` (with custom app & volume icons).
+> - **Build on Windows:** `packaging\build_windows.bat` &rarr; produces `dist\FragmentMapper-0.1.2-Setup.exe` (or Portable `.zip`).
 > - **Full PDF Manual:** Always kept up to date in [`docs/FragmentMapper_Manual.pdf`](docs/FragmentMapper_Manual.pdf) (LaTeX source in [`docs/manual/FragmentMapper_Manual.tex`](docs/manual/FragmentMapper_Manual.tex)).
+
+### Offline Operation & Optional Update Checks (`Help` &rarr; `Check for Updates...`)
+
+FragmentMapper runs **100% offline** with zero background telemetry or startup network calls — suitable for air-gapped laboratory workstations. When an internet connection is available and you want to check for a newer version, click **`Help` &rarr; `Check for Updates...`** (or the **`Check for Updates...`** button inside *About FragmentMapper*):
+
+- Checks the latest release on [GitHub](https://github.com/nnamremmizxilef/fragmentmapper/releases) only when explicitly requested, displaying release notes and the matching installer for your OS (`Setup.exe` / Portable `.zip` on Windows, `.dmg` on macOS).
+- Clicking **`Download & Install Update`** streams the installer with live progress & cancel support and launches it cleanly (source checkouts also offer one-click fast-forward **`Update via Git Pull`**).
 
 ### Option B — Direct Folder Launchers (From Cloned Repository)
 

@@ -1,0 +1,149 @@
+name: Build Installers & Publish Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional Git tag (e.g. v0.1.2) to publish/update a GitHub Release with the built installers"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows Installer (.exe & Portable .zip)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "pyinstaller>=6.6" pillow pytest
+
+      - name: Run automated test suite
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          pytest -v
+
+      - name: Generate application icons
+        shell: pwsh
+        run: |
+          python packaging/make_icons.py
+
+      - name: Build FragmentMapper standalone bundle (PyInstaller)
+        shell: pwsh
+        run: |
+          $env:PYINSTALLER_CONFIG_DIR = "$PWD\build\.pyinstaller_cache"
+          New-Item -ItemType Directory -Force -Path $env:PYINSTALLER_CONFIG_DIR | Out-Null
+          python -m PyInstaller packaging/fragmentmapper.spec --noconfirm --clean
+
+      - name: Compile Inno Setup Windows installer (.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup -y --no-progress
+              if (-not (Test-Path $iscc)) {
+                $iscc = (Get-Command iscc).Source
+              }
+            }
+          }
+          & $iscc packaging\installer.iss
+
+      - name: Package Windows portable archive (.zip)
+        shell: pwsh
+        run: |
+          $ver = python -c "import fragmentmapper; print(fragmentmapper.__version__)"
+          Compress-Archive -Path "dist\FragmentMapper\*" -DestinationPath "dist\FragmentMapper-$ver-Windows-Portable.zip" -Force
+          Get-ChildItem dist
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            dist/FragmentMapper-*-Setup.exe
+            dist/FragmentMapper-*-Windows-Portable.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS Installer (.dmg arm64)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt "pyinstaller>=6.6" pillow pytest
+
+      - name: Run automated test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          pytest -v
+
+      - name: Build FragmentMapper.app and .dmg installer
+        run: |
+          bash packaging/build_macos.sh
+          ls -lh dist/
+
+      - name: Upload macOS installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer
+          path: dist/FragmentMapper-*-macos-*.dmg
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Include User Manual PDF
+        run: |
+          cp docs/FragmentMapper_Manual.pdf release-assets/
+          ls -lh release-assets/
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: FragmentMapper ${{ inputs.release_tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*

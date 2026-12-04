@@ -516,4 +516,31 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     assert _theme._TOOLTIP_FILTER.eventFilter(win, QEvent(QEvent.ToolTip)) is False
     dlg_p.close()
 
+    # Offline-safe Check for Updates dialog (no network call; tests UI states directly)
+    from fragmentmapper.core.updater import ReleaseAsset, ReleaseInfo, UpdateCheckResult
+    from fragmentmapper.gui.updater_dialog import UpdateDialog
+
+    assert hasattr(win, "a_check_updates")
+    upd_dlg = UpdateDialog(win, auto_check=False)
+    rel_new = ReleaseInfo(
+        version="0.2.0",
+        tag_name="v0.2.0",
+        name="FragmentMapper v0.2.0",
+        body="New release notes",
+        html_url="https://github.com/nnamremmizxilef/fragmentmapper/releases/tag/v0.2.0",
+        published_at="2026-12-05T10:00:00Z",
+        assets=[ReleaseAsset("FragmentMapper-0.2.0-Setup.exe", "https://example.org/setup.exe", size=50_000_000)],
+    )
+    upd_dlg.display_result(
+        UpdateCheckResult(current_version="0.1.2", latest=rel_new, update_available=True, recommended_asset=rel_new.assets[0])
+    )
+    qapp.processEvents()
+    assert not upd_dlg.btn_install.isHidden()
+    assert "New release notes" in upd_dlg.notes_edit.toPlainText()
+    upd_dlg.display_result(UpdateCheckResult(current_version="0.1.2", latest=rel_new, update_available=False))
+    assert upd_dlg.btn_install.isHidden()
+    upd_dlg.display_result(UpdateCheckResult(current_version="0.1.2", error="Offline test error"))
+    assert upd_dlg.btn_install.isHidden()
+    upd_dlg.close()
+
     win.close()

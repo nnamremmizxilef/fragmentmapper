@@ -498,3 +498,59 @@ def test_aflp_panel_generation_and_unlimited_calling(tmp_path):
     assert len(ept) == 4 and "Voltage (kV)" in ept and "Oven Temp (°C)" in ept
     tags = af.all_tags()
     assert any(t[0] == "EPVt" for t in tags)
+
+
+def test_updater_version_comparison_asset_selection_and_offline_handling(monkeypatch):
+    """Updater compares semver correctly, picks OS/arch installers safely, and degrades cleanly offline."""
+    import urllib.error
+
+    from fragmentmapper.core import updater
+
+    assert updater.is_newer_version("v0.1.3", "0.1.2")
+    assert updater.is_newer_version("0.1.10", "0.1.2")
+    assert updater.is_newer_version("0.2.0", "0.1.9")
+    assert updater.is_newer_version("0.1.2", "0.1.2-rc1")
+    assert not updater.is_newer_version("v0.1.2", "0.1.2")
+    assert not updater.is_newer_version("0.1.1", "0.1.2")
+
+    assets = [
+        updater.ReleaseAsset("FragmentMapper-0.2.0-Setup.exe", "https://example.org/setup.exe", size=90_000_000),
+        updater.ReleaseAsset("FragmentMapper-0.2.0-Windows-Portable.zip", "https://example.org/win.zip", size=88_000_000),
+        updater.ReleaseAsset("FragmentMapper-0.2.0-macos-arm64.dmg", "https://example.org/mac-arm64.dmg", size=70_000_000),
+    ]
+    assert updater.select_platform_asset(assets, platform_name="win32").name.endswith("Setup.exe")
+    assert updater.select_platform_asset(assets[1:], platform_name="win32").name.endswith("Windows-Portable.zip")
+    assert updater.select_platform_asset(assets, platform_name="darwin", arch="arm64").name.endswith("arm64.dmg")
+    # Intel macOS must not be handed an arm64-only .dmg
+    assert updater.select_platform_asset(assets, platform_name="darwin", arch="x86_64") is None
+
+    # Mocked GitHub API response (strictly offline test)
+    payload = {
+        "tag_name": "v0.2.0",
+        "name": "FragmentMapper v0.2.0",
+        "body": "- Improved calibration",
+        "html_url": "https://github.com/nnamremmizxilef/fragmentmapper/releases/tag/v0.2.0",
+        "published_at": "2026-12-05T10:00:00Z",
+        "assets": [
+            {
+                "name": "FragmentMapper-0.2.0-Setup.exe",
+                "browser_download_url": "https://github.com/nnamremmizxilef/fragmentmapper/releases/download/v0.2.0/FragmentMapper-0.2.0-Setup.exe",
+                "size": 91_234_567,
+            }
+        ],
+    }
+    monkeypatch.setattr(updater, "_http_get_json", lambda url, ver, timeout=10.0: payload)
+    res = updater.check_for_updates("0.1.2", platform_name="win32")
+    assert res.error == ""
+    assert res.update_available is True
+    assert res.latest is not None and res.latest.version == "0.2.0"
+    assert res.recommended_asset is not None and res.recommended_asset.name.endswith("Setup.exe")
+
+    # Mocked offline failure must return graceful error string without raising
+    def _offline(*_a, **_kw):
+        raise urllib.error.URLError("nodename nor servname provided")
+
+    monkeypatch.setattr(updater, "_http_get_json", _offline)
+    res_off = updater.check_for_updates("0.1.2")
+    assert res_off.update_available is False
+    assert "offline" in res_off.error.lower() or "reach github" in res_off.error.lower()

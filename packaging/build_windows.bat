@@ -3,7 +3,7 @@ REM Build FragmentMapper standalone folder, portable .zip, and Setup.exe on Wind
 setlocal
 cd /d "%~dp0\.."
 
-set VERSION=0.1.1
+set VERSION=0.1.2
 set PY=python
 if exist ".venv\Scripts\python.exe" (
     set PY=.venv\Scripts\python.exe
@@ -21,10 +21,13 @@ echo ==^> Building FragmentMapper standalone application...
 set PYINSTALLER_CONFIG_DIR=%CD%\build\.pyinstaller_cache
 %PY% -m PyInstaller packaging\fragmentmapper.spec --noconfirm --clean
 
-where iscc >nul 2>nul
-if %ERRORLEVEL%==0 (
+set ISCC_BIN=
+where iscc >nul 2>nul && set ISCC_BIN=iscc
+if "%ISCC_BIN%"=="" if exist "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" set ISCC_BIN="C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+
+if not "%ISCC_BIN%"=="" (
     echo ==^> Building Inno Setup Windows installer...
-    iscc packaging\installer.iss
+    %ISCC_BIN% packaging\installer.iss
     echo ==^> Created dist\FragmentMapper-%VERSION%-Setup.exe
 ) else (
     echo ==^> Inno Setup ^(iscc^) not found; creating portable ZIP archive...
