@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import traceback
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
@@ -9,7 +10,20 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, 
 
 from ..core.panels import DYE_COLOURS, DYE_HEX
 
-RES_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "resources")
+
+def _resources_dir() -> str:
+    local = os.path.join(os.path.dirname(os.path.dirname(__file__)), "resources")
+    if os.path.exists(os.path.join(local, "icon.png")):
+        return local
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = os.path.join(meipass, "fragmentmapper", "resources")
+        if os.path.exists(bundled):
+            return bundled
+    return local
+
+
+RES_DIR = _resources_dir()
 STATUS_COLOURS = {
     "pass": "#248A3D",
     "check": "#C98A00",

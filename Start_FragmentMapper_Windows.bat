@@ -4,9 +4,14 @@ cd /d "%~dp0"
 
 if not exist ".venv\Scripts\pythonw.exe" (
     echo First-time setup: installing FragmentMapper dependencies...
-    python -m venv .venv
-    .venv\Scripts\pip install --upgrade pip
-    .venv\Scripts\pip install -r requirements.txt
+    where python >nul 2>nul
+    if %ERRORLEVEL%==0 (
+        python -m venv .venv
+    ) else (
+        py -3 -m venv .venv
+    )
+    .venv\Scripts\python.exe -m pip install --upgrade pip
+    .venv\Scripts\python.exe -m pip install -r requirements.txt
 )
 
 start "" ".venv\Scripts\pythonw.exe" -m fragmentmapper

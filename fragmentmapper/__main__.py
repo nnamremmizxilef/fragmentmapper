@@ -10,6 +10,14 @@ def default_archive_path() -> str:
 
 
 def main() -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ch.wsl.fragmentmapper")
+        except Exception:
+            pass
+
     from PySide6.QtCore import QCoreApplication, QSettings, Qt
     from PySide6.QtWidgets import QApplication
 

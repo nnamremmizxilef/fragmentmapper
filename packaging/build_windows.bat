@@ -5,16 +5,21 @@ cd /d "%~dp0\.."
 
 set VERSION=0.1.0
 set PY=python
-if exist ".venv\Scripts\python.exe" set PY=.venv\Scripts\python.exe
+if exist ".venv\Scripts\python.exe" (
+    set PY=.venv\Scripts\python.exe
+) else (
+    where python >nul 2>nul || set PY=py -3
+)
+
+echo ==^> Ensuring dependencies and PyInstaller are installed...
+%PY% -m pip install -q -r requirements.txt "pyinstaller>=6.6" pillow
 
 echo ==^> Generating application icons...
-"%PY%" packaging\make_icons.py
-
-echo ==^> Ensuring PyInstaller is installed...
-"%PY%" -m pip install -q "pyinstaller>=6.6" pillow
+%PY% packaging\make_icons.py
 
 echo ==^> Building FragmentMapper standalone application...
-"%PY%" -m PyInstaller packaging\fragmentmapper.spec --noconfirm --clean
+set PYINSTALLER_CONFIG_DIR=%CD%\build\.pyinstaller_cache
+%PY% -m PyInstaller packaging\fragmentmapper.spec --noconfirm --clean
 
 where iscc >nul 2>nul
 if %ERRORLEVEL%==0 (
