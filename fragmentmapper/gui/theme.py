@@ -1,12 +1,25 @@
 """Minimal Apple-inspired neutral grey desktop theme and clean scientific plot styling."""
 from __future__ import annotations
 
+import os
 import sys
 
 import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle
+
+
+def _arrow_url(fname: str) -> str:
+    local = os.path.join(os.path.dirname(os.path.dirname(__file__)), "resources", fname)
+    if os.path.exists(local):
+        return local.replace("\\", "/")
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = os.path.join(meipass, "fragmentmapper", "resources", fname)
+        if os.path.exists(bundled):
+            return bundled.replace("\\", "/")
+    return local.replace("\\", "/")
 
 
 class CleanFusionStyle(QProxyStyle):
@@ -288,7 +301,7 @@ QHeaderView::section:hover {
 }
 
 /* --- Inputs --- */
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QPlainTextEdit, QTextEdit {
+QLineEdit, QPlainTextEdit, QTextEdit {
     background-color: #FFFFFF;
     border: 1px solid #C7C7CC;
     border-radius: 5px;
@@ -296,12 +309,84 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QPlainTextEdit, QText
     min-height: 19px;
     color: #1D1D1F;
 }
+QComboBox {
+    background-color: #FFFFFF;
+    border: 1px solid #C7C7CC;
+    border-radius: 5px;
+    padding: 4px 24px 4px 8px;
+    min-height: 19px;
+    color: #1D1D1F;
+}
+QSpinBox, QDoubleSpinBox, QDateEdit {
+    background-color: #FFFFFF;
+    border: 1px solid #C7C7CC;
+    border-radius: 5px;
+    padding: 4px 22px 4px 7px;
+    min-height: 19px;
+    color: #1D1D1F;
+}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus {
     border: 1.5px solid #0066CC;
 }
 QComboBox::drop-down {
-    border: none;
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
     width: 20px;
+    border-left: 1px solid #E5E5EA;
+    border-top-right-radius: 5px;
+    border-bottom-right-radius: 5px;
+    background-color: #F7F7FA;
+}
+QComboBox::drop-down:hover {
+    background-color: #EAEAEF;
+}
+QComboBox::down-arrow {
+    image: url("__CHEV_DOWN__");
+    width: 10px;
+    height: 10px;
+}
+QComboBox::down-arrow:disabled {
+    image: url("__CHEV_DOWN_DIS__");
+}
+QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 19px;
+    border-left: 1px solid #D8D8DD;
+    border-bottom: 1px solid #E5E5EA;
+    border-top-right-radius: 4px;
+    background-color: #F5F5F7;
+}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover, QDateEdit::up-button:hover {
+    background-color: #E5E5EA;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 19px;
+    border-left: 1px solid #D8D8DD;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 4px;
+    background-color: #F5F5F7;
+}
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover, QDateEdit::down-button:hover {
+    background-color: #E5E5EA;
+}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow {
+    image: url("__CHEV_UP__");
+    width: 9px;
+    height: 9px;
+}
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled, QDateEdit::up-arrow:disabled {
+    image: url("__CHEV_UP_DIS__");
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow {
+    image: url("__CHEV_DOWN__");
+    width: 9px;
+    height: 9px;
+}
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled, QDateEdit::down-arrow:disabled {
+    image: url("__CHEV_DOWN_DIS__");
 }
 
 /* --- Apple-style neutral & graphite buttons --- */
@@ -429,7 +514,13 @@ def apply_desktop_theme(app: QApplication) -> None:
     pal.setColor(QPalette.Highlight, QColor("#DCE7F7"))
     pal.setColor(QPalette.HighlightedText, QColor("#1D1D1F"))
     app.setPalette(pal)
-    app.setStyleSheet(QSS)
+    qss = (
+        QSS.replace("__CHEV_UP__", _arrow_url("chevron_up.png"))
+        .replace("__CHEV_DOWN__", _arrow_url("chevron_down.png"))
+        .replace("__CHEV_UP_DIS__", _arrow_url("chevron_up_disabled.png"))
+        .replace("__CHEV_DOWN_DIS__", _arrow_url("chevron_down_disabled.png"))
+    )
+    app.setStyleSheet(qss)
 
     # Disable software antialiasing globally for snappy 60 FPS interactive trace zooming;
     # high-resolution exports enable antialiasing explicitly.

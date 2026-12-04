@@ -100,9 +100,10 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 ![FragmentMapper Electropherogram Viewer](docs/images/02_electropherogram_plot.png)
 
 1. **Sample Visibility List:** Tick individual samples on or off in the plot without removing them from your project, filter by name, or click **All**, **None**, **Flagged** (only samples with quality warnings), or **Unreviewed** (only samples not yet reviewed).
-2. **Dye Channels & `Split Dyes` Mode:**
-   - Toggle individual dye channels (`B`, `G`, `Y`, `R`, `O`) on or off.
-   - Tick **`Split Dyes`** to automatically expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange) stacked in order — ideal for multiplexes where overlapping dyes would otherwise require toggling channels back and forth.
+2. **Dye Channels, `Split Dyes` & `Overlay Samples`:**
+   - Toggle individual dye channels (`B`, `G`, `Y`, `R`, `O`) on or off, and choose **Samples/Page** from the dropdown (`1, 2, 4, 6, 8, 12, 16`) or type any custom number from **`1` to `16`**.
+   - Tick **`Split Dyes`** to expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange).
+   - Tick **`Overlay Samples`** alongside `Split Dyes` to stack **one pane per dye channel** with all samples on the current page overlaid in distinct colours — ideal for comparing replicates, controls, or allele bin alignment side by side.
 3. **Marker Overlays & Direct In-Plot Bin / Marker Editing:**
    - **`Bins`:** Shows shaded vertical allele bin corridors (dashed/lighter shading indicates virtual bins). In multi-dye overview zoom, overlapping bins from different dyes are hidden automatically until you zoom into a region (`<= 145 bp`) or view a single dye.
    - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`).
@@ -110,9 +111,9 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
    - **Right-Click Binning & Marker Menu (Available Anytime):** No special mode is needed to add or edit bins — simply **right-click** inside any marker on the plot to choose **`Add Bin Here...`**, **`Edit Bin...`**, **`Widen Bin (+0.2 bp)`**, **`Narrow Bin (-0.2 bp)`**, **`Delete Bin`**, or **`Edit Marker Range (min–max bp)...`**. Saving updates the panel and immediately re-calls that marker across your project.
 4. **Zooming, Panning, Auto Y & Manual Allele Curation:**
    - **Zoom:** Drag a rectangle (`Left-Drag` or `Shift+Left-Drag`) to zoom into any region, scroll the **Mouse Wheel** to zoom horizontally in bp (or **`Shift + Wheel`** to scale Y-axis RFU height while keeping the baseline anchored), click **Genotyping Region** (`Ctrl+G`) to frame all active markers, select a single marker from the **Marker** dropdown (`←` / `→` steps between markers), click **Full Trace** (`Ctrl+0`), click **`Auto Y`** (`Ctrl+Shift+Y`) to refit peak heights anytime, or click **`Default Layout`** (`Ctrl+Shift+0`) to restore all channels, overlays, samples, and zoom back to defaults.
-   - **Pan Left / Right While Zoomed In:** Hold **`Alt + Left-Drag`** (Option+Drag on macOS, or middle-mouse drag) to slide a zoomed plot smoothly left or right, press **`Shift+←` / `Shift+→`**, or toggle **`Drag: Pan`** in the toolbar.
+   - **Pan Left / Right While Zoomed In:** Click **`Pan`** in the toolbar (cursor changes to a hand; plain Left-Drag slides horizontally along bp), or stay in **`Zoom Box`** mode and hold **`Alt + Left-Drag`** (Option+Drag on macOS, Middle-Drag, or **`Shift+←` / `Shift+→`**).
    - **Edit Allele Calls:** **Right-click** any allele label to delete it, rename/assign it to a bin, clear the marker to `No Call`, add a comment, or restore the automatic call; **double-click** (or right-click) any uncalled peak to add an allele call. Every allele, bin, marker-range, and reviewed edit supports full **Undo / Redo (`Ctrl+Z` / `Ctrl+Y` or `Cmd+Z` / `Cmd+Shift+Z`)** and is logged in *Tools &rarr; Audit Trail*.
-5. **Review Bookmark (`✓ Mark Reviewed`) & `Export Plots...`:** Bookmark the active sample as reviewed (`Ctrl+Shift+R`, immediately synced with the `Samples` table) or open the plot styling & export studio (`Ctrl+P`).
+5. **Batch Review Bookmark (`✓ Mark Reviewed`) & `Export Plots...`:** Clicking **`✓ Mark Reviewed`** (`Ctrl+Shift+R`) marks (or unmarks) **all checked samples** in the left list at once and syncs immediately with the `Samples` table (right-click a trace to mark a single sample). Click **`Export Plots...`** (`Ctrl+P`) to open the plot styling & export studio.
 
 ---
 
@@ -144,13 +145,13 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 
 ![FragmentMapper Size Match Editor](docs/images/04_size_match_editor.png)
 
-1. **Sample Selection Sidebar:** Filter samples by name or **Only Low / Check SQ**, and tick or untick samples in bulk (**All**, **None**, **Low SQ**) for batch re-matching (**Auto-Match Checked**).
-2. **Explicit Scale Window & Box-Selection Zoom (`"Kasten"`):**
+1. **Sample Selection Sidebar & Persistent Drafts:** Filter samples by name or **Only Low / Check SQ**, and tick or untick samples in bulk (**All**, **None**, **Low SQ**). Fragment exclusions, algorithm selections, and **Apply & Re-Analyze** apply across **all checked samples** (and unsaved edits stay intact as you switch between samples until applied).
+2. **Explicit Scale Window & Box-Selection Zoom:**
    - Limit the visible window precisely using the **`Scan Window`** (`min – max`) and **`Max RFU`** spinboxes, click **`Reset Zoom`** to snap back to the calibrated ladder region, or click **`Full Trace`** to view scan `0` to end.
-   - Hold **`Shift + Left-Drag`** or **`Alt + Left-Drag`** anywhere on the trace to draw a translucent blue **Zoom Box** and zoom straight into that window on release; plain mouse drag pans smoothly.
+   - Hold **`Shift + Left-Drag`** or **`Alt + Left-Drag`** anywhere on the trace to draw a translucent blue **zoom box** and zoom straight into that window on release; plain mouse drag pans smoothly along the scan axis.
 3. **Coloured Peak-Area Highlight & Assignment:** Clicking or right-clicking any candidate peak fills the **entire area under that peak in blue** and displays its scan number and RFU height in the top bar — so you always see unmistakably which peak you are assigning or removing via **Right-Click** or **Assign Size &#9662;**.
-4. **Residuals & Calibration Curve Toggle:** Switch the lower plot between **4th-Order Residuals (nt)** (with a green `±0.5 nt` quality band) and the full **Calibration Curve** (`Scan` &rarr; `nt`).
-5. **Interactive `Standard Fragments` Table:** Lists every expected fragment size in the standard along with its matched scan, RFU height, and residual. Untick any size (such as a shifted fragment) to exclude it immediately, or click a row to highlight and center that peak on the trace.
+4. **Per-Algorithm Residuals & Calibration Curve:** Switch the lower plot between **Residuals (nt)** (true polynomial fit residuals for `poly2`/`poly3`, leave-one-out cross-validation residuals for `local_southern`/`cubic_spline`, plus overall `RMS`) and the full **Calibration Curve** (`Scan` &rarr; `nt`).
+5. **Interactive `Standard Fragments` Table:** Lists every expected fragment size in the standard along with its matched scan, RFU height, and algorithm residual. Untick any size (such as a shifted fragment) to exclude it across all checked samples, or click a row to highlight and center that peak on the trace.
 
 ---
 
@@ -230,7 +231,7 @@ FragmentMapper indexes `.fsa` metadata and genotype calls in SQLite without copy
 | **Samples Plot** | Mark Active Sample as **Reviewed** | `Ctrl+Shift+R` |
 | **Samples Plot** | Edit Allele Call, Add/Edit Bin, or Resize Marker | `Right-Click` on peak, bin, or marker |
 | **Samples Plot** | Undo / Redo (Alleles, Bins, Markers, Reviewed) | `Ctrl+Z` / `Ctrl+Y` *(macOS: `Cmd+Z` / `Cmd+Shift+Z`)* |
-| **Size Match Editor** | **Draw Zoom Box (`"Kasten"`) & Zoom on Release** | **`Shift + Left-Drag`** or **`Alt + Left-Drag`** |
+| **Size Match Editor** | **Draw Zoom Box & Zoom on Release** | **`Shift + Left-Drag`** or **`Alt + Left-Drag`** |
 | **Size Match Editor** | Pan Across Trace | `Left-Drag` |
 | **Size Match Editor** | Highlight Peak (Blue Fill) & Assign Fragment Size | `Left-Click` + **Assign Size &#9662;**, or `Right-Click` peak |
 

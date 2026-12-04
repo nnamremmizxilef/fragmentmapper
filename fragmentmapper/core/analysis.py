@@ -174,7 +174,7 @@ def analyse_traces(
     sig = preprocess(traces, method.baseline_window, method.smoothing)
     if sizing is None or not sizing.ok:
         sizing = size_sample(sig, std_channel, ladder, method.sizing_method, method.size_std_min_height)
-    elif sizing.method != method.sizing_method:
+    elif not sizing.manual and sizing.method != method.sizing_method:
         sizing = SizingResult(
             sizing.ladder_scans,
             sizing.ladder_sizes,

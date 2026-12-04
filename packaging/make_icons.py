@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+from typing import Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -145,6 +146,21 @@ def render_icon(size: int = 1024) -> Image.Image:
     return hi.resize((size, size), Image.Resampling.LANCZOS)
 
 
+def _render_chevron(direction: str, color_rgba: Tuple[int, int, int, int], size: int = 24) -> Image.Image:
+    """Render a crisp 2x-supersampled up/down chevron PNG for QSpinBox and QComboBox controls."""
+    ss = 3
+    dim = size * ss
+    im = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    w = max(2, int(round(dim * 0.13)))
+    if direction == "up":
+        pts = [(dim * 0.24, dim * 0.64), (dim * 0.50, dim * 0.34), (dim * 0.76, dim * 0.64)]
+    else:
+        pts = [(dim * 0.24, dim * 0.36), (dim * 0.50, dim * 0.66), (dim * 0.76, dim * 0.36)]
+    d.line(pts, fill=color_rgba, width=w, joint="curve")
+    return im.resize((size, size), Image.Resampling.LANCZOS)
+
+
 def main() -> None:
     os.makedirs(RES_DIR, exist_ok=True)
     os.makedirs(DOCS_IMG_DIR, exist_ok=True)
@@ -164,7 +180,13 @@ def main() -> None:
         master.save(os.path.join(HERE, "icon.icns"))
     except Exception:
         pass
-    print("Minimal macOS-style FragmentMapper icons generated.")
+
+    # Crisp UI chevron assets for QSpinBox, QDoubleSpinBox, and QComboBox
+    _render_chevron("up", (58, 58, 60, 240)).save(os.path.join(RES_DIR, "chevron_up.png"))
+    _render_chevron("down", (58, 58, 60, 240)).save(os.path.join(RES_DIR, "chevron_down.png"))
+    _render_chevron("up", (174, 174, 178, 220)).save(os.path.join(RES_DIR, "chevron_up_disabled.png"))
+    _render_chevron("down", (174, 174, 178, 220)).save(os.path.join(RES_DIR, "chevron_down_disabled.png"))
+    print("Minimal macOS-style FragmentMapper icons and UI chevrons generated.")
 
 
 if __name__ == "__main__":

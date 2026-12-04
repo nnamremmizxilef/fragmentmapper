@@ -10,8 +10,9 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPen, QUndoCommand, QUndoStack
+from PySide6.QtGui import QAction, QColor, QIntValidator, QKeySequence, QPen, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -45,6 +46,16 @@ from .theme import plot_font, style_clean_plot
 from .viewbox import SmartPlotViewBox
 
 LABEL_MODES = ["Allele", "Allele + size", "Allele + size + height", "Hidden"]
+OVERLAY_COLOURS = [
+    "#0066CC",
+    "#D97706",
+    "#16A34A",
+    "#DC2626",
+    "#7C3AED",
+    "#0891B2",
+    "#BE185D",
+    "#4B5563",
+]
 
 
 # ---------------------------------------------------------------- undo
@@ -113,27 +124,29 @@ class EditPanelCommand(QUndoCommand):
         self._apply(self.old_json)
 
 
-class ToggleReviewedCommand(QUndoCommand):
-    """Undoable toggle of the per-sample Reviewed bookmark."""
+class BatchToggleReviewedCommand(QUndoCommand):
+    """Undoable batch toggle of the Reviewed bookmark across one or more samples."""
 
-    def __init__(self, win: "PlotWindow", sid: int, old_val: bool, new_val: bool):
-        super().__init__(("mark reviewed" if new_val else "unmark reviewed"))
+    def __init__(self, win: "PlotWindow", changes: List[Tuple[int, bool, bool]], label: str = "mark reviewed"):
+        super().__init__(label)
         self.ar, self.pid = win.ar, win.pid
-        self.win, self.sid = win, sid
-        self.old_val, self.new_val = bool(old_val), bool(new_val)
+        self.win = win
+        self.changes = [(int(sid), bool(old_v), bool(new_v)) for sid, old_v, new_v in changes]
 
-    def _apply(self, val: bool):
-        self.ar.update_project_sample(self.pid, self.sid, reviewed=int(val))
-        try:
-            self.win._apply_reviewed_ui(self.sid, val)
-        except RuntimeError:
-            pass
+    def _apply(self, use_new: bool):
+        for sid, old_v, new_v in self.changes:
+            val = new_v if use_new else old_v
+            self.ar.update_project_sample(self.pid, sid, reviewed=int(val))
+            try:
+                self.win._apply_reviewed_ui(sid, val)
+            except RuntimeError:
+                pass
 
     def redo(self):
-        self._apply(self.new_val)
+        self._apply(True)
 
     def undo(self):
-        self._apply(self.old_val)
+        self._apply(False)
 
 
 # ------------------------------------------------------- graphics items
@@ -233,12 +246,19 @@ class CachedSampleData:
 
 
 class Pane:
-    """One stacked trace pane in the plot window (either a whole sample or one dye of a sample)."""
+    """One stacked trace pane in the plot window (a single sample, one dye of a sample, or overlaid samples in one dye)."""
 
-    def __init__(self, row: dict, forced_dye: Optional[int] = None):
+    def __init__(
+        self,
+        row: dict,
+        forced_dye: Optional[int] = None,
+        overlay_rows: Optional[List[dict]] = None,
+    ):
         self.row = row
         self.sid = row["sample_id"]
         self.forced_dye = forced_dye  # set when Split Dyes mode is active
+        self.overlay_rows: List[dict] = list(overlay_rows) if overlay_rows else []
+        self.overlay_cached: List[Tuple[dict, Optional[CachedSampleData]]] = []
         self.plot: Optional[pg.PlotItem] = None
         self.cached: Optional[CachedSampleData] = None
         self.calls: Dict[str, MarkerCall] = {}
@@ -247,6 +267,10 @@ class Pane:
         self.overlay: Optional[OverlayRegionsItem] = None
         self.marker_texts: List[pg.TextItem] = []
         self.edit_regions: List[pg.LinearRegionItem] = []
+
+    @property
+    def is_overlay(self) -> bool:
+        return len(self.overlay_rows) > 1
 
     @property
     def ana(self):
@@ -351,15 +375,29 @@ class PlotWindow(QMainWindow):
         self.split_dyes_chk.setToolTip(
             "Expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange)"
         )
-        self.split_dyes_chk.toggled.connect(lambda _: self.show_page(self.page, preserve_x=True))
+        self.split_dyes_chk.toggled.connect(self._on_split_dyes_toggled)
         tb.addWidget(self.split_dyes_chk)
+
+        self.overlay_samples_chk = QCheckBox("Overlay Samples")
+        self.overlay_samples_chk.setToolTip(
+            "When Split Dyes is active, overlay all samples on the current page in one pane per dye channel"
+        )
+        self.overlay_samples_chk.setEnabled(False)
+        self.overlay_samples_chk.toggled.connect(self._on_overlay_samples_toggled)
+        tb.addWidget(self.overlay_samples_chk)
 
         tb.addSeparator()
         tb.addWidget(QLabel("Samples/Page:"))
         self.pp_cb = QComboBox()
+        self.pp_cb.setEditable(True)
+        self.pp_cb.setInsertPolicy(QComboBox.NoInsert)
+        self.pp_cb.setFixedWidth(66)
         self.pp_cb.addItems(["1", "2", "4", "6", "8", "12", "16"])
+        self.pp_cb.setValidator(QIntValidator(1, 16, self))
         self.pp_cb.setCurrentText("4" if len(self.all_rows) > 1 else "1")
-        self.pp_cb.currentTextChanged.connect(lambda _: self.show_page(0, preserve_x=True))
+        self.pp_cb.setToolTip("Choose from the dropdown or type any number from 1 to 16")
+        self.pp_cb.activated.connect(lambda _: self._on_per_page_changed())
+        self.pp_cb.lineEdit().editingFinished.connect(self._on_per_page_changed)
         tb.addWidget(self.pp_cb)
 
         tb.addWidget(QLabel("Marker:"))
@@ -446,11 +484,21 @@ class PlotWindow(QMainWindow):
         tb2.addWidget(self.label_cb)
 
         tb2.addSeparator()
+        self.drag_mode_group = QButtonGroup(self)
+        self.drag_mode_group.setExclusive(True)
+        self.zoom_btn = QToolButton()
+        self.zoom_btn.setText("Zoom Box")
+        self.zoom_btn.setCheckable(True)
+        self.zoom_btn.setChecked(True)
+        self.zoom_btn.setToolTip("Left-drag draws a blue zoom box (Alt+Drag still pans horizontally)")
         self.pan_btn = QToolButton()
-        self.pan_btn.setText("Drag: Zoom")
+        self.pan_btn.setText("Pan")
         self.pan_btn.setCheckable(True)
-        self.pan_btn.setToolTip("Toggle default drag mode (Tip: Alt+Drag always pans; Shift+Drag always box-zooms)")
+        self.pan_btn.setToolTip("Left-drag pans left/right along X (Shift+Drag still draws a zoom box)")
+        self.drag_mode_group.addButton(self.zoom_btn, 0)
+        self.drag_mode_group.addButton(self.pan_btn, 1)
         self.pan_btn.toggled.connect(self._toggle_mouse_mode)
+        tb2.addWidget(self.zoom_btn)
         tb2.addWidget(self.pan_btn)
 
         for text, key, step in (("Prev Marker", Qt.Key_Left, -1), ("Next Marker", Qt.Key_Right, 1)):
@@ -486,8 +534,10 @@ class PlotWindow(QMainWindow):
         tb2.addSeparator()
         a_rev = QAction("✓ Mark Reviewed", self)
         a_rev.setShortcut("Ctrl+Shift+R")
-        a_rev.setToolTip("Toggle 'Reviewed' bookmark on the active sample (syncs with Samples table, Ctrl+Shift+R)")
-        a_rev.triggered.connect(self.toggle_active_reviewed)
+        a_rev.setToolTip(
+            "Mark/unmark all checked samples in the left list as Reviewed (synced with Samples table, Ctrl+Shift+R)"
+        )
+        a_rev.triggered.connect(self.toggle_checked_reviewed)
         tb2.addAction(a_rev)
 
         a_exp = QAction(icon("export"), "Export Plots...", self)
@@ -658,19 +708,63 @@ class PlotWindow(QMainWindow):
         idx = next((i for i, r in enumerate(active) if r["sample_id"] == sid), None)
         if idx is not None:
             target_page = idx // self.per_page()
-            if target_page != self.page:
+            if target_page != self.page or self.overlay_samples_chk.isChecked():
                 self.show_page(target_page, preserve_x=True)
 
     def _update_checked_count(self):
         n_rev = sum(1 for r in self.all_rows if r.get("reviewed"))
         self.chk_count_lbl.setText(f"{len(self.checked_sids)}/{len(self.all_rows)} ({n_rev} ✓)")
 
+    def _on_split_dyes_toggled(self, checked: bool):
+        self.overlay_samples_chk.setEnabled(checked)
+        if not checked and self.overlay_samples_chk.isChecked():
+            self.overlay_samples_chk.blockSignals(True)
+            self.overlay_samples_chk.setChecked(False)
+            self.overlay_samples_chk.blockSignals(False)
+        self.show_page(self.page, preserve_x=True)
+
+    def _on_overlay_samples_toggled(self, checked: bool):
+        if checked and not self.split_dyes_chk.isChecked():
+            self.split_dyes_chk.blockSignals(True)
+            self.split_dyes_chk.setChecked(True)
+            self.split_dyes_chk.blockSignals(False)
+            self.overlay_samples_chk.setEnabled(True)
+        self.show_page(self.page, preserve_x=True)
+
+    def _on_per_page_changed(self):
+        val = self.per_page()
+        txt = str(val)
+        if self.pp_cb.currentText() != txt:
+            self.pp_cb.blockSignals(True)
+            self.pp_cb.setCurrentText(txt)
+            self.pp_cb.blockSignals(False)
+        self.show_page(0, preserve_x=True)
+
+    def toggle_checked_reviewed(self):
+        """Toggle Reviewed bookmark across ALL checked samples in the left list (undoable)."""
+        targets = [r for r in self.all_rows if r["sample_id"] in self.checked_sids]
+        if not targets:
+            if self.last_active_sid is not None:
+                self.set_sample_reviewed(self.last_active_sid, None)
+            return
+        # If any checked sample is unreviewed, mark all checked as Reviewed; otherwise unmark all
+        any_unrev = any(not bool(r.get("reviewed")) for r in targets)
+        new_val = any_unrev
+        changes = [
+            (r["sample_id"], bool(r.get("reviewed")), new_val)
+            for r in targets
+            if bool(r.get("reviewed")) != new_val
+        ]
+        if not changes:
+            return
+        verb = "mark reviewed" if new_val else "unmark reviewed"
+        self.undo.push(BatchToggleReviewedCommand(self, changes, f"{verb} ({len(changes)} samples)"))
+        self.status.showMessage(
+            f"{'Marked' if new_val else 'Unmarked'} {len(changes)} checked sample(s) as Reviewed.", 5000
+        )
+
     def toggle_active_reviewed(self):
-        sid = self.last_active_sid
-        if sid is None and self.panes:
-            sid = self.panes[0].sid
-        if sid is not None:
-            self.set_sample_reviewed(sid, None)
+        self.toggle_checked_reviewed()
 
     def set_sample_reviewed(self, sid: int, state: Optional[bool] = None):
         target = next((r for r in self.all_rows if r["sample_id"] == sid), None)
@@ -680,7 +774,8 @@ class PlotWindow(QMainWindow):
         new_val = (not old_val) if state is None else bool(state)
         if new_val == old_val:
             return
-        self.undo.push(ToggleReviewedCommand(self, sid, old_val, new_val))
+        verb = "mark reviewed" if new_val else "unmark reviewed"
+        self.undo.push(BatchToggleReviewedCommand(self, [(sid, old_val, new_val)], verb))
 
     def _apply_reviewed_ui(self, sid: int, new_val: bool):
         target = next((r for r in self.all_rows if r["sample_id"] == sid), None)
@@ -712,6 +807,11 @@ class PlotWindow(QMainWindow):
         self.split_dyes_chk.setChecked(False)
         self.split_dyes_chk.blockSignals(False)
 
+        self.overlay_samples_chk.blockSignals(True)
+        self.overlay_samples_chk.setChecked(False)
+        self.overlay_samples_chk.setEnabled(False)
+        self.overlay_samples_chk.blockSignals(False)
+
         self.edit_bins_btn.blockSignals(True)
         self.edit_bins_btn.setChecked(False)
         self.edit_bins_btn.blockSignals(False)
@@ -724,9 +824,11 @@ class PlotWindow(QMainWindow):
         self.marker_bp_chk.setChecked(False)
         self.marker_bp_chk.blockSignals(False)
 
+        self.zoom_btn.blockSignals(True)
         self.pan_btn.blockSignals(True)
+        self.zoom_btn.setChecked(True)
         self.pan_btn.setChecked(False)
-        self.pan_btn.setText("Drag: Zoom")
+        self.zoom_btn.blockSignals(False)
         self.pan_btn.blockSignals(False)
 
         self.label_cb.blockSignals(True)
@@ -760,11 +862,18 @@ class PlotWindow(QMainWindow):
         self.panes[0].plot.setXRange(x0 + dx, x1 + dx, padding=0)
 
     def _toggle_mouse_mode(self, pan: bool):
-        self.pan_btn.setText("Drag: Pan" if pan else "Drag: Zoom")
         mode = pg.ViewBox.PanMode if pan else pg.ViewBox.RectMode
+        cursor = Qt.OpenHandCursor if pan else Qt.CrossCursor
         for pn in self.panes:
             if pn.plot is not None:
                 pn.plot.vb.setMouseMode(mode)
+                pn.plot.vb.setCursor(cursor)
+        self.status.showMessage(
+            "Pan mode active: Left-drag slides left/right (Shift+Drag draws a zoom box)."
+            if pan
+            else "Zoom Box mode active: Left-drag draws a zoom rectangle (Alt+Drag pans left/right).",
+            4000,
+        )
 
     def _toggle_bins(self, show: bool):
         for pn in self.panes:
@@ -825,7 +934,11 @@ class PlotWindow(QMainWindow):
         return [i for i, b in enumerate(self.dye_btns) if b.isChecked()]
 
     def per_page(self) -> int:
-        return int(self.pp_cb.currentText())
+        try:
+            v = int(self.pp_cb.currentText().strip())
+        except ValueError:
+            v = 4
+        return max(1, min(16, v))
 
     def bp_mode(self) -> bool:
         return True  # Plots sized in bp when calibrated, fallback to scan automatically
@@ -873,6 +986,26 @@ class PlotWindow(QMainWindow):
     def _update_pane_title(self, pane: Pane):
         if pane.plot is None:
             return
+        if pane.is_overlay and pane.forced_dye is not None:
+            dn = DYE_COLOURS[pane.forced_dye]
+            dc = DYE_HEX.get(dn, "#3A3A3C")
+            legend_parts = []
+            for idx_o, r_o in enumerate(pane.overlay_rows[:8]):
+                c_hex = OVERLAY_COLOURS[idx_o % len(OVERLAY_COLOURS)]
+                short_name = r_o.get("sample_name") or r_o["file_name"]
+                if len(short_name) > 20:
+                    short_name = short_name[:19] + "…"
+                legend_parts.append(f"<span style='color:{c_hex}; font-weight:700;'>■</span> {short_name}")
+            if len(pane.overlay_rows) > 8:
+                legend_parts.append(f"<span style='color:#6E6E73;'>+{len(pane.overlay_rows) - 8} more</span>")
+            title = (
+                f"<span style='color:{dc}; font-weight:700;'>{dn.capitalize()} Channel</span>"
+                f" <span style='color:#6E6E73;'>({len(pane.overlay_rows)} overlaid)</span>"
+                f"  &nbsp;&nbsp; " + " &nbsp; ".join(legend_parts)
+            )
+            pane.plot.setTitle(title, size="8.5pt", justify="left")
+            return
+
         row = pane.row
         sname = f"  ·  <span style='color:#6E6E73;'>{row['sample_name']}</span>" if row.get("sample_name") else ""
         dye_tag = ""
@@ -916,25 +1049,35 @@ class PlotWindow(QMainWindow):
         self.selected = None
         first = None
         page_rows = active[page * n : (page + 1) * n]
-        mouse_mode = pg.ViewBox.PanMode if self.pan_btn.isChecked() else pg.ViewBox.RectMode
+        pan_active = self.pan_btn.isChecked()
+        mouse_mode = pg.ViewBox.PanMode if pan_active else pg.ViewBox.RectMode
+        cursor = Qt.OpenHandCursor if pan_active else Qt.CrossCursor
         vis_dyes = self.visible_dyes() or [0]
         split_mode = self.split_dyes_chk.isChecked()
+        overlay_mode = split_mode and self.overlay_samples_chk.isChecked() and len(page_rows) > 1
 
-        # Build list of (row, forced_dye) pane specs
-        specs: List[Tuple[dict, Optional[int]]] = []
-        for row in page_rows:
-            if split_mode:
-                for d in vis_dyes:
-                    specs.append((row, d))
-            else:
-                specs.append((row, None))
+        # Build list of (primary_row, forced_dye, overlay_rows) pane specs
+        specs: List[Tuple[dict, Optional[int], Optional[List[dict]]]] = []
+        if overlay_mode:
+            primary = next((r for r in page_rows if r["sample_id"] == self.last_active_sid), page_rows[0])
+            for d in vis_dyes:
+                specs.append((primary, d, page_rows))
+        else:
+            for row in page_rows:
+                if split_mode:
+                    for d in vis_dyes:
+                        specs.append((row, d, None))
+                else:
+                    specs.append((row, None, None))
 
-        # Give each pane >= 155 px height inside the scroll area when Split Dyes or >4 panes are shown
+        # Give each pane >= 155 px height inside the scroll area when >4 panes are shown
         self.glw.setMinimumHeight(len(specs) * 155 if len(specs) > 4 else 0)
 
-        for i, (row, f_dye) in enumerate(specs):
-            pane = Pane(row, forced_dye=f_dye)
+        for i, (row, f_dye, ov_rows) in enumerate(specs):
+            pane = Pane(row, forced_dye=f_dye, overlay_rows=ov_rows)
             pane.cached = self.cached_analysis(row)
+            if pane.is_overlay:
+                pane.overlay_cached = [(r_o, self.cached_analysis(r_o)) for r_o in pane.overlay_rows]
             self.load_calls(pane)
             vb = SmartPlotViewBox()
             plt = self.glw.addPlot(row=i, col=0, viewBox=vb)
@@ -950,6 +1093,7 @@ class PlotWindow(QMainWindow):
             pane.plot = plt
             self._update_pane_title(pane)
             plt.vb.setMouseMode(mouse_mode)
+            plt.vb.setCursor(cursor)
             if first is None:
                 first = plt
                 plt.vb.sigXRangeChanged.connect(lambda *_: self._on_x_range_changed())
@@ -1003,19 +1147,21 @@ class PlotWindow(QMainWindow):
                     continue
                 vis = self.pane_Visible_dyes(pane)
                 headroom = base_head + 0.08 * min(max(len(vis) - 1, 0), 4)
-                bp = pane.ana.sizing.ok
-                x = pane.cached.x_bp if bp else pane.cached.x_scan
-                ys = pane.cached.y_bp if bp else pane.cached.y_scan
-                if len(x) == 0:
-                    continue
                 (x0, x1), _ = pane.plot.vb.viewRange()
-                i0 = int(np.searchsorted(x, x0, side="left"))
-                i1 = int(np.searchsorted(x, x1, side="right"))
                 ymax = 0.0
-                if i1 > i0:
-                    for d in vis:
-                        if d < len(ys):
-                            ymax = max(ymax, float(np.max(ys[d][i0:i1])))
+                sources = [cd for _, cd in pane.overlay_cached if cd is not None] if pane.is_overlay else [pane.cached]
+                for cd in sources:
+                    bp_c = cd.ana.sizing.ok
+                    xc = cd.x_bp if bp_c else cd.x_scan
+                    ysc = cd.y_bp if bp_c else cd.y_scan
+                    if len(xc) == 0:
+                        continue
+                    i0 = int(np.searchsorted(xc, x0, side="left"))
+                    i1 = int(np.searchsorted(xc, x1, side="right"))
+                    if i1 > i0:
+                        for d in vis:
+                            if d < len(ysc):
+                                ymax = max(ymax, float(np.max(ysc[d][i0:i1])))
                 if ymax <= 0:
                     ymax = 200.0
                 pane.plot.vb.setYRange(-0.04 * ymax, headroom * ymax, padding=0)
@@ -1096,21 +1242,43 @@ class PlotWindow(QMainWindow):
             if pn.cached is None:
                 pn.plot.addItem(pg.TextItem("Size standard / method not set for this sample", color="#C9342B"))
                 continue
-            bp = pn.ana.sizing.ok
-            x = pn.cached.x_bp if bp else pn.cached.x_scan
-            ys = pn.cached.y_bp if bp else pn.cached.y_scan
-            if len(x) == 0:
-                continue
-            for d in self.pane_Visible_dyes(pn):
-                if d >= len(ys):
+            if pn.is_overlay and pn.forced_dye is not None:
+                d = pn.forced_dye
+                for idx_o, (r_o, cd_o) in enumerate(pn.overlay_cached):
+                    if cd_o is None:
+                        continue
+                    bp_o = cd_o.ana.sizing.ok
+                    xo = cd_o.x_bp if bp_o else cd_o.x_scan
+                    yso = cd_o.y_bp if bp_o else cd_o.y_scan
+                    if len(xo) == 0 or d >= len(yso):
+                        continue
+                    col_o = QColor(OVERLAY_COLOURS[idx_o % len(OVERLAY_COLOURS)])
+                    is_primary = r_o["sample_id"] == pn.sid
+                    width = 1.8 if is_primary else 1.15
+                    if not is_primary:
+                        col_o.setAlpha(205)
+                    c = pg.PlotDataItem(xo, yso[d], pen=pg.mkPen(col_o, width=width))
+                    c.setZValue(2 if is_primary else 1)
+                    pn.plot.addItem(c)
+                    c.setDownsampling(auto=True, method="peak")
+                    c.setClipToView(True)
+                    pn.curves.append(c)
+            else:
+                bp = pn.ana.sizing.ok
+                x = pn.cached.x_bp if bp else pn.cached.x_scan
+                ys = pn.cached.y_bp if bp else pn.cached.y_scan
+                if len(x) == 0:
                     continue
-                col = dye_qcolor(d)
-                c = pg.PlotDataItem(x, ys[d], pen=pg.mkPen(col, width=1.2))
-                c.setZValue(1)
-                pn.plot.addItem(c)
-                c.setDownsampling(auto=True, method="peak")
-                c.setClipToView(True)
-                pn.curves.append(c)
+                for d in self.pane_Visible_dyes(pn):
+                    if d >= len(ys):
+                        continue
+                    col = dye_qcolor(d)
+                    c = pg.PlotDataItem(x, ys[d], pen=pg.mkPen(col, width=1.2))
+                    c.setZValue(1)
+                    pn.plot.addItem(c)
+                    c.setDownsampling(auto=True, method="peak")
+                    c.setClipToView(True)
+                    pn.curves.append(c)
             if not pane:
                 self.draw_labels(pn)
         if not pane:
@@ -1657,8 +1825,12 @@ class PlotWindow(QMainWindow):
         menu.addSeparator()
         rev_now = bool(pn.row.get("reviewed"))
         menu.addAction(
-            "Unmark Sample Reviewed" if rev_now else "✓ Mark Sample as Reviewed",
+            f"Unmark {pn.row['file_name']} Reviewed" if rev_now else f"✓ Mark {pn.row['file_name']} as Reviewed",
             lambda: self.set_sample_reviewed(pn.sid, not rev_now),
+        )
+        menu.addAction(
+            f"✓ Mark / Unmark All Checked Samples ({len(self.checked_sids)})",
+            self.toggle_checked_reviewed,
         )
         menu.addAction("Auto Y (Fit Peaks)", self.auto_fit_y)
         menu.addAction("Zoom to Genotyping Region", self.zoom_genotyping_region)

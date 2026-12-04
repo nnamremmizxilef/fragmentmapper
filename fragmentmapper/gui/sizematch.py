@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pyqtgraph as pg
@@ -41,6 +41,38 @@ from .theme import plot_font, style_clean_plot
 from .viewbox import SizeMatchViewBox
 
 
+def _algorithm_residuals(x: np.ndarray, s: np.ndarray, alg: str) -> Tuple[np.ndarray, str]:
+    """Compute true per-algorithm residuals (nt) for the Residuals plot & table.
+
+    - poly2 / poly3: direct model fit residuals (fitted_size - nominal_size).
+    - local_southern / cubic_spline: leave-one-out (LOO) cross-validation residuals
+      on interior knots (since interpolating curves pass identically through every knot),
+      plus 4th-order endpoint residuals for the first/last standard peaks.
+    """
+    n = len(x)
+    if alg in ("poly2", "poly3"):
+        cal = Calibrator(x, s, alg)
+        r = cal.size(x, extrapolate=True) - s
+        lbl = "2nd-Order Poly Residual (nt)" if alg == "poly2" else "3rd-Order Poly Residual (nt)"
+        return np.nan_to_num(r, nan=0.0), lbl
+
+    r = np.zeros(n, dtype=float)
+    poly4 = np.polyval(np.polyfit(x, s, min(4, n - 1)), x) - s
+    r[0] = poly4[0]
+    r[-1] = poly4[-1]
+    for i in range(1, n - 1):
+        xm = np.delete(x, i)
+        sm = np.delete(s, i)
+        try:
+            cal = Calibrator(xm, sm, alg)
+            pred = float(cal.size(np.array([x[i]]), extrapolate=True)[0])
+            r[i] = pred - s[i] if np.isfinite(pred) else poly4[i]
+        except Exception:
+            r[i] = poly4[i]
+    lbl = "Local Southern LOO Residual (nt)" if alg == "local_southern" else "Cubic Spline LOO Residual (nt)"
+    return r, lbl
+
+
 class SizeMatchEditor(QDialog):
     sizingChanged = Signal(list)
 
@@ -52,11 +84,15 @@ class SizeMatchEditor(QDialog):
         self.setWindowTitle("Size Match Editor")
         self.setWindowIcon(app_icon())
         self.resize(1420, 810)
+
+        # Per-sample persistent in-memory drafts keyed by sample_id so switching samples never loses edits
+        self._drafts: Dict[int, dict] = {}
         self.cur: Optional[dict] = None
         self.selected_peak_scan: Optional[float] = None
         self._peak_fill_items: list = []
         self._updating_table = False
         self._syncing_range = False
+        self._status_note = ""
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -66,7 +102,7 @@ class SizeMatchEditor(QDialog):
         sidebar = QWidget()
         sidebar.setObjectName("SidebarPanel")
         sidebar.setMinimumWidth(260)
-        sidebar.setMaximumWidth(330)
+        sidebar.setMaximumWidth(335)
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(10, 10, 10, 10)
         sl.setSpacing(6)
@@ -111,7 +147,6 @@ class SizeMatchEditor(QDialog):
         self.list.itemChanged.connect(lambda *_: self._update_sel_label())
         self.list.currentRowChanged.connect(self.load)
         sl.addWidget(self.list, 1)
-        self._update_sel_label()
 
         # --- Center + Right Workspace ---
         right = QWidget()
@@ -237,14 +272,15 @@ class SizeMatchEditor(QDialog):
 
         # Right-side Interactive Standard Fragments Table
         frag_panel = QWidget()
-        frag_panel.setMinimumWidth(285)
-        frag_panel.setMaximumWidth(345)
+        frag_panel.setMinimumWidth(295)
+        frag_panel.setMaximumWidth(355)
         fl = QVBoxLayout(frag_panel)
         fl.setContentsMargins(4, 0, 0, 0)
         fl.setSpacing(4)
-        fl.addWidget(
-            QLabel("<b>Standard Fragments</b> <span style='color:#6E6E73;font-size:11px;'>(untick to exclude)</span>")
-        )
+        fl.addWidget(QLabel("<b>Standard Fragments</b> <span style='color:#6E6E73;font-size:11px;'>(untick to exclude)</span>"))
+        self.scope_lbl = QLabel()
+        self.scope_lbl.setStyleSheet("color: #0066CC; font-size: 11px;")
+        fl.addWidget(self.scope_lbl)
 
         self.frag_table = QTableWidget(0, 4)
         self.frag_table.setAlternatingRowColors(True)
@@ -253,6 +289,7 @@ class SizeMatchEditor(QDialog):
         self.frag_table.setHorizontalHeaderLabels(["Size (nt)", "Scan", "RFU", "Residual"])
         self.frag_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.frag_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.frag_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.frag_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.frag_table.itemChanged.connect(self._on_frag_toggled)
         self.frag_table.itemClicked.connect(self._on_frag_clicked)
@@ -265,15 +302,15 @@ class SizeMatchEditor(QDialog):
 
         # Bottom action buttons
         bl = QHBoxLayout()
-        tip = QLabel(
-            "Shift+Drag or Alt+Drag draws a Zoom Box ('Kasten') · Drag pans · "
-            "Click or right-click any peak to highlight it and assign a fragment size."
+        self.tip_lbl = QLabel(
+            "Shift+Drag or Alt+Drag draws a zoom box · Drag pans · Click or right-click any peak to highlight it and assign a fragment size."
         )
-        tip.setStyleSheet("color: #6E6E73; font-size: 11.5px;")
-        bl.addWidget(tip)
+        self.tip_lbl.setStyleSheet("color: #6E6E73; font-size: 11.5px;")
+        bl.addWidget(self.tip_lbl)
         bl.addStretch()
 
         b_auto = QPushButton("Auto-Match")
+        b_auto.setToolTip("Re-run automatic size-standard matching on the active sample")
         b_auto.clicked.connect(self.auto)
         bl.addWidget(b_auto)
 
@@ -286,10 +323,11 @@ class SizeMatchEditor(QDialog):
         b_clr.clicked.connect(self.clear)
         bl.addWidget(b_clr)
 
-        b_apply = QPushButton("Apply && Re-Analyze")
-        b_apply.setObjectName("PrimaryButton")
-        b_apply.clicked.connect(self.apply)
-        bl.addWidget(b_apply)
+        self.b_apply = QPushButton("Apply && Re-Analyze")
+        self.b_apply.setObjectName("PrimaryButton")
+        self.b_apply.setToolTip("Save calibration edits & algorithm for all checked / modified samples and re-call genotypes")
+        self.b_apply.clicked.connect(self.apply)
+        bl.addWidget(self.b_apply)
 
         b_close = QPushButton("Close")
         b_close.clicked.connect(self.close)
@@ -301,27 +339,88 @@ class SizeMatchEditor(QDialog):
         split.addWidget(right)
         split.setStretchFactor(1, 1)
         lay.addWidget(split)
+
+        self._update_sel_label()
         if self.rows:
             self.list.setCurrentRow(0)
+
+    # ---------------------------------------------- Draft State & Batch Helpers
+    def _ensure_draft(self, idx: int) -> Optional[dict]:
+        """Load sample `idx` into persistent in-memory draft cache (preserves edits when switching samples)."""
+        if idx < 0 or idx >= len(self.rows):
+            return None
+        r = self.rows[idx]
+        sid = r["sample_id"]
+        if sid in self._drafts:
+            return self._drafts[sid]
+        std = self.an._stds.get(r["size_standard"] or "")
+        if std is None:
+            return None
+        traces, _ = self.ar.traces(sid)
+        ch = std_channel(std["dye"], traces.shape[0])
+        method = self.an._methods.get(r["method"] or "") or next(iter(self.an._methods.values()))
+        pre = preprocess(traces, method.baseline_window, method.smoothing)
+        sig = pre[ch]
+        sizing = self.ar.sizing(self.pid, sid)
+        if sizing is None:
+            sizing = size_sample(pre, ch, std["sizes"], method.sizing_method, method.size_std_min_height)
+        pk = find_trace_peaks(sig, float(method.size_std_min_height))
+        draft = {
+            "idx": idx,
+            "row": r,
+            "std": std,
+            "pre": pre,
+            "sig": sig,
+            "peaks": pk,
+            "method": method,
+            "min_rfu": int(method.size_std_min_height),
+            "sizing_method": sizing.method or method.sizing_method,
+            "scans": list(map(float, sizing.ladder_scans)),
+            "sizes": list(map(float, sizing.ladder_sizes)),
+            "manual": sizing.manual,
+            "traces": traces,
+            "ch": ch,
+            "dirty": False,
+        }
+        self._drafts[sid] = draft
+        return draft
+
+    def _batch_target_indices(self) -> List[int]:
+        checked = set(self._checked_indices())
+        if self.cur is not None:
+            checked.add(self.cur["idx"])
+        return sorted(checked)
 
     # ---------------------------------------------- Sidebar & Filter Helpers
     def _refresh_list_item(self, idx: int):
         r = self.rows[idx]
-        sizing = self.ar.sizing(self.pid, r["sample_id"])
+        sid = r["sample_id"]
         std = self.an._stds.get(r.get("size_standard") or "")
         n_tot = len(std["sizes"]) if std else 0
-        if sizing is not None:
-            sq = sizing.sq
-            n_m = len(sizing.ladder_scans)
-            txt = f"{r['file_name']}   ({n_m}/{n_tot} · SQ {sq:.2f})"
+        draft = self._drafts.get(sid)
+        if draft is not None:
+            res = resize_manual(draft["scans"], draft["sizes"], draft["std"]["sizes"], draft["sizing_method"])
+            sq = res.sq
+            n_m = len(draft["scans"])
+            star = " *" if draft.get("dirty") else ""
+            txt = f"{r['file_name']}   ({n_m}/{n_tot} · SQ {sq:.2f}{star})"
             st = "pass" if sq >= 0.75 else "check" if sq >= 0.25 else "low"
         else:
-            txt = f"{r['file_name']}   (uncalibrated)"
-            st = "new"
+            sizing = self.ar.sizing(self.pid, sid)
+            if sizing is not None:
+                sq = sizing.sq
+                n_m = len(sizing.ladder_scans)
+                txt = f"{r['file_name']}   ({n_m}/{n_tot} · SQ {sq:.2f})"
+                st = "pass" if sq >= 0.75 else "check" if sq >= 0.25 else "low"
+            else:
+                txt = f"{r['file_name']}   (uncalibrated)"
+                st = "new"
         it = self.list.item(idx)
+        self.list.blockSignals(True)
         it.setText(txt)
         it.setIcon(status_icon(st))
         it.setData(Qt.UserRole + 1, st)
+        self.list.blockSignals(False)
 
     def _apply_list_filter(self):
         q = self.filter_edit.text().strip().lower()
@@ -348,7 +447,15 @@ class SizeMatchEditor(QDialog):
         return [i for i in range(self.list.count()) if self.list.item(i).checkState() == Qt.Checked]
 
     def _update_sel_label(self):
-        self.sel_lbl.setText(f"{len(self._checked_indices())}/{len(self.rows)} checked")
+        n_chk = len(self._checked_indices())
+        self.sel_lbl.setText(f"{n_chk}/{len(self.rows)} checked")
+        if hasattr(self, "scope_lbl"):
+            if n_chk > 1:
+                self.scope_lbl.setText(f"Fragment & algorithm changes apply to all {n_chk} checked samples")
+            elif n_chk == 1:
+                self.scope_lbl.setText("Applies to 1 checked sample (+ active view)")
+            else:
+                self.scope_lbl.setText("Applies to active sample only")
 
     # ------------------------------------------------- Zoom & Scale Controls
     def _on_view_range_changed(self, _vb, ranges, *_):
@@ -458,7 +565,6 @@ class SizeMatchEditor(QDialog):
         xs = np.arange(i0, i1 + 1, dtype=np.float64)
         ys = np.maximum(0.0, np.asarray(sig[i0 : i1 + 1], dtype=np.float64))
 
-        # Filled translucent curve under the selected peak
         fill_curve = pg.PlotCurveItem(
             xs,
             ys,
@@ -495,58 +601,50 @@ class SizeMatchEditor(QDialog):
     def load(self, i: int):
         if i < 0 or i >= len(self.rows):
             return
-        r = self.rows[i]
-        std = self.an._stds.get(r["size_standard"] or "")
-        if std is None:
+        draft = self._ensure_draft(i)
+        if draft is None:
+            self.cur = None
             self.info.setText("No size standard assigned for this sample.")
             return
-        traces, _ = self.ar.traces(r["sample_id"])
-        ch = std_channel(std["dye"], traces.shape[0])
-        method = self.an._methods.get(r["method"] or "") or next(iter(self.an._methods.values()))
-        pre = preprocess(traces, method.baseline_window, method.smoothing)
-        sig = pre[ch]
 
         self.alg_cb.blockSignals(True)
         self.min_rfu_sb.blockSignals(True)
-        sizing = self.ar.sizing(self.pid, r["sample_id"])
-        if sizing is None:
-            sizing = size_sample(pre, ch, std["sizes"], method.sizing_method, method.size_std_min_height)
-        self.alg_cb.setCurrentText(sizing.method or method.sizing_method)
-        self.min_rfu_sb.setValue(int(method.size_std_min_height))
+        self.alg_cb.setCurrentText(draft["sizing_method"])
+        self.min_rfu_sb.setValue(int(draft["min_rfu"]))
         self.alg_cb.blockSignals(False)
         self.min_rfu_sb.blockSignals(False)
 
-        self.x_min_sb.setMaximum(max(100, len(sig)))
-        self.x_max_sb.setMaximum(max(100, len(sig) + 500))
+        self.x_min_sb.setMaximum(max(100, len(draft["sig"])))
+        self.x_max_sb.setMaximum(max(100, len(draft["sig"]) + 500))
 
-        pk = find_trace_peaks(sig, float(self.min_rfu_sb.value()))
         self.selected_peak_scan = None
-        self.cur = {
-            "idx": i,
-            "row": r,
-            "std": std,
-            "pre": pre,
-            "sig": sig,
-            "peaks": pk,
-            "method": method,
-            "sizing_method": self.alg_cb.currentText(),
-            "scans": list(map(float, sizing.ladder_scans)),
-            "sizes": list(map(float, sizing.ladder_sizes)),
-            "manual": sizing.manual,
-            "traces": traces,
-            "ch": ch,
-        }
+        self._status_note = ""
+        self.cur = draft
         self.draw(preserve_zoom=False)
 
     def _on_params_changed(self):
-        if self.cur is not None:
-            self.cur["sizing_method"] = self.alg_cb.currentText()
-            self.draw(preserve_zoom=True)
+        if self.cur is None:
+            return
+        alg = self.alg_cb.currentText()
+        targets = self._batch_target_indices()
+        for idx in targets:
+            d = self._ensure_draft(idx)
+            if d is not None:
+                d["sizing_method"] = alg
+                if alg != d["method"].sizing_method:
+                    d["manual"] = True
+                d["dirty"] = True
+                self._refresh_list_item(idx)
+        self._status_note = f"Algorithm set to {alg} for {len(targets)} sample(s) (click Apply & Re-Analyze to commit)"
+        self.draw(preserve_zoom=True)
 
     def _redetect_peaks(self):
-        if self.cur is not None:
-            self.cur["peaks"] = find_trace_peaks(self.cur["sig"], float(self.min_rfu_sb.value()))
-            self.draw(preserve_zoom=True)
+        if self.cur is None:
+            return
+        min_h = float(self.min_rfu_sb.value())
+        self.cur["min_rfu"] = int(min_h)
+        self.cur["peaks"] = find_trace_peaks(self.cur["sig"], min_h)
+        self.draw(preserve_zoom=True)
 
     def draw(self, preserve_zoom: bool = False):
         c = self.cur
@@ -605,10 +703,13 @@ class SizeMatchEditor(QDialog):
         alg = c["sizing_method"]
         res = resize_manual(c["scans"], c["sizes"], c["std"]["sizes"], alg)
         residuals_map = {}
+        rms_txt = ""
         if n >= 6:
             x, s = np.array(c["scans"], dtype=float), np.array(c["sizes"], dtype=float)
             o = np.argsort(x)
-            r_vals = np.polyval(np.polyfit(x[o], s[o], 4), x[o]) - s[o]
+            r_vals, res_label = _algorithm_residuals(x[o], s[o], alg)
+            rms = float(np.sqrt(np.mean(r_vals ** 2)))
+            rms_txt = f" &nbsp;&middot;&nbsp; RMS <b>{rms:.3f} nt</b>"
             for sz_v, rv in zip(s[o], r_vals):
                 residuals_map[float(sz_v)] = float(rv)
 
@@ -616,7 +717,7 @@ class SizeMatchEditor(QDialog):
                 style_clean_plot(
                     self.p_fit,
                     bottom_label="Standard Fragment Length (nt)",
-                    left_label="4th-Order Residual (nt)",
+                    left_label=res_label,
                     left_width=58,
                 )
                 band = pg.LinearRegionItem(
@@ -637,11 +738,13 @@ class SizeMatchEditor(QDialog):
                     symbolBrush="#2C2C2E",
                     symbolPen=pg.mkPen("#FFFFFF", width=0.8),
                 )
+                rmax = max(0.6, float(np.max(np.abs(r_vals))) * 1.25)
+                self.p_fit.setYRange(-rmax, rmax, padding=0.0)
             else:
                 style_clean_plot(
                     self.p_fit,
                     bottom_label="Scan Number",
-                    left_label="Calibrated Size (nt)",
+                    left_label=f"Calibrated Size — {alg} (nt)",
                     left_width=58,
                 )
                 try:
@@ -689,43 +792,63 @@ class SizeMatchEditor(QDialog):
 
         missing = [v for v in c["std"]["sizes"] if v not in c["sizes"]]
         sq_col = "#248A3D" if res.sq >= c["method"].sq_pass else "#C98A00" if res.sq >= c["method"].sq_low else "#C9342B"
+        note_html = f" &nbsp;&middot;&nbsp; <span style='color:#0066CC;'>{self._status_note}</span>" if self._status_note else ""
         self.info.setText(
             f"<b style='font-size:12.5px;'>{c['row']['file_name']}</b> &nbsp;&middot;&nbsp; "
             f"Standard: <b>{c['row']['size_standard']}</b> &nbsp;&middot;&nbsp; "
             f"Matched: <b>{n}/{len(c['std']['sizes'])}</b> &nbsp;&middot;&nbsp; "
             f"<span style='color:{sq_col}; font-weight:700;'>SQ {res.sq:.2f}</span>"
+            f"{rms_txt}"
             + (" &nbsp;<span style='color:#0066CC;'>(Manual)</span>" if c["manual"] else "")
             + (
                 f" &nbsp;&middot;&nbsp; <span style='color:#6E6E73;'>Unmatched: {', '.join(f'{v:g}' for v in missing)}</span>"
                 if missing
                 else ""
             )
+            + note_html
         )
+
+    def _toggle_fragment_in_draft(self, d: dict, sz: float, include: bool):
+        if not include:
+            if sz in d["sizes"]:
+                k = d["sizes"].index(sz)
+                del d["scans"][k]
+                del d["sizes"][k]
+                d["manual"] = True
+                d["dirty"] = True
+        else:
+            if sz in d["sizes"]:
+                return
+            if len(d["scans"]) >= 2 and len(d["peaks"].scan) > 0:
+                deg = min(3, len(d["scans"]) - 1)
+                pred = float(np.polyval(np.polyfit(d["sizes"], d["scans"], deg), sz))
+                used = set(d["scans"])
+                avail = [float(s) for s in d["peaks"].scan if float(s) not in used]
+                if avail:
+                    best = min(avail, key=lambda s: abs(s - pred))
+                    pairs = [(x, s) for x, s in zip(d["scans"], d["sizes"]) if x != best and s != sz] + [(best, sz)]
+                    pairs.sort()
+                    d["scans"], d["sizes"] = [p[0] for p in pairs], [p[1] for p in pairs]
+                    d["manual"] = True
+                    d["dirty"] = True
 
     def _on_frag_toggled(self, item: QTableWidgetItem):
         if self._updating_table or self.cur is None or item.column() != 0:
             return
         sz = float(item.data(Qt.UserRole))
-        c = self.cur
-        if item.checkState() == Qt.Unchecked:
-            if sz in c["sizes"]:
-                k = c["sizes"].index(sz)
-                del c["scans"][k]
-                del c["sizes"][k]
-                c["manual"] = True
-                self.draw(preserve_zoom=True)
-        else:
-            if len(c["scans"]) >= 2 and len(c["peaks"].scan) > 0:
-                deg = min(3, len(c["scans"]) - 1)
-                pred = float(np.polyval(np.polyfit(c["sizes"], c["scans"], deg), sz))
-                used = set(c["scans"])
-                avail = [float(s) for s in c["peaks"].scan if float(s) not in used]
-                if avail:
-                    best = min(avail, key=lambda s: abs(s - pred))
-                    self.selected_peak_scan = best
-                    self._assign(best, sz)
-                    return
-            self.draw(preserve_zoom=True)
+        include = item.checkState() == Qt.Checked
+        targets = self._batch_target_indices()
+        n_changed = 0
+        for idx in targets:
+            d = self._ensure_draft(idx)
+            if d is None or sz not in d["std"]["sizes"]:
+                continue
+            self._toggle_fragment_in_draft(d, sz, include)
+            self._refresh_list_item(idx)
+            n_changed += 1
+        verb = "Included" if include else "Excluded"
+        self._status_note = f"{verb} {sz:g} nt across {n_changed} sample(s) (unsaved until Apply)"
+        self.draw(preserve_zoom=True)
 
     def _on_frag_clicked(self, item: QTableWidgetItem):
         if self.cur is None:
@@ -779,7 +902,6 @@ class SizeMatchEditor(QDialog):
                 self.select_peak(None)
             return
         scan = float(pk.scan[j])
-        # Highlight & fill the selected peak immediately so the user sees which peak is active
         self.select_peak(scan)
 
         if ev.button() == Qt.RightButton:
@@ -791,6 +913,8 @@ class SizeMatchEditor(QDialog):
         del self.cur["scans"][k]
         del self.cur["sizes"][k]
         self.cur["manual"] = True
+        self.cur["dirty"] = True
+        self._refresh_list_item(self.cur["idx"])
         self.draw(preserve_zoom=True)
 
     def _assign(self, scan: float, size: float):
@@ -799,7 +923,9 @@ class SizeMatchEditor(QDialog):
         pairs.sort()
         c["scans"], c["sizes"] = [p[0] for p in pairs], [p[1] for p in pairs]
         c["manual"] = True
+        c["dirty"] = True
         self.selected_peak_scan = scan
+        self._refresh_list_item(c["idx"])
         self.draw(preserve_zoom=True)
         if any(b <= a for a, b in zip(c["sizes"], c["sizes"][1:])):
             self.info.setText(
@@ -817,11 +943,14 @@ class SizeMatchEditor(QDialog):
             c["sizing_method"],
             float(self.min_rfu_sb.value()),
         )
-        c["scans"], c["sizes"], c["manual"] = (
+        c["scans"], c["sizes"], c["manual"], c["dirty"] = (
             list(map(float, r.ladder_scans)),
             list(map(float, r.ladder_sizes)),
             False,
+            True,
         )
+        self._refresh_list_item(c["idx"])
+        self._status_note = f"Auto-matched {len(c['scans'])}/{len(c['std']['sizes'])} peaks (click Apply to save)"
         self.draw(preserve_zoom=False)
 
     def auto_checked(self):
@@ -833,41 +962,61 @@ class SizeMatchEditor(QDialog):
         alg = self.alg_cb.currentText()
         min_h = float(self.min_rfu_sb.value())
         for idx in indices:
-            r = self.rows[idx]
-            std = self.an._stds.get(r["size_standard"] or "")
-            if std is None:
+            d = self._ensure_draft(idx)
+            if d is None:
                 continue
-            traces, _ = self.ar.traces(r["sample_id"])
-            ch = std_channel(std["dye"], traces.shape[0])
-            method = self.an._methods.get(r["method"] or "") or next(iter(self.an._methods.values()))
-            pre = preprocess(traces, method.baseline_window, method.smoothing)
-            sz = size_sample(pre, ch, std["sizes"], alg, min_h)
-            sid = r["sample_id"]
+            sz = size_sample(d["pre"], d["ch"], d["std"]["sizes"], alg, min_h)
+            sz.manual = alg != d["method"].sizing_method
+            d["scans"] = list(map(float, sz.ladder_scans))
+            d["sizes"] = list(map(float, sz.ladder_sizes))
+            d["sizing_method"] = alg
+            d["manual"] = sz.manual
+            d["dirty"] = False
+            sid = d["row"]["sample_id"]
             self.ar.update_project_sample(self.pid, sid, sizing_json=json.dumps(sz.to_dict()))
-            self.an.analyse(self.pid, dict(r), reuse_sizing=True, persist=True)
+            self.an.analyse(self.pid, dict(d["row"]), reuse_sizing=True, persist=True)
             changed_sids.append(sid)
             self._refresh_list_item(idx)
+        self._status_note = f"Auto-matched & re-analyzed {len(changed_sids)} checked sample(s) using {alg}"
         if self.cur is not None:
-            self.load(self.cur["idx"])
+            self.draw(preserve_zoom=False)
         if changed_sids:
             self.sizingChanged.emit(changed_sids)
 
     def clear(self):
         if self.cur is None:
             return
-        self.cur["scans"], self.cur["sizes"], self.cur["manual"] = [], [], True
+        self.cur["scans"], self.cur["sizes"], self.cur["manual"], self.cur["dirty"] = [], [], True, True
+        self._refresh_list_item(self.cur["idx"])
         self.draw(preserve_zoom=True)
 
     def apply(self):
-        c = self.cur
-        if c is None:
+        """Apply calibration edits & selected algorithm to all checked and modified samples and re-analyze."""
+        alg = self.alg_cb.currentText()
+        target_idxs = set(self._batch_target_indices())
+        # Also include any other sample with pending unsaved edits in _drafts
+        for d in self._drafts.values():
+            if d.get("dirty"):
+                target_idxs.add(d["idx"])
+        if not target_idxs:
             return
-        res = resize_manual(c["scans"], c["sizes"], c["std"]["sizes"], c["sizing_method"])
-        res.manual = c["manual"]
-        sid = c["row"]["sample_id"]
-        self.ar.update_project_sample(self.pid, sid, sizing_json=json.dumps(res.to_dict()))
-        row = dict(c["row"])
-        self.an.analyse(self.pid, row, reuse_sizing=True, persist=True)
-        self._refresh_list_item(c["idx"])
-        self.sizingChanged.emit([sid])
+
+        changed_sids = []
+        for idx in sorted(target_idxs):
+            d = self._ensure_draft(idx)
+            if d is None:
+                continue
+            d["sizing_method"] = alg
+            res = resize_manual(d["scans"], d["sizes"], d["std"]["sizes"], alg)
+            res.manual = bool(d["manual"] or (alg != d["method"].sizing_method))
+            sid = d["row"]["sample_id"]
+            self.ar.update_project_sample(self.pid, sid, sizing_json=json.dumps(res.to_dict()))
+            self.an.analyse(self.pid, dict(d["row"]), reuse_sizing=True, persist=True)
+            d["dirty"] = False
+            changed_sids.append(sid)
+            self._refresh_list_item(idx)
+
+        self._status_note = f"✓ Applied {alg} and re-analyzed {len(changed_sids)} sample(s)"
+        if changed_sids:
+            self.sizingChanged.emit(changed_sids)
         self.draw(preserve_zoom=True)

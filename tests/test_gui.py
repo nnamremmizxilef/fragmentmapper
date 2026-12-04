@@ -103,16 +103,37 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     qapp.processEvents()
     assert len(pw.panes) == 4
 
-    # Split Dyes expands 4 samples x 4 visible channels = 16 sub-panes inside scroll area
+    # Samples/Page supports free type-in from 1 to 16 as well as dropdown presets
+    pw.pp_cb.setCurrentText("3")
+    pw._on_per_page_changed()
+    qapp.processEvents()
+    assert pw.per_page() == 3 and len(pw.panes) == 3
+
+    # Split Dyes expands 3 samples x 4 visible channels = 12 sub-panes inside scroll area
     pw.split_dyes_chk.setChecked(True)
     qapp.processEvents()
-    assert len(pw.panes) == 16
-    assert pw.glw.minimumHeight() >= 16 * 150
+    assert len(pw.panes) == 12
+    assert pw.glw.minimumHeight() >= 12 * 150
 
-    # Default Layout resets Split Dyes, channels, overlays, and checks all samples
+    # Split Dyes + Overlay Samples collapses into 4 single-dye panes overlaying all 3 page samples
+    pw.overlay_samples_chk.setChecked(True)
+    qapp.processEvents()
+    assert len(pw.panes) == 4
+    assert all(pn.is_overlay and len(pn.curves) == 3 for pn in pw.panes)
+
+    # Explicit Zoom Box vs Pan buttons switch ViewBox mouseMode distinctly
+    pw.pan_btn.click()
+    qapp.processEvents()
+    assert pw.panes[0].plot.vb.state["mouseMode"] == 3  # PanMode
+    pw.zoom_btn.click()
+    qapp.processEvents()
+    assert pw.panes[0].plot.vb.state["mouseMode"] == 1  # RectMode
+
+    # Default Layout resets Split Dyes, Overlay Samples, channels, overlays, and checks all samples
     pw.reset_default_layout()
     qapp.processEvents()
     assert not pw.split_dyes_chk.isChecked()
+    assert not pw.overlay_samples_chk.isChecked()
     assert len(pw.panes) == 4
 
     # Auto Y button fits Y cleanly on demand
@@ -127,18 +148,19 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     pw.pan_horizontal(0.25)
     pw.edit_bins_btn.setChecked(False)
 
-    # Undo / Redo for Reviewed bookmark (synced with SamplesModel)
-    sid1 = win.sm.rows[1]["sample_id"]
-    pw.set_sample_reviewed(sid1, True)
+    # Batch Mark Reviewed applies to ALL checked samples & supports single-step Undo/Redo
+    pw.toggle_checked_reviewed()
     qapp.processEvents()
-    assert win.sm.rows[1]["reviewed"] == 1
+    assert all(r["reviewed"] == 1 for r in win.sm.rows)
     assert pw.act_undo.isEnabled()
     pw.act_undo.trigger()
     qapp.processEvents()
     assert win.sm.rows[1]["reviewed"] == 0
     pw.act_redo.trigger()
     qapp.processEvents()
-    assert win.sm.rows[1]["reviewed"] == 1
+    assert all(r["reviewed"] == 1 for r in win.sm.rows)
+    pw.act_undo.trigger()
+    qapp.processEvents()
 
     # Undo / Redo for Bin width edit directly in Samples Plot
     p_demo = ar.panels()[DEMO_PANEL_NAME]
@@ -177,12 +199,38 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
         pw.act_undo.trigger()
     pw.close()
 
-    # Size Match Editor: 500 nt peak matched, peak fill highlight, scale spinboxes + Reset Zoom
+    # Size Match Editor: 500 nt peak matched, peak fill, batch fragment exclusion + persistent draft, algorithm change
     sm = SizeMatchEditor(ar, win.an, pid, win.sm.rows)
     qapp.processEvents()
     assert sm.cur is not None and len(sm.cur["scans"]) == 15
     assert 500.0 in sm.cur["sizes"]
     assert sm.frag_table.rowCount() == 15
+    assert "Kasten" not in sm.tip_lbl.text()
+
+    # Unticking a standard fragment applies across ALL checked samples AND persists when switching samples
+    sm.frag_table.item(0, 0).setCheckState(Qt.Unchecked)  # exclude 35 nt across all 8 checked samples
+    qapp.processEvents()
+    assert 35.0 not in sm.cur["sizes"]
+    sm.list.setCurrentRow(1)
+    qapp.processEvents()
+    assert 35.0 not in sm.cur["sizes"]  # applied to sample 1 too
+    sm.list.setCurrentRow(0)
+    qapp.processEvents()
+    assert 35.0 not in sm.cur["sizes"]  # persisted after switching away and back!
+
+    # Changing algorithm updates residuals & applies across all checked samples on Apply
+    sm.alg_cb.setCurrentText("poly2")
+    qapp.processEvents()
+    sm.apply()
+    qapp.processEvents()
+    assert ar.sizing(pid, win.sm.rows[1]["sample_id"]).method == "poly2"
+    assert 35.0 not in ar.sizing(pid, win.sm.rows[1]["sample_id"]).ladder_sizes.tolist()
+    # Restore 35 nt and local_southern
+    sm.alg_cb.setCurrentText("local_southern")
+    sm.frag_table.item(0, 0).setCheckState(Qt.Checked)
+    sm.apply()
+    qapp.processEvents()
+    assert 35.0 in sm.cur["sizes"]
 
     # Coloured peak fill highlight when selecting peak
     sm.select_peak(sm.cur["scans"][-1])
