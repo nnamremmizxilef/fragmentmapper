@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.analysis import CALLING_MODES, AnalysisMethod, auto_bins
+from ..core.analysis import CALLING_MODES, AnalysisMethod, auto_bins, generate_aflp_panel
 from ..core.archive import Archive
 from ..core.panels import (
     DYE_COLOURS,
@@ -52,8 +52,10 @@ from ..core.panels import (
     write_panels,
 )
 from ..core.peaks import BASELINE_METHODS, CROSSTALK_MODES
+from ..core.project import ProjectAnalyser
 from ..core.sizing import SIZING_METHODS
 from .common import app_icon, dye_qcolor
+from .theme import active_theme_tokens
 
 MARKER_COLS = ["Marker", "Dye", "Min (bp)", "Max (bp)", "Repeat", "Stutter Ratio", "Control Alleles"]
 BIN_COLS = ["Allele", "Size (bp)", "Left (-bp)", "Right (+bp)", "Virtual"]
@@ -182,13 +184,15 @@ class PanelManager(QWidget):
         b_imp.clicked.connect(self.import_kit)
         bl.addWidget(b_imp)
 
-        for text, fn in (
-            ("Export Panels + Bins (.txt)...", self.export_kit),
-            ("New Panel", self.new_panel),
-            ("Duplicate Panel", self.duplicate_panel),
-            ("Delete Panel", self.delete_panel),
+        for text, tip, fn in (
+            ("Export Panels + Bins (.txt)...", "Export the selected kit's panels and allele bins to tab-delimited text files", self.export_kit),
+            ("New Panel", "Create a new empty multiplex marker panel", self.new_panel),
+            ("Generate AFLP Panel...", "Automatically generate a dominant/AFLP panel and bin set from all calibrated peaks across the open project", self.generate_aflp_panel_dialog),
+            ("Duplicate Panel", "Make an editable copy of the currently selected panel", self.duplicate_panel),
+            ("Delete Panel", "Delete the currently selected panel from the archive library", self.delete_panel),
         ):
             b = QPushButton(text)
+            b.setToolTip(tip)
             b.clicked.connect(fn)
             bl.addWidget(b)
         bl.addStretch()
@@ -244,14 +248,15 @@ class PanelManager(QWidget):
         rl.addWidget(self.bt, 3)
 
         bb = QHBoxLayout()
-        for text, fn in (
-            ("Add Bin", self.add_bin),
-            ("Generate Regular Bins...", self.generate_regular_bins),
-            ("Delete Bin(s)", self.del_bins),
-            ("Shift Bins...", self.shift_bins),
-            ("Auto-Bin from Project...", self.auto_bin),
+        for text, tip, fn in (
+            ("Add Bin", "Append a new allele bin to the selected marker", self.add_bin),
+            ("Generate Regular Bins...", "Populate evenly spaced allele bins across a marker's bp range", self.generate_regular_bins),
+            ("Delete Bin(s)", "Remove the selected allele bin row(s)", self.del_bins),
+            ("Shift Bins...", "Shift all allele bin centers for this marker by a fixed ±bp offset", self.shift_bins),
+            ("Auto-Bin from Project...", "Cluster observed allele sizes from the open project into empirical bins", self.auto_bin),
         ):
             b = QPushButton(text)
+            b.setToolTip(tip)
             b.clicked.connect(fn)
             bb.addWidget(b)
         bb.addStretch()
@@ -628,6 +633,123 @@ class PanelManager(QWidget):
             self._save()
             self._show_bins(self.mt.currentRow())
 
+    def generate_aflp_panel_dialog(self):
+        """Algorithmically build a dominant/AFLP panel and bin set from pooled peaks across the open project."""
+        pid = self.project_id_fn() if self.project_id_fn else None
+        if pid is None:
+            QMessageBox.information(
+                self, "Generate AFLP Panel", "Open a project with calibrated samples first."
+            )
+            return
+        rows = self.ar.project_samples(pid)
+        if not rows:
+            QMessageBox.information(self, "Generate AFLP Panel", "The open project contains no samples.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Generate AFLP Panel from Project")
+        fl = QFormLayout(dlg)
+        info = QLabel(
+            "Clusters all non-pull-up peaks across calibrated project samples into non-overlapping AFLP presence–absence bins."
+        )
+        info.setWordWrap(True)
+        fl.addRow(info)
+
+        e_name = QLineEdit("AFLP_Auto_Panel")
+        e_name.setToolTip("Name for the newly generated AFLP panel")
+        fl.addRow("Panel Name:", e_name)
+
+        dye_row = QHBoxLayout()
+        dye_chks = {}
+        for d in DYE_COLOURS[:5]:
+            chk = QCheckBox(d.capitalize())
+            chk.setChecked(d == "blue")
+            chk.setToolTip(f"Include calibrated peaks from the {d} dye channel")
+            dye_chks[d] = chk
+            dye_row.addWidget(chk)
+        fl.addRow("Analyze Dyes:", dye_row)
+
+        s_min = QDoubleSpinBox()
+        s_min.setRange(10.0, 2000.0)
+        s_min.setValue(50.0)
+        s_min.setToolTip("Lower fragment length limit (bp) — exclude early primer-dimer noise")
+        s_max = QDoubleSpinBox()
+        s_max.setRange(20.0, 2000.0)
+        s_max.setValue(500.0)
+        s_max.setToolTip("Upper fragment length limit (bp)")
+        s_rfu = QSpinBox()
+        s_rfu.setRange(5, 50000)
+        s_rfu.setValue(50)
+        s_rfu.setToolTip("Minimum peak amplitude (RFU) required to contribute to an AFLP bin")
+        s_hw = QDoubleSpinBox()
+        s_hw.setRange(0.15, 3.0)
+        s_hw.setDecimals(2)
+        s_hw.setSingleStep(0.05)
+        s_hw.setValue(0.50)
+        s_hw.setToolTip("Half-width (±bp) of each generated AFLP allele bin")
+        s_min_n = QSpinBox()
+        s_min_n.setRange(1, max(1, len(rows)))
+        s_min_n.setValue(min(2, len(rows)))
+        s_min_n.setToolTip("Minimum number of distinct samples in which a fragment peak must occur to create a bin")
+
+        fl.addRow("Min Size (bp):", s_min)
+        fl.addRow("Max Size (bp):", s_max)
+        fl.addRow("Min Peak Height (RFU):", s_rfu)
+        fl.addRow("Bin Half-Width (±bp):", s_hw)
+        fl.addRow("Min Samples Present:", s_min_n)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        fl.addRow(btns)
+
+        if dlg.exec() != QDialog.Accepted:
+            return
+        dyes = [d for d, chk in dye_chks.items() if chk.isChecked()]
+        if not dyes:
+            QMessageBox.warning(self, "Generate AFLP Panel", "Select at least one dye channel.")
+            return
+        pname = e_name.text().strip() or "AFLP_Auto_Panel"
+        an = ProjectAnalyser(self.ar)
+        an.reload_library()
+        analyses = []
+        for r in rows:
+            res = an.analyse(pid, r, reuse_sizing=True, persist=False)
+            if res is not None and res.sizing.ok:
+                analyses.append(res)
+        if not analyses:
+            QMessageBox.warning(
+                self, "Generate AFLP Panel", "No calibrated samples found. Assign a Size Standard and click Analyze first."
+            )
+            return
+        panel = generate_aflp_panel(
+            panel_name=pname,
+            analyses=analyses,
+            dyes=dyes,
+            min_bp=s_min.value(),
+            max_bp=s_max.value(),
+            min_rfu=float(s_rfu.value()),
+            bin_half_width=s_hw.value(),
+            min_samples=s_min_n.value(),
+        )
+        if not panel.markers:
+            QMessageBox.information(
+                self, "Generate AFLP Panel", "No recurring peak clusters met the criteria. Try lowering Min RFU or Min Samples."
+            )
+            return
+        self.ar.save_panel(panel)
+        self.panels = self.ar.panels()
+        self._fill_tree(panel.name)
+        self.changed.emit()
+        summary = "\n".join(f"• {m.name} ({m.dye}): {len(m.bins)} bins" for m in panel.markers)
+        QMessageBox.information(
+            self,
+            "AFLP Panel Generated",
+            f"Saved AFLP panel '{panel.name}' from {len(analyses)} calibrated samples:\n\n{summary}\n\n"
+            "Assign this panel with 'Dominant / AFLP (Presence-Absence)' and click Analyze to score, then export via "
+            "Export Studio → Binary 0/1 Matrix.",
+        )
+
 
 class SizeStandardEditor(QWidget):
     changed = Signal()
@@ -659,9 +781,12 @@ class SizeStandardEditor(QWidget):
         f = QFormLayout()
         f.setSpacing(10)
         self.name = QLineEdit()
+        self.name.setToolTip("Unique name for this internal size standard definition")
         self.dye = QComboBox()
         self.dye.addItems(DYE_COLOURS)
+        self.dye.setToolTip("Fluorescent dye channel containing the internal size-standard ladder")
         self.sizes = QLineEdit()
+        self.sizes.setToolTip("Comma-separated expected fragment lengths in nucleotides (ascending order, e.g. 35, 50, 75, 100, ...)")
         f.addRow("Standard Name:", self.name)
         f.addRow("Dye Channel:", self.dye)
         f.addRow("Fragment Sizes (nt, comma-separated):", self.sizes)
@@ -752,12 +877,34 @@ class MethodEditor(QWidget):
         lay.addLayout(left, 1)
 
         right = QVBoxLayout()
+
+        # Context-sensitive use-case guidance card for the selected analysis method
+        tok = active_theme_tokens()
+        self.method_info_lbl = QLabel()
+        self.method_info_lbl.setWordWrap(True)
+        self.method_info_lbl.setStyleSheet(
+            f"background-color: {tok['accent_tint']}; color: {tok['text']}; "
+            f"border: 1px solid {tok['border']}; border-left: 3px solid {tok['accent']}; "
+            f"border-radius: 5px; padding: 7px 10px; font-size: 11.5px;"
+        )
+        self.method_info_lbl.setToolTip(
+            "Recommended use case for the selected analysis method (hover over any parameter below for detailed help)"
+        )
+        right.addWidget(self.method_info_lbl)
+
         cols_row = QHBoxLayout()
         f = QFormLayout()
         f.setSpacing(8)
         self.w = {}
+
+        def add_tip_row(label_text: str, widget: QWidget, tip: str):
+            lbl = QLabel(label_text)
+            lbl.setToolTip(tip)
+            widget.setToolTip(tip)
+            f.addRow(lbl, widget)
+
         self.w["name"] = QLineEdit()
-        f.addRow("Method Name:", self.w["name"])
+        add_tip_row("Method Name:", self.w["name"], "Unique name for this analysis method preset")
 
         def spin(key, lo, hi, dec=2, step=0.05):
             sb = QDoubleSpinBox()
@@ -771,9 +918,6 @@ class MethodEditor(QWidget):
         self.w["sizing_method"].addItems(SIZING_METHODS)
         self.w["baseline_method"] = QComboBox()
         self.w["baseline_method"].addItems(BASELINE_METHODS)
-        self.w["baseline_method"].setToolTip(
-            "rolling_min: fast rolling-minimum baseline; peak_preserving: 3-pass height-preserving linear baseline (Peccoud, 2025)"
-        )
         self.w["baseline_method"].currentTextChanged.connect(
             lambda txt: self.w["baseline_window"].setEnabled(txt != "peak_preserving")
         )
@@ -785,42 +929,119 @@ class MethodEditor(QWidget):
         self.w["ploidy"].setRange(1, 8)
         self.w["calling_mode"] = QComboBox()
         self.w["calling_mode"].addItems(CALLING_MODES)
-        self.w["calling_mode"].setToolTip(
-            "enhanced: stutter-chain clustering, plus-A suppression, saturation ranking & short-allele rescue (Peccoud, 2025); classic: flat single-step filter"
-        )
         self.w["crosstalk_mode"] = QComboBox()
         self.w["crosstalk_mode"].addItems(CROSSTALK_MODES)
-        self.w["crosstalk_mode"].setToolTip(
-            "enhanced: saturation-region, crater & shape-overlap IoU crosstalk detection (Peccoud, 2025); simple: legacy height-ratio threshold"
-        )
         self.w["stutter_filter"] = QCheckBox("Filter stutter peaks")
 
-        f.addRow("Sizing Method:", self.w["sizing_method"])
-        f.addRow("Size Standard Min Height (RFU):", spin("size_std_min_height", 1, 100000, 0, 10))
-        f.addRow("Baseline Method:", self.w["baseline_method"])
-        f.addRow("Baseline Window (scans, 0=off):", self.w["baseline_window"])
-        f.addRow("Smoothing:", self.w["smoothing"])
-        f.addRow("Min Peak FWHM (scans):", spin("min_fwhm", 0, 50, 1, 0.5))
-        f.addRow("Max Alleles per Marker (Ploidy):", self.w["ploidy"])
-        f.addRow("Allele Calling Mode:", self.w["calling_mode"])
-        f.addRow("Min Heterozygote Height Ratio:", spin("min_het_ratio", 0, 1))
-        f.addRow("Stutter Filter:", self.w["stutter_filter"])
-        f.addRow("Default Stutter Ratio (Classic):", spin("stutter_default", 0, 1))
-        f.addRow("Crosstalk Detection Mode:", self.w["crosstalk_mode"])
-        f.addRow("Spectral Pull-Up Ratio:", spin("pullup_ratio", 0, 1))
-        f.addRow("SQ Pass Threshold (≥):", spin("sq_pass", 0, 1))
-        f.addRow("SQ Low Threshold (<):", spin("sq_low", 0, 1))
-        f.addRow("GQ Pass Threshold (≥):", spin("gq_pass", 0, 1))
-        f.addRow("GQ Low Threshold (<):", spin("gq_low", 0, 1))
+        add_tip_row(
+            "Sizing Method:",
+            self.w["sizing_method"],
+            "Curve used to convert scan numbers to base pairs.\n"
+            "• local_southern: standard reciprocal fit through adjacent triplets (recommended for SSRs)\n"
+            "• cubic_spline: smooth interpolating spline (good for dense AFLP runs)\n"
+            "• poly3 / poly2: global 3rd- or 2nd-order least-squares polynomial",
+        )
+        add_tip_row(
+            "Size Standard Min Height (RFU):",
+            spin("size_std_min_height", 1, 100000, 0, 10),
+            "Minimum fluorescence amplitude (RFU) for a peak in the internal size-standard channel to be matched.",
+        )
+        add_tip_row(
+            "Baseline Method:",
+            self.w["baseline_method"],
+            "How background fluorescence drift is removed before peak calling:\n"
+            "• rolling_min: fast rolling-ball minimum subtraction\n"
+            "• peak_preserving: 3-pass height-preserving linear baseline (Peccoud, 2025) — ideal for sloped baselines",
+        )
+        add_tip_row(
+            "Baseline Window (scans, 0=off):",
+            self.w["baseline_window"],
+            "Width in scans of the rolling-minimum baseline filter (default 51; set 0 to disable). Unused in peak_preserving mode.",
+        )
+        add_tip_row(
+            "Smoothing:",
+            self.w["smoothing"],
+            "Moving-average noise smoothing before peak detection:\n"
+            "• none: raw signal (sharpest resolution)\n"
+            "• light: 3-scan window (balanced default)\n"
+            "• heavy: 5-scan window (helps noisy low-input DNA traces)",
+        )
+        add_tip_row(
+            "Min Peak FWHM (scans):",
+            spin("min_fwhm", 0, 50, 1, 0.5),
+            "Minimum Full Width at Half Maximum (in scans). Rejects narrow single-scan electrical spikes.",
+        )
+        add_tip_row(
+            "Max Alleles per Marker (Ploidy):",
+            self.w["ploidy"],
+            "Maximum number of allele peaks called per marker (1 = haploid, 2 = diploid, 4 = tetraploid, up to 8n). Ignored in 'aflp' mode.",
+        )
+        add_tip_row(
+            "Allele Calling Mode:",
+            self.w["calling_mode"],
+            "Peak-selection strategy inside each marker window:\n"
+            "• enhanced: cascading stutter chains, plus-A suppression, saturation ranking & short-allele rescue (Peccoud, 2025)\n"
+            "• classic: simple single-step stutter ratio + flat heterozygote height filter\n"
+            "• aflp: scores every defined bin with a non-pull-up peak (no ploidy cap; presence–absence)",
+        )
+        add_tip_row(
+            "Min Heterozygote Height Ratio:",
+            spin("min_het_ratio", 0, 1),
+            "Minimum height of a secondary allele relative to the tallest allele (e.g. 0.25 = 25%). Lower to ~0.15 for polyploids.",
+        )
+        add_tip_row(
+            "Stutter Filter:",
+            self.w["stutter_filter"],
+            "Suppress PCR slippage (stutter) peaks located one repeat unit shorter than true alleles. Disable for AFLP / dominant markers.",
+        )
+        add_tip_row(
+            "Default Stutter Ratio (Classic):",
+            spin("stutter_default", 0, 1),
+            "Fallback stutter-to-allele height ratio used in 'classic' calling mode when a marker specifies 0.",
+        )
+        add_tip_row(
+            "Crosstalk Detection Mode:",
+            self.w["crosstalk_mode"],
+            "How spectral bleed-through (pull-up) peaks from another dye channel are identified:\n"
+            "• enhanced: saturation-span, crater & scaled shape-overlap (IoU ≥ 30%) detection (Peccoud, 2025)\n"
+            "• simple: legacy ±1 scan height-ratio threshold",
+        )
+        add_tip_row(
+            "Spectral Pull-Up Ratio:",
+            spin("pullup_ratio", 0, 1),
+            "Height ratio threshold (minor/major channel) below which aligned bleed-through peaks are flagged as pull-up (PU).",
+        )
+        add_tip_row(
+            "SQ Pass Threshold (≥):",
+            spin("sq_pass", 0, 1),
+            "Minimum Sizing Quality (0–1) for a sample to receive green 'Pass' status (default 0.75).",
+        )
+        add_tip_row(
+            "SQ Low Threshold (<):",
+            spin("sq_low", 0, 1),
+            "Sizing Quality below this value receives red 'Low' status; scores between Low and Pass receive yellow 'Check'.",
+        )
+        add_tip_row(
+            "GQ Pass Threshold (≥):",
+            spin("gq_pass", 0, 1),
+            "Minimum Genotype Quality (0–1) for a marker call to pass without being shown under 'Flagged only'.",
+        )
+        add_tip_row(
+            "GQ Low Threshold (<):",
+            spin("gq_low", 0, 1),
+            "Genotype Quality below this value is marked red 'Low' in the Genotypes table.",
+        )
         cols_row.addLayout(f, 2)
 
         right_col = QVBoxLayout()
         g = QGroupBox("Peak Amplitude Thresholds (RFU)")
+        g.setToolTip("Minimum fluorescence height (RFU) per dye channel required for a peak to be detected and scored.")
         gl = QFormLayout(g)
         gl.setSpacing(8)
         for d in DYE_COLOURS:
             sb = QSpinBox()
             sb.setRange(1, 100000)
+            sb.setToolTip(f"Minimum peak detection height (RFU) in the {d} dye channel")
             self.w["h_" + d] = sb
             gl.addRow(d.capitalize() + ":", sb)
         right_col.addWidget(g)
@@ -829,8 +1050,17 @@ class MethodEditor(QWidget):
         gl_adv = QVBoxLayout(g_adv)
         gl_adv.setSpacing(6)
         self.w["plus_a_filter"] = QCheckBox("Filter ±1 bp plus-A adenylation shoulders")
+        self.w["plus_a_filter"].setToolTip(
+            "Suppress smaller ±1 bp split-peak shoulders caused by incomplete terminal +A adenylation during PCR."
+        )
         self.w["short_allele_dominance"] = QCheckBox("Short-allele dominance rescue (ratio × Δbp > 4)")
+        self.w["short_allele_dominance"].setToolTip(
+            "Protects genuinely longer heterozygote alleles that amplify weaker than short alleles whenever (minor/major height) × Δbp > 4."
+        )
         self.w["project_1bp_rescue"] = QCheckBox("Project-wide 1-bp microvariant rescue")
+        self.w["project_1bp_rescue"].setToolTip(
+            "Compares ±1 bp shoulder ratios across all diploid heterozygotes in the project to rescue true 1-bp microvariant alleles."
+        )
         for ck in ("plus_a_filter", "short_allele_dominance", "project_1bp_rescue"):
             gl_adv.addWidget(self.w[ck])
         right_col.addWidget(g_adv)
@@ -872,6 +1102,15 @@ class MethodEditor(QWidget):
         m = self.ar.methods().get(name)
         if not m:
             return
+        self._cur_desc = m.description or ""
+        desc = m.description.strip()
+        if not desc:
+            min_rfu = int(min(m.min_height.values())) if m.min_height else 50
+            desc = (
+                f"Custom method — {m.sizing_method} sizing, {m.baseline_method} baseline, "
+                f"{m.calling_mode} calling (ploidy {m.ploidy}, min {min_rfu} RFU)."
+            )
+        self.method_info_lbl.setText(f"<b>When to use '{m.name}':</b> {desc}")
         self.w["name"].setText(m.name)
         self.w["name"].setCursorPosition(0)
         for d in DYE_COLOURS:
@@ -928,6 +1167,7 @@ class MethodEditor(QWidget):
         m.plus_a_filter = self.w["plus_a_filter"].isChecked()
         m.short_allele_dominance = self.w["short_allele_dominance"].isChecked()
         m.project_1bp_rescue = self.w["project_1bp_rescue"].isChecked()
+        m.description = getattr(self, "_cur_desc", "") if nm == (self.list.currentItem().text() if self.list.currentItem() else "") else ""
         self.ar.save_method(m)
         self._fill(nm)
         self.changed.emit()

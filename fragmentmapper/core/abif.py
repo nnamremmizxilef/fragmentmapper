@@ -32,6 +32,28 @@ _NUMERIC = {
     _DOUBLE: ">d",
 }
 
+_TYPE_NAMES = {
+    _BYTE: "uint8",
+    _CHAR: "char",
+    _WORD: "uint16",
+    _SHORT: "int16",
+    _LONG: "int32",
+    _FLOAT: "float32",
+    _DOUBLE: "float64",
+    _DATE: "date",
+    _TIME: "time",
+    _PSTRING: "pString",
+    _CSTRING: "cString",
+}
+
+# Electrophoresis run telemetry tags (EPT: voltage, current, power, oven temperature)
+EPT_TAGS = [
+    ("DATA", 5, "Voltage (kV)", 0.01),       # stored in 10 V units (1500 -> 15.0 kV)
+    ("DATA", 6, "Current (µA)", 1.0),        # microamperes
+    ("DATA", 7, "Power (W)", 0.1),           # stored in 0.1 W (100 mW) units
+    ("DATA", 8, "Oven Temp (°C)", 1.0),      # degrees Celsius
+]
+
 # Trace tags. In fragment-analysis files DATA1-4 (+DATA105, DATA106 for 5/6
 # dyes) hold the dye-separated, non-baseline-corrected signal that fragment
 # analysis software works from. DATA9-12 (+205) are "analysed" channels that
@@ -176,6 +198,39 @@ class AbifFile:
     def dye_names(self) -> List[str]:
         n = self.get("Dye#", 1) or len(self.trace_tags()[0])
         return [self.get("DyeN", i, "") or f"Dye{i}" for i in range(1, int(n) + 1)]
+
+    def ept_telemetry(self) -> Dict[str, np.ndarray]:
+        """Return electrophoresis run telemetry arrays (Voltage, Current, Power, Oven Temp) if present."""
+        out: Dict[str, np.ndarray] = {}
+        for tag, num, label, scale in EPT_TAGS:
+            if (tag, num) in self.entries:
+                v = self.get(tag, num)
+                if isinstance(v, np.ndarray) and len(v) > 1:
+                    out[label] = np.asarray(v, dtype=np.float64) * scale
+        return out
+
+    def all_tags(self) -> List[Tuple[str, int, str, int, str]]:
+        """Return sorted list of (tag_name, number, type_label, count, formatted_value) for all ABIF tags."""
+        rows: List[Tuple[str, int, str, int, str]] = []
+        for (name, num), entry in sorted(self.entries.items()):
+            tname = _TYPE_NAMES.get(entry.etype, f"type({entry.etype})")
+            val = self.get(name, num)
+            if isinstance(val, np.ndarray):
+                if len(val) <= 8:
+                    preview = ", ".join(str(x) for x in val.tolist())
+                else:
+                    preview = (
+                        f"[{len(val):,} values]  min={float(np.min(val)):g}, "
+                        f"median={float(np.median(val)):g}, max={float(np.max(val)):g}"
+                    )
+            elif isinstance(val, (bytes, bytearray)):
+                preview = f"<{len(val)} bytes>"
+            elif isinstance(val, (_dt.date, _dt.time)):
+                preview = val.isoformat()
+            else:
+                preview = str(val)
+            rows.append((name, num, tname, entry.nelem, preview))
+        return rows
 
     # ------------------------------------------------------------- header
     def header(self) -> FsaHeader:

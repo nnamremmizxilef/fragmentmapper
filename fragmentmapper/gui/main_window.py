@@ -406,6 +406,12 @@ class MainWindow(QMainWindow):
         self.a_show_statusbar.toggled.connect(lambda on: self._set_pref("show_statusbar", bool(on)))
         v.addAction(self.a_show_statusbar)
 
+        self.a_show_tooltips = QAction("Show Hover Tooltips", self)
+        self.a_show_tooltips.setCheckable(True)
+        self.a_show_tooltips.setToolTip("Show or hide cursor hover explanations across controls, parameters, and table headers")
+        self.a_show_tooltips.toggled.connect(lambda on: self._set_pref("show_tooltips", bool(on)))
+        v.addAction(self.a_show_tooltips)
+
         v.addSeparator()
         a_appearance = QAction("Appearance && Layout...", self)
         a_appearance.setMenuRole(QAction.NoRole)
@@ -423,6 +429,7 @@ class MainWindow(QMainWindow):
         self.a_panels = act(t, "Panel Manager", lambda: self.library(0), "Ctrl+J", "panels")
         act(t, "Size Standards...", lambda: self.library(1))
         act(t, "Analysis Methods...", lambda: self.library(2))
+        act(t, "Sample Inspector (Raw Data & EPT)...", self.inspect_selected_sample, "Ctrl+I")
         self.a_archive = act(t, "Archive Browser", self.archive_browser, "Ctrl+F", "search")
         act(t, "Audit Trail...", self.audit_trail)
 
@@ -734,6 +741,7 @@ class MainWindow(QMainWindow):
             (self.a_show_sidebar, prefs.show_sidebar),
             (self.a_toolbar_labels, prefs.toolbar_style != "Icons Only"),
             (self.a_show_statusbar, prefs.show_statusbar),
+            (self.a_show_tooltips, prefs.show_tooltips),
         ):
             act_item.blockSignals(True)
             act_item.setChecked(val)
@@ -894,6 +902,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Display Plots for Selected (Ctrl+L)", self.plot_selected)
         menu.addAction("Size Match Editor for Selected (Ctrl+M)", self.size_match)
+        menu.addAction("Sample Info / Raw Data & EPT... (Ctrl+I)", self.inspect_selected_sample)
         menu.addSeparator()
         menu.addAction("Remove Selected from Project", self.remove_samples)
         menu.exec(self.sv.viewport().mapToGlobal(pos))
@@ -1360,6 +1369,18 @@ class MainWindow(QMainWindow):
         rows = rows or self._selected_sample_rows() or self.sm.rows
         dlg = SizeMatchEditor(self.ar, self.an, self.pid, rows, parent=self)
         dlg.sizingChanged.connect(self._sizing_changed)
+        dlg.exec()
+
+    def inspect_selected_sample(self):
+        if not self._need_project():
+            return
+        rows = self._selected_sample_rows() or self.sm.rows
+        if not rows:
+            QMessageBox.information(self, "Sample Inspector", "Add at least one sample to the project first.")
+            return
+        from .inspector import SampleInspectorDialog
+
+        dlg = SampleInspectorDialog(self.ar, rows[0]["sample_id"], parent=self)
         dlg.exec()
 
     def _sizing_changed(self, sids):

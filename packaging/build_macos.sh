@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-VERSION="0.1.0"
+VERSION="0.1.1"
 ARCH="$(uname -m)"
 
 if ! lipo -info /bin/ls >/dev/null 2>&1; then
@@ -34,10 +34,26 @@ echo "==> Packaging macOS .dmg installer..."
 DMG_STAGE="$(mktemp -d)"
 cp -R "dist/FragmentMapper.app" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
+ICON_ICNS="$PWD/packaging/icon.icns"
+if [ -f "$ICON_ICNS" ]; then
+    cp "$ICON_ICNS" "$DMG_STAGE/.VolumeIcon.icns"
+    if command -v SetFile >/dev/null 2>&1; then
+        SetFile -a C "$DMG_STAGE" || true
+    fi
+fi
 
 DMG_OUT="dist/FragmentMapper-${VERSION}-macos-${ARCH}.dmg"
 rm -f "$DMG_OUT"
 hdiutil create -volname "FragmentMapper" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
 rm -rf "$DMG_STAGE"
+
+# Apply the FragmentMapper icon to the .dmg file itself in Finder
+if [ -f "$ICON_ICNS" ]; then
+    osascript -l JavaScript -e '
+        ObjC.import("AppKit");
+        var icon = $.NSImage.alloc.initWithContentsOfFile("'"$ICON_ICNS"'");
+        $.NSWorkspace.sharedWorkspace.setIconForFileOptions(icon, "'"$PWD/$DMG_OUT"'", 0);
+    ' >/dev/null 2>&1 || true
+fi
 
 echo "==> Done! Installer written to: $DMG_OUT"

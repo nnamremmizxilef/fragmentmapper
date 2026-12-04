@@ -7,7 +7,7 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QRectF, Qt
+from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QRectF, Qt
 from PySide6.QtGui import QImage, QPainter, QPdfWriter
 from PySide6.QtWidgets import QApplication
 
@@ -16,6 +16,7 @@ from fragmentmapper.core.mockdata import DEMO_PANEL_NAME, load_demo_project
 from fragmentmapper.core.panels import Bin, Marker, Panel
 from fragmentmapper.gui.archive_browser import ArchiveBrowser
 from fragmentmapper.gui.export_studio import ExportStudioDialog
+from fragmentmapper.gui.inspector import SampleInspectorDialog
 from fragmentmapper.gui.library import LibraryManager
 from fragmentmapper.gui.main_window import MainWindow
 from fragmentmapper.gui.models import SamplesModel
@@ -267,6 +268,25 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     assert "Fsyl_02" in ar.project_marker_offsets(pid)
     pw.act_undo.trigger()
     qapp.processEvents()
+
+    # Collapsible Peak / Sizing Table drawer, Uniform Y lock & Exact Zoom To
+    pw.peak_table_btn.setChecked(True)
+    pw._refresh_peak_table()
+    qapp.processEvents()
+    assert not pw.peak_drawer.isHidden()
+    assert pw.peak_table.rowCount() > 0
+
+    pw.uniform_y_chk.setChecked(True)
+    qapp.processEvents()
+    y0_r = pw.panes[0].plot.vb.viewRange()[1]
+    y1_r = pw.panes[1].plot.vb.viewRange()[1]
+    assert abs(y0_r[1] - y1_r[1]) < 1.0
+
+    pw.apply_exact_zoom(105.0, 145.0, 0.0, 2400.0)
+    (zx0, zx1), (zy0, zy1) = pw.panes[0].plot.vb.viewRange()
+    assert abs(zx0 - 105.0) < 0.5 and abs(zx1 - 145.0) < 0.5 and abs(zy1 - 2400.0) < 5.0
+    pw.peak_table_btn.setChecked(False)
+    pw.uniform_y_chk.setChecked(False)
     pw.close()
 
     # Size Match Editor: 500 nt peak matched, peak fill, batch fragment exclusion + persistent draft, algorithm change
@@ -337,9 +357,36 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     assert len(sm._checked_indices()) == 0
     sm._set_checks("all")
     assert len(sm._checked_indices()) == 8
+
+    # Override SQ button certifies sizing, supports Undo/Redo, and persists sq_override=True
+    sm.btn_override_sq.click()
+    qapp.processEvents()
+    assert sm.cur["sq_override"] is True
+    assert "Override" in sm.info.text()
+    sm.undo.undo()
+    qapp.processEvents()
+    assert sm.cur["sq_override"] is False
+    sm.undo.redo()
+    qapp.processEvents()
+    sm.apply()
+    qapp.processEvents()
+    assert ar.sizing(pid, win.sm.rows[0]["sample_id"]).sq_override is True
+    sm.btn_override_sq.click()  # clear override back to normal
+    sm.apply()
+    qapp.processEvents()
+    assert ar.sizing(pid, win.sm.rows[0]["sample_id"]).sq_override is False
+
     sm.bot_mode_cb.setCurrentIndex(1)  # Calibration Curve mode
     qapp.processEvents()
     sm.close()
+
+    # Sample Inspector: Metadata tags, raw uncorrected traces & 4 EPT run telemetry plots
+    insp = SampleInspectorDialog(ar, win.sm.rows[0]["sample_id"], parent=win)
+    qapp.processEvents()
+    assert insp.tag_table.rowCount() >= 15
+    assert insp.raw_traces is not None and insp.raw_traces.shape[0] == 5
+    assert len(insp.ept_plots) == 4
+    insp.close()
 
     # Panel & Method Manager (visual map + 6 methods + enhanced baseline/calling/crosstalk controls)
     lm = LibraryManager(ar, lambda: pid, tab=2)
@@ -358,6 +405,8 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     assert lm.me.w["plus_a_filter"].isChecked()
     assert lm.me.w["short_allele_dominance"].isChecked()
     assert lm.me.w["project_1bp_rescue"].isChecked()
+    assert "When to use" in lm.me.method_info_lbl.text() and "Peccoud" in lm.me.method_info_lbl.text()
+    assert lm.me.w["sizing_method"].toolTip() != ""
     lm.close()
 
     # Archive Browser + Saved Smart Filters
@@ -406,17 +455,30 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     p.end()
     es.exp_split_dyes_chk.setChecked(False)
 
-    # Long & Wide genotype tables
+    # Long, Wide & Binary 0/1 AFLP genotype tables + All-Pages Preview & Report Provenance
     es_all = ExportStudioDialog(ar, win.an, pid, sample_rows=win.sm.rows, initial_tab=1)
     h_long, r_long = es_all.build_genotype_matrix()
     assert len(r_long) == 64
     es_all.tbl_shape_cb.setCurrentIndex(1)  # Wide matrix
     h_wide, r_wide = es_all.build_genotype_matrix()
     assert len(r_wide) == 8 and "Fsyl_01_1" in h_wide
+    es_all.tbl_shape_cb.setCurrentIndex(2)  # Binary 0/1 AFLP presence-absence matrix
+    h_bin, r_bin = es_all.build_genotype_matrix()
+    assert len(r_bin) == 8 and len(h_bin) > 10
+    assert all(v in ("0", "1") for v in r_bin[0][5:])
 
-    # Full HTML & PDF report generation
+    # Full HTML & PDF report generation with Operator, Lab, and Instrument Provenance
+    es_all.tabs.setCurrentIndex(2)
+    es_all.rep_author.setText("Dr. F. Analyst")
+    es_all.rep_lab.setText("Molecular Ecology Lab")
+    es_all.refresh_preview()
+    qapp.processEvents()
+    assert es_all._preview_page_count >= 2  # text pages + appended plot pages rendered together
+    assert not hasattr(es_all, "print_preview")
     html_str = es_all.build_report_html(embed_plots=True)
     assert "Fragment Analysis Report" in html_str and "data:image/png;base64," in html_str
+    assert "Dr. F. Analyst" in html_str and "Molecular Ecology Lab" in html_str
+    assert "Instrument &amp; Capillary Run Provenance" in html_str and "CE_Analyzer_Demo" in html_str
     pdf_path = tmp_path / "full_report.pdf"
     writer = QPdfWriter(str(pdf_path))
     es_all._render_report_to_paged_device(writer, 150.0)
@@ -424,7 +486,7 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     es.close()
     es_all.close()
 
-    # Appearance & Layout Preferences: live theme/layout switching and restoration to defaults
+    # Appearance & Layout Preferences: live theme/layout switching, global tooltip toggle & restoration
     orig_prefs = win.prefs
     dlg_p = AppearancePreferencesDialog(orig_prefs, parent=win)
     qapp.processEvents()
@@ -433,6 +495,7 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
         accent="Forest Teal",
         table_density="Spacious",
         show_sidebar=False,
+        show_tooltips=False,
         toolbar_style="Icons Only",
         plot_grid="X Grid",
     )
@@ -440,10 +503,17 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     qapp.processEvents()
     assert is_dark_theme()
     assert win.sidebar.isHidden()
+    assert not win.a_show_tooltips.isChecked()
     assert win.sv.verticalHeader().defaultSectionSize() == 32
+    # Global tooltip blocker suppresses ToolTip events when show_tooltips is False
+    from fragmentmapper.gui import theme as _theme
+    assert _theme._TOOLTIP_FILTER is not None
+    assert _theme._TOOLTIP_FILTER.eventFilter(win, QEvent(QEvent.ToolTip)) is True
     win._apply_preferences(orig_prefs, save=False, retheme_app=True)
     assert not is_dark_theme()
     assert not win.sidebar.isHidden()
+    assert win.a_show_tooltips.isChecked()
+    assert _theme._TOOLTIP_FILTER.eventFilter(win, QEvent(QEvent.ToolTip)) is False
     dlg_p.close()
 
     win.close()

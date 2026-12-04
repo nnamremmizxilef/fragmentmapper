@@ -1,0 +1,546 @@
+% FragmentMapper User Manual & Scientific Reference (v0.1.1)
+% Compile from repository root:
+%   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
+%   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
+%   cp docs/manual/FragmentMapper_Manual.pdf docs/FragmentMapper_Manual.pdf
+\documentclass[11pt,a4paper]{report}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.2cm,headheight=14pt]{geometry}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tcolorbox}
+\usepackage{listings}
+\usepackage{hyperref}
+
+\definecolor{FMPrimary}{HTML}{1D3557}
+\definecolor{FMAccent}{HTML}{0066CC}
+\definecolor{FMMuted}{HTML}{515154}
+\definecolor{FMCardBg}{HTML}{F5F7FA}
+\definecolor{FMBorder}{HTML}{CBD5E1}
+\definecolor{FMCodeBg}{HTML}{F4F5F7}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=FMPrimary,
+  urlcolor=FMAccent,
+  citecolor=FMPrimary,
+  pdftitle={FragmentMapper v0.1.1 User Manual \& Scientific Reference},
+  pdfauthor={FragmentMapper Project},
+  pdfsubject={Capillary-Electrophoresis Fragment Analysis and Microsatellite Genotyping}
+}
+
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+\setlist[itemize]{topsep=3pt,itemsep=2pt,leftmargin=1.4em}
+\setlist[enumerate]{topsep=3pt,itemsep=2pt,leftmargin=1.6em}
+
+\titleformat{\chapter}[display]
+  {\normalfont\huge\bfseries\color{FMPrimary}\raggedright}
+  {\large\MakeUppercase{\chaptertitlename}\ \thechapter}{4pt}{\huge}
+\titlespacing*{\chapter}{0pt}{-14pt}{14pt}
+
+\titleformat{\section}{\normalfont\Large\bfseries\color{FMPrimary}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries\color{FMMuted}}{\thesubsection}{0.5em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{FMMuted}\leftmark}
+\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.1.1 Manual}
+\fancyfoot[C]{\small\color{FMMuted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newtcolorbox{fmcallout}[1]{
+  colback=FMCardBg,
+  colframe=FMAccent,
+  coltitle=white,
+  fonttitle=\bfseries\small,
+  title=#1,
+  boxrule=0.6pt,
+  arc=3pt,
+  left=8pt,right=8pt,top=6pt,bottom=6pt
+}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{FMCodeBg},
+  frame=single,
+  rulecolor=\color{FMBorder},
+  breaklines=true,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=6pt,
+  belowskip=6pt
+}
+
+\newcommand{\key}[1]{\texttt{\small #1}}
+\newcommand{\ui}[1]{\textbf{#1}}
+\newcommand{\flag}[1]{\texttt{\textbf{#1}}}
+
+\begin{document}
+
+% ==================================================================== TITLE PAGE
+\begin{titlepage}
+\centering
+\vspace*{1.4cm}
+\IfFileExists{docs/images/app_icon.png}{%
+  \includegraphics[width=3.2cm]{docs/images/app_icon.png}\\[0.9cm]
+}{%
+  \IfFileExists{../images/app_icon.png}{\includegraphics[width=3.2cm]{../images/app_icon.png}\\[0.9cm]}{}
+}
+{\Huge\bfseries\color{FMPrimary} FragmentMapper\par}
+\vspace{0.35cm}
+{\Large\color{FMMuted} User Manual \& Scientific Reference\par}
+\vspace{0.6cm}
+\rule{0.72\textwidth}{0.8pt}\\[0.55cm]
+{\large Capillary-Electrophoresis Fragment Analysis,\\
+Microsatellite (SSR/STR) Genotyping, and AFLP Scoring\\
+for macOS, Windows, and Linux\par}
+\vspace{0.55cm}
+\rule{0.72\textwidth}{0.8pt}
+
+\vspace{1.8cm}
+\begin{tcolorbox}[width=0.92\textwidth,colback=FMCardBg,colframe=FMBorder,arc=4pt]
+\small
+\renewcommand{\arraystretch}{1.35}
+\begin{tabularx}{\linewidth}{@{}r X@{}}
+\textbf{Software Version:} & \textbf{0.1.1} \\
+\textbf{License:} & MIT License (Open Source, Offline, Licence-Free) \\
+\textbf{Supported Inputs:} & \texttt{.fsa} / \texttt{.hid} (ABIF binary, read-only), \texttt{*\_Panels.txt}, \texttt{*\_Bins.txt} \\
+\textbf{Primary Outputs:} & Long / Wide / Binary 0--1 Tables, Vector PDF/SVG Figures, Full PDF/HTML Reports \\
+\end{tabularx}
+\end{tcolorbox}
+
+\vfill
+{\small\color{FMMuted}
+FragmentMapper is an independent open-source software project and is not affiliated with\\
+or endorsed by any commercial instrument or software manufacturer.\\[4pt]
+\today}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+% ==================================================================== CH 1: QUICK START
+\chapter{Quick Start Guide}
+
+\textbf{FragmentMapper} is a fast, offline, cross-platform desktop application and command-line toolkit for sizing and scoring capillary-electrophoresis fluorescence traces (\texttt{.fsa} and \texttt{.hid} files). Original trace files are opened strictly \textbf{read-only} and are never altered on disk.
+
+\section{Installation and Launching}
+
+\begin{itemize}
+  \item \textbf{macOS (Apple Silicon \& Intel):} Open \texttt{FragmentMapper-0.1.1-macos-<arch>.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
+  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.1.1-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{From Source (macOS / Windows / Linux):} Install Python 3.10+, run \texttt{pip install -r requirements.txt}, and launch via \texttt{python -m fragmentmapper} (or double-click the macOS \texttt{.command} / Windows \texttt{.bat} launcher in the repository root).
+\end{itemize}
+
+\section{Try Immediately with the Offline Demo Project}
+
+Click \ui{Load Demo Project} in the left sidebar (\key{Ctrl+Shift+D} / \key{Cmd+Shift+D}). FragmentMapper generates 8 synthetic \texttt{.fsa} files (complete with internal size standards, realistic capillary EPT telemetry, and an 8-locus 4-dye panel \texttt{ForestSSR\_Multiplex\_v1}) covering every real-world laboratory scenario:
+\begin{itemize}
+  \item \textbf{A01--A02:} Clean diploid heterozygotes and homozygotes (\texttt{Pass}, \texttt{SQ 1.00}).
+  \item \textbf{A03:} Intentional \textbf{Historical reference mismatch} at \texttt{Paab\_03} (\texttt{126/135} vs.\ \texttt{126/138}).
+  \item \textbf{A04:} Novel \textbf{off-bin microvariant (\texttt{?})} at \texttt{Fsyl\_02} (\texttt{194.1 bp}) for practising manual bin creation.
+  \item \textbf{A05--A06:} Low peak amplitude (\flag{LP}), heterozygote imbalance (\flag{HB}), and detector saturation with spectral pull-up (\flag{SP}/\flag{PU}).
+  \item \textbf{A07--A08:} \texttt{Positive Control} reference tree (checked against expected \texttt{Control Alleles}) and \texttt{Negative Control} water blank (\flag{NC}, checked for contamination \flag{CC}).
+\end{itemize}
+
+\section{Routine Plate Workflow in 5 Minutes}
+
+\begin{enumerate}
+  \item \textbf{Create a Project \& Import Traces:} Click \ui{+ New Project} (\key{Ctrl+N}), then click \ui{+ Add Samples} (\key{Ctrl+K}) or \textit{File $\rightarrow$ Add Folder to Project\dots} to index an entire plate folder.
+  \item \textbf{Assign Panel, Size Standard \& Analysis Method:} Select all rows (\key{Ctrl+A}) and either use \ui{Set for Selected $\blacktriangledown$} or \textbf{double-click} any dropdown cell (\textit{Panel}, \textit{Size Standard}, \textit{Analysis Method}, \textit{Sample Type}) to update all selected rows at once. Leave \textit{Panel} blank for sizing-only analysis.
+  \item \textbf{Run Automatic Analysis:} Click \ui{$\blacktriangleright$ Analyze} (\key{Ctrl+R}). FragmentMapper performs baseline subtraction, matches the internal size standard (\texttt{SQ}), calibrates scan numbers to base pairs, detects spectral crosstalk, calls alleles (\texttt{GQ}), checks positive/negative controls, and applies project-wide 1-bp microvariant rescue.
+  \item \textbf{Review Calibration \& Curate Calls:}
+    \begin{itemize}
+      \item Open \ui{Size Match Editor} (\key{Ctrl+M}) for any sample with yellow (\texttt{Check}) or red (\texttt{Low}) \texttt{SQ}.
+      \item Open \ui{Display Plots} (\key{Ctrl+L}) or double-click any row in \ui{Genotypes} to inspect traces, adjust bins or project mobility offsets, edit calls, and bookmark finished samples via \ui{$\checkmark$ Mark Reviewed} (\key{Ctrl+Shift+R}).
+    \end{itemize}
+  \item \textbf{Export Tables, Figures \& Full PDF Report:} Click \ui{Export / Report\dots} (\key{Ctrl+P}) to preview all pages live and save styled figures, Long/Wide/Binary 0--1 tables, renamed \texttt{.fsa} copies, or a self-contained multi-page PDF/HTML Analysis Report.
+\end{enumerate}
+
+\begin{fmcallout}{Interactive Hover Help (Toggleable Anytime)}
+Hover your cursor over any button, analysis parameter, checkbox, or table column header to display a concise explanation right at the cursor. Once familiar with the interface, disable or re-enable tooltips globally in one click via \ui{View $\rightarrow$ Show Hover Tooltips} or \ui{Settings\dots $\rightarrow$ Layout}.
+\end{fmcallout}
+
+% ==================================================================== CH 2: WORKSPACE & QC
+\chapter{Project Workspace, Quality Scores \& Flags}
+
+\section{Projects Sidebar and \texttt{Samples} Tab}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{docs/images/01_samples_tab.png}
+  \caption{Main workspace showing the Projects sidebar, local SQLite archive counter, batch assignment controls, and the \texttt{Samples} table.}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Spreadsheet-Speed Table Editing:} Double-clicking \textit{Sample Type}, \textit{Panel}, \textit{Size Standard}, or \textit{Analysis Method} opens the dropdown immediately and propagates your choice across all selected rows. Standard \key{Ctrl+C}/\key{Ctrl+V} copies and pastes cells or rectangular blocks, and \key{Ctrl+D} fills the top value down. All edits support multi-step \ui{Undo / Redo} (\key{Ctrl+Z}/\key{Ctrl+Y}).
+  \item \textbf{Project Panels Filter:} On shared lab computers with dozens of installed panels, click \ui{Project Panels\dots} to restrict dropdown menus to only the panels relevant to the active project.
+  \item \textbf{Multi-Level Sorting \& Review Bookmarks:} Hold \key{Shift} while clicking column headers (or click \ui{Multi-Sort\dots}) to sort by up to three columns (e.g.\ \textit{Sample Name} $\rightarrow$ \textit{Panel} $\rightarrow$ \textit{Well}). Tick \ui{Reviewed} (or filter via \ui{Unreviewed only}) to track review progress across large plates.
+  \item \textbf{Ploidy Column Display:} Use the top-right \ui{Allele columns} selector (\texttt{1, 2, 3, 4, 6, 8 alleles}) to show the exact number of allele, size, and height columns needed for haploid, diploid, or polyploid organisms.
+\end{itemize}
+
+\section{\texttt{Genotypes} Tab and Quality Metrics}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{docs/images/03_genotypes_tab.png}
+  \caption{The \texttt{Genotypes} tab with instant search, \texttt{Flagged only} and \texttt{Mismatches vs.\ Historical} filters, colour-coded review cues, and inline editable comments.}
+\end{figure}
+
+Every locus call receives a \textbf{Genotype Quality} score $\mathrm{GQ} \in [0,1]$, starting at $1.00$ and reduced by weighted penalties for any raised quality flag (Table~\ref{tab:flags}). Manually edited calls are highlighted in soft blue and preserved automatically on re-analysis; mismatches against imported historical genotypes (\textit{File $\rightarrow$ Import Historical Genotypes Table\dots}) are highlighted in soft red.
+
+\begin{table}[htbp]
+\centering
+\caption{Quality scores and diagnostic flags generated by FragmentMapper.}
+\label{tab:flags}
+\small
+\begin{tabularx}{\textwidth}{@{}l c X@{}}
+\toprule
+\textbf{Code} & \textbf{Penalty} & \textbf{Meaning and Recommended Action} \\
+\midrule
+\flag{SQ} & $1.0$ & \textbf{Sizing Quality below pass threshold} (default $<0.75$). Open \ui{Size Match Editor} (\key{Ctrl+M}) to check missing ladder peaks, primer spikes, or capillary dropout. \\
+\flag{NC} & $1.0$ & \textbf{No Call.} No valid non-pull-up peak met calling thresholds inside the marker window. Expected in clean \texttt{Negative Control} blanks. \\
+\flag{OB} & $0.5$ & \textbf{Off-Bin allele (\texttt{?}).} Called peak lies inside \texttt{min\_bp..max\_bp} but outside every defined bin. Inspect in \ui{Samples Plot}: add a new bin, apply a project mobility offset, or assign manually. \\
+\flag{SP} & $0.5$ & \textbf{Saturated Peak.} Detector off-scale plateau near peak apex; check other channels for spectral pull-up or dilute PCR product. \\
+\flag{CC} & $0.6$ & \textbf{Control Contamination.} Unexpected peak(s) detected in a sample marked \texttt{Negative Control}. Check reagent contamination or well cross-talk. \\
+\flag{CM} & $0.6$ & \textbf{Control Mismatch.} Called alleles in a \texttt{Positive Control} do not match the marker's expected \texttt{Control Alleles}. Verify control identity or check for run mobility drift. \\
+\flag{LP} & $0.3$ & \textbf{Low Peak.} At least one called allele is below $2\times$ the channel's minimum RFU threshold; verify morphology against baseline noise. \\
+\flag{HB} & $0.3$ & \textbf{Heterozygote Imbalance.} Shorter allele in a diploid heterozygote is $<50\%$ of the taller allele's height; inspect for preferential amplification or elevated stutter. \\
+\flag{PU} & $0.3$ & \textbf{Spectral Pull-Up.} Bleed-through artefact detected via saturation-span, crater, or scaled shape-overlap analysis against another dye channel. \\
+\flag{XP} & $0.2$ & \textbf{Extra / Supplementary Peaks.} Substantial uncalled peak(s) remain beyond method ploidy; inspect for sample mixtures, contamination, or polyploidy. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ==================================================================== CH 3: SAMPLES PLOT
+\chapter{Electropherogram Viewer (\texttt{Samples Plot})}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{docs/images/02_electropherogram_plot.png}
+  \caption{\texttt{Samples Plot} displaying multi-dye electropherograms, marker range bars, allele labels, and the collapsible \texttt{Peak / Sizing Table} drawer below the traces.}
+\end{figure}
+
+\section{Channel Modes, Overlay Samples \& Pull-Up Shading}
+
+\begin{itemize}
+  \item \textbf{Channel Toggles \& Pagination:} Toggle individual dyes (\texttt{B, G, Y, R, O}) and display \texttt{1--16} samples per page (choose from the dropdown or type any integer). Filter the left sample list by \ui{All}, \ui{None}, \ui{Flagged}, or \ui{Unreviewed}.
+  \item \textbf{Split Dyes \& Overlay Samples:} Tick \ui{Split Dyes} to separate each dye channel into its own sub-pane. Adding \ui{Overlay Samples} collapses each dye into one lightly channel-tinted pane where all samples on the current page are overlaid in distinct non-dye colours and solid/dashed line styles. \textbf{Hovering over any overlaid trace} highlights that curve and displays a floating cursor badge with the sample name, fragment size (bp), and RFU height.
+  \item \textbf{Coloured Pull-Up Peak Shading:} When \ui{Pull-Up} is checked (on by default), every detected spectral crosstalk peak is shaded underneath in the \textbf{offending dye channel's colour} (e.g.\ translucent blue fill inside a green bleed-through peak), and hovering reports the exact causing dye in the status bar.
+\end{itemize}
+
+\section{Navigation, Zoom History, Uniform Y \& Exact Range}
+
+\begin{itemize}
+  \item \textbf{Zoom Box vs.\ Pan:} Switch between \ui{Zoom Box} (Left-drag zooms; \key{Alt+Left-Drag} pans) and \ui{Pan} (Left-drag slides horizontally; \key{Shift+Left-Drag} zooms). Scroll the mouse wheel to zoom X (\key{Shift+Wheel} scales Y around baseline 0).
+  \item \textbf{Independent Zoom / Pan History ($\langle$ / $\rangle$):} Step backward and forward through up to 50 zoom/pan views using the toolbar arrows (\key{Alt+Left}/\key{Alt+Right} or \key{[}/\key{]}) without ever undoing a genotype or bin edit.
+  \item \textbf{Auto Y, Uniform Y \& Zoom To Exact Range:} Click \ui{Auto Y} (\key{Ctrl+Shift+Y}) to refit heights; tick \ui{Uniform Y} to lock an identical RFU scale across every pane on the page; or right-click $\rightarrow$ \ui{Zoom To Exact bp / RFU\dots} (\key{Ctrl+Shift+G}) to jump to exact coordinates.
+\end{itemize}
+
+\section{Collapsible Peak / Sizing Table Drawer}
+
+Click \ui{Peak Table} in the toolbar (or right-click $\rightarrow$ \ui{Toggle Peak / Sizing Table}) to open a live, sortable table of all detected peaks beneath the traces (\textit{Sample, Dye, Marker, Allele, Size (bp), Height (RFU), Area, Scan, Flags}). Filter by \ui{Only peaks in current X window} or \ui{Called alleles only}, click any row to center the plot on that peak, or click \ui{Copy Table (TSV)}. This drawer also works in \textbf{sizing-only runs} where no panel is assigned.
+
+\section{Direct In-Plot Editing \& Per-Project Mobility Offsets}
+
+\begin{itemize}
+  \item \textbf{Allele Curation:} Double-click any uncalled peak to add an allele call, or right-click any label to delete, rename/assign to a bin, clear to \texttt{No Call}, add a comment, or restore the automatic call.
+  \item \textbf{In-Plot Bin \& Marker Editing:} Right-click inside any marker to \ui{Add Bin Here\dots}, \ui{Edit Bin\dots}, \ui{Widen/Narrow Bin ($\pm 0.2$ bp)}, \ui{Delete Bin}, or resize marker boundaries — or toggle \ui{Edit Bins/Markers} to drag edges visually.
+  \item \textbf{Per-Project Run Mobility Offset ($y = a + b x$):} Capillary polymers, buffers, or oven differences often shift an entire run by $\pm 0.3\text{--}1.5\text{ bp}$ relative to master panel bins. Right-click any marker $\rightarrow$ \ui{Run Mobility Offset} $\rightarrow$ \ui{Auto-Align Marker Offset to Bins (This Project)\dots} (or set manual shift $a$ and slope $b$). Visual bin corridors shift live over the physical peaks, the marker bar shows an \texttt{[off +a bp]} badge, and master panel definitions remain untouched. All edits support full \ui{Undo / Redo}.
+\end{itemize}
+
+% ==================================================================== CH 4: SIZE MATCH
+\chapter{Internal Size-Standard Calibration (\texttt{Size Match Editor})}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{docs/images/04_size_match_editor.png}
+  \caption{\texttt{Size Match Editor} showing the standard dye trace with coloured peak-area selection, leave-one-out residuals, interactive \texttt{Standard Fragments} table, and \texttt{Override SQ} certification.}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Multi-Sample Batch Editing with Persistent Drafts:} Filter the left list by \ui{Only Low / Check SQ} and tick samples in bulk. Unticking a problematic standard fragment (such as an anomalous 250 nt fragment) or switching calibration algorithms (\texttt{local\_southern}, \texttt{cubic\_spline}, \texttt{poly3}, \texttt{poly2}) applies across all checked samples and stays cached as you browse between samples until committed with \ui{Apply \& Re-Analyze}.
+  \item \textbf{Peak Selection \& Assignment:} Click or right-click any candidate peak to highlight its full area in blue, inspect its scan and RFU height, and assign or remove a fragment size. Hold \key{Shift+Drag} or \key{Alt+Drag} to box-zoom; use $\langle$/$\rangle$ for zoom history and local \ui{Undo}/\ui{Redo} for peak edits.
+  \item \textbf{Residuals vs.\ Calibration Curve:} Switch the lower plot between true per-algorithm residuals (leave-one-out cross-validation residuals for interpolating curves; least-squares residuals for polynomials, with RMS error) and the full scan-to-nt calibration curve.
+  \item \textbf{\texttt{Override SQ} Certification:} If every size-standard peak is visually verified as correct yet slight capillary non-linearity yields a borderline \texttt{SQ}, click \ui{Override SQ} to certify sizing as \texttt{Pass} (\texttt{SQ = 1.00 (Override)}, undoable and persisted across re-analyses) so downstream \texttt{GQ} scores are not penalized.
+\end{itemize}
+
+% ==================================================================== CH 5: PANELS & METHODS
+\chapter{Panels, Size Standards \& Analysis Methods}
+
+\section{Panel Manager and Automated AFLP Panel Generation}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{docs/images/05_panel_manager.png}
+  \caption{\texttt{Panel Manager} displaying the visual multiplex layout map (same-dye overlaps flagged in red), inline marker editor, and allele bin tools.}
+\end{figure}
+
+Open via \textit{Tools $\rightarrow$ Panel Manager} (\key{Ctrl+J}). Import or export standard tab-delimited \texttt{*\_Panels.txt} and \texttt{*\_Bins.txt} files, create regular evenly spaced bin ladders (\ui{Generate Regular Bins\dots}), shift all bins in a marker (\ui{Shift Bins\dots}), or derive empirical bins from the open project (\ui{Auto-Bin from Project\dots}).
+
+\subsection{Automated AFLP Panel Generation}
+For dominant presence--absence assays (AFLP, ISSR, RAPD), click \ui{Generate AFLP Panel\dots} after calibrating your samples:
+\begin{enumerate}
+  \item Select the dye channel(s), fragment range (e.g.\ \texttt{50--500 bp}), minimum peak height (RFU), bin half-width (e.g.\ $\pm 0.50\text{ bp}$), and minimum number of distinct samples in which a band must recur.
+  \item FragmentMapper pools all non-pull-up peaks across calibrated samples, clusters recurring peaks into non-overlapping bins, and saves a ready-to-use AFLP panel.
+  \item Assign that panel together with \ui{Dominant / AFLP (Presence-Absence)}, click \ui{Analyze}, and export a \texttt{Sample $\times$ Bin} \textbf{Binary 0/1 Matrix} from Export Studio.
+\end{enumerate}
+
+\section{When to Use Which Analysis Method}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{docs/images/07_method_editor.png}
+  \caption{\texttt{Analysis Methods} editor showing the live \textit{When to use} recommendation banner, baseline and calling mode selectors, per-dye RFU thresholds, and enhanced calling options.}
+\end{figure}
+
+Clicking any preset in \textit{Tools $\rightarrow$ Analysis Methods\dots} displays a concise recommendation banner at the top of the editor. Table~\ref{tab:methods} summarises when to select each of the 6 built-in methods.
+
+\begin{table}[htbp]
+\centering
+\caption{Decision guide for choosing among FragmentMapper's 6 built-in Analysis Methods.}
+\label{tab:methods}
+\small
+\renewcommand{\arraystretch}{1.18}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.7cm} c c X@{}}
+\toprule
+\textbf{Method Preset} & \textbf{Ploidy} & \textbf{Min RFU} & \textbf{When to Use} \\
+\midrule
+\textbf{Microsatellite Default} & 2 & 50 & \textbf{First choice for routine diploid SSR/STR runs} (2--6 bp repeats). Balanced Local Southern calibration, rolling-minimum baseline, enhanced stutter-chain / plus-A / short-allele-dominance calling, and shape-overlap crosstalk detection. \\
+\textbf{Microsatellite (Peak-Preserving Baseline)} & 2 & 50 & \textbf{Use when traces have sloped, drifting, or elevated baselines} (e.g.\ strong primer dye blobs or high capillary background). Applies 3-pass peak-preserving linear subtraction \cite{peccoud2025} that flattens troughs to 0~RFU without lowering peak apex heights. \\
+\textbf{Polyploid Microsatellite (4n)} & 4 & 40 & \textbf{Use for tetraploid plants, crops, or polyploid taxa} where 1--4 alleles can co-occur per marker. Relaxes minimum heterozygote height ratio to $0.15$ to preserve uneven allele dosage (e.g.\ 3:1 or 2:1:1). Increase ploidy up to 8 for hexaploids/octoploids. \\
+\textbf{Low-Input / High Sensitivity} & 2 & 20 & \textbf{Use for degraded, ancient, herbarium, faecal, or weak PCR DNA} producing low peaks (20--80~RFU). Enables heavy smoothing and lowers standard/allele thresholds; review \flag{LP}-flagged calls carefully. \\
+\textbf{Strict QC (High Stringency)} & 2 & 150 & \textbf{Use for allelic ladders, positive-control reference sets, or strict forensic/publication QC} where only high-signal, well-balanced peaks ($\ge 150$~RFU, $\mathrm{SQ}/\mathrm{GQ} \ge 0.85$) should auto-pass. \\
+\textbf{Dominant / AFLP (Presence-Absence)} & $\infty$ & 50 & \textbf{Use for AFLP, ISSR, and RAPD dominant profiles.} Uses \texttt{aflp} calling mode (cubic spline sizing, no stutter filter, no ploidy cap): every defined bin containing a non-pull-up peak $\ge 50$~RFU is scored as present. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Parameter Reference (\texttt{Analysis Methods})}
+
+Hovering over any field in \ui{Analysis Methods} shows a live explanation (unless disabled via \textit{View $\rightarrow$ Show Hover Tooltips}). Key parameters are summarised in Table~\ref{tab:params}.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{4.3cm} p{11.3cm}@{}}
+\caption{Complete reference for Analysis Method parameters.}
+\label{tab:params}\\
+\toprule
+\textbf{Parameter} & \textbf{Description and Effect} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Parameter} & \textbf{Description and Effect} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\textbf{Sizing Method} & Curve mapping scans to base pairs: \texttt{local\_southern} (recommended standard \cite{southern1979,elder1983}), \texttt{cubic\_spline} (smooth spline for dense ladders/AFLP), or global \texttt{poly3}/\texttt{poly2}. \\
+\textbf{Size Standard Min Height} & Minimum peak height (RFU) in the size-standard channel considered by the ladder matcher. \\
+\textbf{Baseline Method} & \texttt{rolling\_min} (fast rolling-minimum baseline) or \texttt{peak\_preserving} (3-pass height-preserving linear baseline \cite{peccoud2025}). \\
+\textbf{Baseline Window} & Window width in scans for \texttt{rolling\_min} (default 51; 0 disables baseline subtraction). Automatically disabled in \texttt{peak\_preserving} mode. \\
+\textbf{Smoothing} & Moving-average filter width before peak detection: \texttt{none} (1 scan), \texttt{light} (3 scans, default), or \texttt{heavy} (5 scans for noisy low-input runs). \\
+\textbf{Min Peak FWHM} & Minimum Full Width at Half Maximum (scans); filters out single-scan electrical spikes. \\
+\textbf{Max Alleles (Ploidy)} & Maximum peaks called per marker ($1\text{--}8n$). Ignored in \texttt{aflp} mode where every occupied bin is scored. \\
+\textbf{Allele Calling Mode} & \texttt{enhanced} (cluster-based stutter chains, plus-A suppression, saturation ranking, short-allele rescue \cite{peccoud2025}); \texttt{classic} (single-step stutter filter + flat ratio); \texttt{aflp} (unlimited-bin presence--absence). \\
+\textbf{Min Het Height Ratio} & Minimum height of a secondary allele relative to the tallest allele (e.g.\ $0.25$ for diploids, $0.15$ for polyploids). \\
+\textbf{Stutter Filter / Default Ratio} & Suppresses PCR slippage peaks one repeat shorter than true alleles. Default ratio is used in \texttt{classic} mode when a marker specifies 0. \\
+\textbf{Crosstalk Mode / Ratio} & \texttt{enhanced} (saturation spans, crater artefacts, and scaled peak IoU $\ge 30\%$ \cite{peccoud2025}) vs.\ \texttt{simple} ($\pm 1$ scan height-ratio rule). \\
+\textbf{SQ / GQ Pass \& Low} & Thresholds dividing green \texttt{Pass}, yellow \texttt{Check}, and red \texttt{Low} status indicators. \\
+\textbf{Peak Amplitude Thresholds} & Independent minimum RFU detection threshold per dye channel (\textit{Blue, Green, Yellow, Red, Orange, Purple}). \\
+\textbf{Plus-A Filter} & Suppresses smaller $\pm 1\text{ bp}$ split-peak shoulders caused by incomplete terminal $+A$ adenylation. \\
+\textbf{Short-Allele Dominance} & Rescues weaker longer alleles in a heterozygote whenever $(\text{height ratio}) \times \Delta\mathrm{bp} > 4$ \cite{peccoud2025}. \\
+\textbf{Project 1-bp Rescue} & Compares $\pm 1\text{ bp}$ shoulder ratios across diploid heterozygotes in a project to distinguish true 1-bp microvariants from plus-A artefacts \cite{peccoud2025}. \\
+\end{longtable}
+
+% ==================================================================== CH 6: DIAGNOSTICS & REPORTING
+\chapter{Diagnostics, Archive Search \& Export Studio}
+
+\section{Sample Inspector: Metadata, Raw Traces \& EPT Run Telemetry}
+
+Right-click any sample in the \ui{Samples} table or \ui{Samples Plot} and choose \ui{Sample Info / Raw Data \& EPT\dots} (\key{Ctrl+I}). The inspector provides three diagnostic tabs without modifying the underlying file:
+\begin{enumerate}
+  \item \textbf{Metadata \& ABIF Tags:} Summary header (instrument, model, capillary lane, run voltage \texttt{EPVt}, injection voltage/time \texttt{InVt}/\texttt{InSc}, oven temperature \texttt{Tmpr}, off-scale scan count) plus a searchable, TSV-copyable table of every binary tag in the file.
+  \item \textbf{Raw Traces (Uncorrected):} Displays raw un-baseline-corrected fluorescence traces per dye channel, with an optional dashed baseline-subtracted overlay to verify preprocessing.
+  \item \textbf{EPT Run Telemetry:} Plots capillary electrophoresis run telemetry (\texttt{DATA5} Voltage in kV, \texttt{DATA6} Current in $\mu$A, \texttt{DATA7} Power in W, and \texttt{DATA8} Oven Temperature in $^\circ$C) with min/median/max statistics — making voltage dropouts, current spikes, or thermal instability immediately obvious (Figure~\ref{fig:ept}).
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{docs/images/08_sample_inspector_ept.png}
+  \caption{\texttt{Sample Inspector} showing summary run parameters and the 2$\times$2 capillary EPT run telemetry plots (Voltage, Current, Power, Oven Temperature).}
+  \label{fig:ept}
+\end{figure}
+
+\section{Multi-Faceted Archive Browser \& Saved Smart Filters}
+
+Open \textit{Tools $\rightarrow$ Archive Browser} (\key{Ctrl+F}) to search across tens or hundreds of thousands of indexed \texttt{.fsa} files stored in the SQLite archive:
+\begin{itemize}
+  \item \textbf{Saved Smart Filters:} Apply built-in one-click presets (\textit{Recent 30 Days}, \textit{Unassigned Samples}, \textit{Flagged Calls}, \textit{Off-Bin Calls}, \textit{Manually Edited Calls}) or click \ui{Save Filter\dots} to store your own multi-facet queries persistently.
+  \item \textbf{Combined Facets:} Filter simultaneously by multi-token keywords, run date range, run name, plate, instrument, project membership, marker, exact allele or numeric size range (e.g.\ \texttt{110-130}), and call quality status. Add results directly to the active project, create a new project, or export matching metadata to CSV.
+\end{itemize}
+
+\section{Unified Export \& Print Studio}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{docs/images/06_export_studio.png}
+  \caption{\texttt{Export \& Print Studio} showing operator/laboratory metadata, configurable report sections, and the continuous all-pages Live Print Preview.}
+\end{figure}
+
+Open via \ui{Export / Report\dots} (\key{Ctrl+P}). The right-hand \textbf{Live Print Preview} continuously displays \textbf{every page} of the active export (plots, tables, or the complete multi-page report with appended electropherograms) with zoom controls and direct system printing (\ui{Print\dots}):
+\begin{itemize}
+  \item \textbf{Plots Tab:} Export publication figures in \texttt{PDF} (multi-page vector), \texttt{SVG} (editable vector), \texttt{PNG}, \texttt{TIFF}, or \texttt{JPEG} at \texttt{150--1200 DPI}, with presets for A4 Portrait/Landscape, 16:9 Presentation, and Journal Single/Double Column, plus \textit{Okabe-Ito} colourblind-safe and custom palettes.
+  \item \textbf{Table \& Files Tab:} Customize sample export labels (prefix, find/replace), export unmodified renamed \texttt{.fsa} copies, and export genotype matrices in \textbf{Long}, \textbf{Wide} (for R, \texttt{adegenet}, \texttt{poppr}, Structure, or GenAlEx), or \textbf{Binary 0/1 (AFLP Presence--Absence)} layout in TSV/TXT, CSV, or HTML.
+  \item \textbf{Analysis Report Tab:} Enter your \ui{Operator / Analyst} name and \ui{Laboratory / Unit} (remembered automatically across sessions in preferences). The generated PDF/HTML document compiles: (1)~Project Overview \& Control QC Summary, (2)~Instrument \& Capillary Run Provenance (instrument/model, run/plate IDs, dates, dye set, run/injection voltages, injection time, oven temperature), (3)~Analysis Methods, Active Mobility Offsets, Size Standards \& Panel Specifications, (4)~Sample Inventory \& SQ Table, (5)~Formatted Genotype Table, (6)~Manual Audit Trail, and (7)~Appended Styled Electropherogram Pages.
+\end{itemize}
+
+\section{Appearance, Layout \& Hover Tooltip Preferences}
+
+Customize workspace ergonomics via the \ui{View} menu or \ui{Settings\dots} (\key{Cmd+,} / \textit{View $\rightarrow$ Appearance \& Layout\dots}): choose from 4 themes (\textit{Neutral Mist}, \textit{Pure Light}, \textit{Warm Paper}, \textit{Slate Dark}), 5 accents, 3 dye palettes, text size, table row density, sidebar/toolbar/statusbar visibility, default plot settings, default Operator/Laboratory metadata, and the global \ui{Show Hover Tooltips} switch.
+
+% ==================================================================== CH 7: CLI
+\chapter{Command-Line Interface}
+
+The headless CLI module \texttt{fragmentmapper.cli} exposes every core workflow for automated server pipelines, cluster jobs, or reproducible bioinformatics scripts:
+
+\begin{lstlisting}[language=bash]
+# 1. Score .fsa files headlessly and export a tab-delimited genotype table
+python -m fragmentmapper.cli analyse \
+    --panels Kit_Panels.txt --bins Kit_Bins.txt \
+    --panel MyPanel --std "Standard_500(-250)_Orange" \
+    -o genotypes.txt run01/*.fsa
+
+# 2. Check internal size-standard calibration quality across a folder
+python -m fragmentmapper.cli sizing --std "Standard_500(-250)_Orange" run01/*.fsa
+
+# 3. Bulk-index historical .fsa folders into a SQLite archive
+python -m fragmentmapper.cli index --archive lab_archive.sqlite /data/SSR_Runs
+
+# 4. Generate an offline demo archive with synthetic .fsa traces
+python -m fragmentmapper.cli demo --archive demo.sqlite
+\end{lstlisting}
+
+% ==================================================================== CH 8: SCIENTIFIC METHODS
+\chapter{Scientific Methods \& References}
+
+FragmentMapper relies strictly on transparent, inspectable, peer-reviewed algorithms.
+
+\section{Internal Size-Standard Matching \& Local Southern Calibration}
+
+Candidate peaks in the size-standard channel are matched to nominal ladder lengths via \textbf{dynamic programming} minimizing changes in local electrophoretic mobility rate (scans per nucleotide) between consecutive intervals while permitting leading/trailing unmatched peaks and modelling capillary end-compression (accurately resolving closely spaced terminal peaks such as 490/500~nt).
+
+By default, calibrated fragment lengths $L(m)$ at scan $m$ are computed using the \textbf{Local Southern} reciprocal mobility method \cite{southern1979,elder1983}. For each consecutive triplet of matched standard peaks $(m_i, L_i)$, the exact hyperbola
+\begin{equation}
+  (L - L_0)(m - m_0) = c \quad\Longleftrightarrow\quad L(m) = L_0 + \frac{c}{m - m_0}
+\end{equation}
+is solved analytically via linear system $m L = m_0 L + L_0 m + (c - L_0 m_0)$. Interior intervals average the overlapping left-shifted and right-shifted triplet curves. Interpolating cubic splines and global 2nd/3rd-order polynomials are also available.
+
+\section{Three-Pass Peak-Preserving Baseline Subtraction}
+
+Alongside standard rolling-minimum baseline subtraction (\texttt{rolling\_min}), FragmentMapper implements the \textbf{3-pass peak-preserving linear baseline algorithm} (\texttt{peak\_preserving}) adapted from Peccoud \cite{peccoud2025}. Across three passes ($r = 0.7, 0.7, 0.5$), contiguous peaks are delineated from left trough to right trough. Between peaks, linear baseline segments $y_{\text{base}}$ are subtracted directly; inside each peak of apex height $h$, the subtracted quantity is scaled by
+\begin{equation}
+  v(s) = y_{\text{base}}(s)\,\frac{h - f(s)}{h - y_{\text{base}}(s)},
+\end{equation}
+bringing peak feet cleanly to $0\text{ RFU}$ while preserving true apex heights $f(s_{\text{apex}}) = h$.
+
+\section{Saturation- and Shape-Overlap Spectral Crosstalk Detection}
+
+Enhanced spectral pull-up detection (adapted from Peccoud \cite{peccoud2025}) operates in two stages:
+\begin{enumerate}
+  \item \textbf{Saturation Spans \& Crater Artefacts:} Contiguous saturated scans (\texttt{OfSc} or clipped plateaus) are attributed to the dye channel with highest fluorescence at the \emph{first} saturated scan (prior to clipping). Bleed-through peaks inside a saturated span or sharp ``crater'' spikes along its edges are flagged and tagged with the causing dye index.
+  \item \textbf{Non-Saturated Shape Overlap:} For each candidate peak $f$ beneath a $\ge 1.6\times$ taller peak $c$ in another channel, $c$ is rescaled to $f$'s height over their shared span. Peak $f$ is flagged as crosstalk when: (a)~intersection-over-union $\mathrm{IoU} = \sum \min(f,c) / \sum \max(f,c) \ge 0.30$, (b)~sign-flipped horizontal alignment around each apex is $< 30\%$ of combined area, and (c)~bleed-through ratios are consistent across other tall peaks in the causing channel.
+\end{enumerate}
+
+\section{Enhanced Microsatellite Calling (1--8n) \& Mobility Offset}
+
+Adapted from Peccoud \cite{peccoud2025} and generalized to arbitrary ploidy ($1\text{--}8n$), \texttt{enhanced} calling:
+\begin{itemize}
+  \item Ranks candidate peaks by saturated scan count (largest first) and then height.
+  \item Recursively clusters cascading stutter chains at $-\text{repeat} \pm 0.5\text{ bp}$, with a \textbf{1-repeat heterozygote guard} requiring a further stutter step when a $-1\text{-repeat}$ peak reaches $\ge 70\%$ of the parent height.
+  \item Suppresses smaller $\pm 1\text{ bp}$ plus-A adenylation shoulders ($0.5\text{--}1.5\text{ bp}$).
+  \item Rescues longer alleles subject to \textbf{short-allele dominance} whenever
+  \begin{equation}
+    \frac{h_{\text{long}}}{h_{\text{short}}} \cdot \Delta\mathrm{bp} > 4 \quad \text{and} \quad \frac{h_{\text{long}}}{h_{\text{short}}} \ge 0.08.
+  \end{equation}
+  \item Performs \textbf{project-wide 1-bp microvariant rescue} across diploid cohorts by comparing each homozygote's $\pm 1\text{ bp}$ peak ratio against $6\times$ the mean $\pm 1\text{ bp}$ adenylation ratio observed across diploid heterozygotes at the same locus.
+  \item Supports \textbf{per-project linear marker mobility offsets} $y = a + b x$, fitted via robust per-bin medians without modifying master panel definitions.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{peccoud2025}
+Peccoud J (2025).
+STRyper: a macOS application for microsatellite genotyping and chromatogram management.
+\textit{PLOS ONE}, 20(3): e0318806.
+\url{https://doi.org/10.1371/journal.pone.0318806}
+
+\bibitem{elder1983}
+Elder JK, Southern EM (1983).
+Measurement of DNA length by gel electrophoresis II: Comparison of methods for relating mobility to fragment length.
+\textit{Analytical Biochemistry}, 128(1): 227--231.
+\url{https://doi.org/10.1016/0003-2697(83)90369-X}
+
+\bibitem{southern1979}
+Southern EM (1979).
+Measurement of DNA length by gel electrophoresis.
+\textit{Analytical Biochemistry}, 100(2): 319--323.
+\url{https://doi.org/10.1016/0003-2697(79)90235-5}
+
+\bibitem{covarrubias2016}
+Covarrubias-Pazaran G, Diaz-Garcia L, Schlautman B, Salazar W, Zalapa J (2016).
+Fragman: an R package for fragment analysis.
+\textit{BMC Genetics}, 17: 62.
+\url{https://doi.org/10.1186/s12863-016-0365-6}
+\end{thebibliography}
+
+% ==================================================================== APPENDIX A
+\appendix
+\chapter{Keyboard \& Mouse Shortcut Reference}
+
+\begin{table}[htbp]
+\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}l X l@{}}
+\toprule
+\textbf{Window} & \textbf{Action} & \textbf{Shortcut / Gesture} \\
+\midrule
+Main Window & New Project / Load Demo Project & \key{Ctrl+N} / \key{Ctrl+Shift+D} \\
+Main Window & Add Sample \texttt{.fsa}/\texttt{.hid} Files & \key{Ctrl+K} \\
+Main Window & Copy / Paste / Fill Down Selected Cells & \key{Ctrl+C} / \key{Ctrl+V} / \key{Ctrl+D} \\
+Main Window & Multi-Column Sort & \key{Shift+Click} header \\
+Main Window & Run Analysis (\ui{Analyze}) & \key{Ctrl+R} \\
+Main Window & Samples Plot / Size Match / Panel Manager & \key{Ctrl+L} / \key{Ctrl+M} / \key{Ctrl+J} \\
+Main Window & Sample Inspector (Raw \& EPT) / Archive / Export & \key{Ctrl+I} / \key{Ctrl+F} / \key{Ctrl+P} \\
+Main Window & Appearance \& Layout Preferences / Toggle Sidebar & \key{Cmd+,} / \key{Ctrl+B} \\
+Main Window & Undo / Redo Table Edits & \key{Ctrl+Z} / \key{Ctrl+Y} \\
+\midrule
+Samples Plot & Box-Zoom / Wheel X-Zoom (\key{Shift+Wheel} Y) & \key{Left-Drag} / \key{Wheel} \\
+Samples Plot & Pan Left / Right & \key{Alt+Left-Drag} or \key{Shift+$\leftarrow$/$\rightarrow$} \\
+Samples Plot & Zoom / Pan Back \& Forward (separate from Undo) & \key{Alt+$\leftarrow$/$\rightarrow$} or \key{[} / \key{]} \\
+Samples Plot & Step Previous / Next Marker & \key{$\leftarrow$} / \key{$\rightarrow$} \\
+Samples Plot & Genotyping Region / Full Trace / Default Layout & \key{Ctrl+G} / \key{Ctrl+0} / \key{Ctrl+Shift+0} \\
+Samples Plot & Auto Y / Zoom To Exact bp \& RFU & \key{Ctrl+Shift+Y} / \key{Ctrl+Shift+G} \\
+Samples Plot & Previous / Next Page & \key{PageUp} / \key{PageDown} \\
+Samples Plot & Mark Checked Samples Reviewed & \key{Ctrl+Shift+R} \\
+Samples Plot & Edit Allele, Bin, Marker Range, or Mobility Offset & \key{Right-Click} on trace \\
+\midrule
+Size Match & Draw Zoom Box / Pan / Zoom History & \key{Shift+Drag} / \key{Drag} / \key{Alt+$\leftarrow$/$\rightarrow$} \\
+Size Match & Highlight Peak (Blue Fill) \& Assign Size & \key{Left-Click} or \key{Right-Click} peak \\
+Size Match & Local Undo / Redo & \key{Ctrl+Z} / \key{Ctrl+Shift+Z} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}

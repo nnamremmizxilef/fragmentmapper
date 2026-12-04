@@ -60,12 +60,14 @@ class _EditDraftsCommand(QUndoCommand):
             d["sizes"] = list(state["sizes"])
             d["sizing_method"] = state["sizing_method"]
             d["manual"] = state["manual"]
+            d["sq_override"] = bool(state.get("sq_override", False))
             d["dirty"] = state["dirty"]
             self.dlg._refresh_list_item(d["idx"])
         if self.dlg.cur is not None:
             self.dlg.alg_cb.blockSignals(True)
             self.dlg.alg_cb.setCurrentText(self.dlg.cur["sizing_method"])
             self.dlg.alg_cb.blockSignals(False)
+            self.dlg._sync_override_sq_btn()
             self.dlg.draw(preserve_zoom=True)
 
     def redo(self):
@@ -214,6 +216,9 @@ class SizeMatchEditor(QDialog):
         cl.addWidget(QLabel("Algorithm:"))
         self.alg_cb = QComboBox()
         self.alg_cb.addItems(SIZING_METHODS)
+        self.alg_cb.setToolTip(
+            "Calibration curve used to map scan numbers to base pairs (local_southern is standard for SSRs)"
+        )
         self.alg_cb.currentTextChanged.connect(self._on_params_changed)
         cl.addWidget(self.alg_cb)
 
@@ -222,14 +227,24 @@ class SizeMatchEditor(QDialog):
         self.min_rfu_sb.setRange(5, 10000)
         self.min_rfu_sb.setSingleStep(10)
         self.min_rfu_sb.setValue(50)
+        self.min_rfu_sb.setToolTip("Minimum fluorescence height (RFU) to detect candidate peaks in the size-standard channel")
         self.min_rfu_sb.valueChanged.connect(self._redetect_peaks)
         cl.addWidget(self.min_rfu_sb)
 
         cl.addWidget(QLabel("Lower Plot:"))
         self.bot_mode_cb = QComboBox()
         self.bot_mode_cb.addItems(["Residuals (nt)", "Calibration Curve"])
+        self.bot_mode_cb.setToolTip("Switch lower diagnostic plot between sizing residuals (nt) and the full scan→nt calibration curve")
         self.bot_mode_cb.currentIndexChanged.connect(lambda _: self.draw(preserve_zoom=True))
         cl.addWidget(self.bot_mode_cb)
+
+        self.btn_override_sq = QPushButton("Override SQ")
+        self.btn_override_sq.setCheckable(True)
+        self.btn_override_sq.setToolTip(
+            "Manually certify sizing as Pass (SQ = 1.00) for all checked samples after visually confirming every ladder peak is correct"
+        )
+        self.btn_override_sq.clicked.connect(self._on_override_sq_toggled)
+        cl.addWidget(self.btn_override_sq)
 
         rl.addWidget(ctrl_card)
 
@@ -455,6 +470,7 @@ class SizeMatchEditor(QDialog):
                     "sizes": list(d["sizes"]),
                     "sizing_method": d["sizing_method"],
                     "manual": bool(d["manual"]),
+                    "sq_override": bool(d.get("sq_override", False)),
                     "dirty": bool(d["dirty"]),
                 }
         return snap
@@ -561,6 +577,7 @@ class SizeMatchEditor(QDialog):
             "scans": list(map(float, sizing.ladder_scans)),
             "sizes": list(map(float, sizing.ladder_sizes)),
             "manual": sizing.manual,
+            "sq_override": bool(getattr(sizing, "sq_override", False)),
             "traces": traces,
             "ch": ch,
             "dirty": False,
@@ -583,17 +600,21 @@ class SizeMatchEditor(QDialog):
         draft = self._drafts.get(sid)
         if draft is not None:
             res = resize_manual(draft["scans"], draft["sizes"], draft["std"]["sizes"], draft["sizing_method"])
-            sq = res.sq
+            ov = bool(draft.get("sq_override", False)) and len(draft["scans"]) >= 4
+            sq = 1.0 if ov else res.sq
             n_m = len(draft["scans"])
             star = " *" if draft.get("dirty") else ""
-            txt = f"{r['file_name']}   ({n_m}/{n_tot} · SQ {sq:.2f}{star})"
+            ov_s = " OVR" if ov else ""
+            txt = f"{r['file_name']}   ({n_m}/{n_tot} · SQ {sq:.2f}{ov_s}{star})"
             st = "pass" if sq >= 0.75 else "check" if sq >= 0.25 else "low"
         else:
             sizing = self.ar.sizing(self.pid, sid)
             if sizing is not None:
-                sq = sizing.sq
+                ov = bool(getattr(sizing, "sq_override", False)) and sizing.ok
+                sq = 1.0 if ov else sizing.sq
                 n_m = len(sizing.ladder_scans)
-                txt = f"{r['file_name']}   ({n_m}/{n_tot} · SQ {sq:.2f})"
+                ov_s = " OVR" if ov else ""
+                txt = f"{r['file_name']}   ({n_m}/{n_tot} · SQ {sq:.2f}{ov_s})"
                 st = "pass" if sq >= 0.75 else "check" if sq >= 0.25 else "low"
             else:
                 txt = f"{r['file_name']}   (uncalibrated)"
@@ -807,8 +828,49 @@ class SizeMatchEditor(QDialog):
         self.selected_peak_scan = None
         self._status_note = ""
         self.cur = draft
+        self._sync_override_sq_btn()
         self.draw(preserve_zoom=False)
         self._reset_view_history()
+
+    def _sync_override_sq_btn(self):
+        if self.cur is None:
+            self.btn_override_sq.setChecked(False)
+            self.btn_override_sq.setText("Override SQ")
+            return
+        ov = bool(self.cur.get("sq_override", False))
+        self.btn_override_sq.blockSignals(True)
+        self.btn_override_sq.setChecked(ov)
+        self.btn_override_sq.setText("✓ SQ Overridden" if ov else "Override SQ")
+        self.btn_override_sq.blockSignals(False)
+
+    def _on_override_sq_toggled(self, checked: bool):
+        if self.cur is None:
+            return
+        if checked and len(self.cur["scans"]) < 4:
+            QMessageBox.warning(
+                self, "Override SQ", "At least 4 matched size-standard peaks are required to certify sizing."
+            )
+            self._sync_override_sq_btn()
+            return
+        targets = self._batch_target_indices()
+        before = self._snap_drafts(targets)
+        after = {sid: dict(st) for sid, st in before.items()}
+        for idx in targets:
+            d = self._ensure_draft(idx)
+            if d is None:
+                continue
+            if checked and len(d["scans"]) < 4:
+                continue
+            sid = d["row"]["sample_id"]
+            after[sid]["sq_override"] = bool(checked)
+            after[sid]["manual"] = True
+            after[sid]["dirty"] = True
+        if after == before:
+            self._sync_override_sq_btn()
+            return
+        verb = "Certified SQ = 1.00 (Override)" if checked else "Cleared SQ Override"
+        self._status_note = f"{verb} for {len(targets)} sample(s) (click Apply & Re-Analyze to commit)"
+        self.undo.push(_EditDraftsCommand(self, before, after, f"{'override' if checked else 'clear'} SQ ({len(targets)} samples)"))
 
     def _on_params_changed(self):
         if self.cur is None:
@@ -984,13 +1046,17 @@ class SizeMatchEditor(QDialog):
         self._updating_table = False
 
         missing = [v for v in c["std"]["sizes"] if v not in c["sizes"]]
-        sq_col = "#248A3D" if res.sq >= c["method"].sq_pass else "#C98A00" if res.sq >= c["method"].sq_low else "#C9342B"
+        sq_ov = bool(c.get("sq_override", False)) and n >= 4
+        eff_sq = 1.0 if sq_ov else res.sq
+        sq_col = "#248A3D" if eff_sq >= c["method"].sq_pass else "#C98A00" if eff_sq >= c["method"].sq_low else "#C9342B"
         note_html = f" &nbsp;&middot;&nbsp; <span style='color:#0066CC;'>{self._status_note}</span>" if self._status_note else ""
         self.info.setText(
             f"<b style='font-size:12.5px;'>{c['row']['file_name']}</b> &nbsp;&middot;&nbsp; "
             f"Standard: <b>{c['row']['size_standard']}</b> &nbsp;&middot;&nbsp; "
             f"Matched: <b>{n}/{len(c['std']['sizes'])}</b> &nbsp;&middot;&nbsp; "
-            f"<span style='color:{sq_col}; font-weight:700;'>SQ {res.sq:.2f}</span>"
+            f"<span style='color:{sq_col}; font-weight:700;'>SQ {eff_sq:.2f}"
+            + (" (Override)" if sq_ov else "")
+            + "</span>"
             f"{rms_txt}"
             + (" &nbsp;<span style='color:#0066CC;'>(Manual)</span>" if c["manual"] else "")
             + (
@@ -1000,6 +1066,7 @@ class SizeMatchEditor(QDialog):
             )
             + note_html
         )
+        self._sync_override_sq_btn()
 
     def _toggle_fragment_in_draft(self, d: dict, sz: float, include: bool):
         if not include:
@@ -1215,6 +1282,10 @@ class SizeMatchEditor(QDialog):
             d["sizing_method"] = alg
             res = resize_manual(d["scans"], d["sizes"], d["std"]["sizes"], alg)
             res.manual = bool(d["manual"] or (alg != d["method"].sizing_method))
+            if bool(d.get("sq_override", False)) and res.ok:
+                res.sq_override = True
+                res.sq = 1.0
+                res.manual = True
             sid = d["row"]["sample_id"]
             self.ar.update_project_sample(self.pid, sid, sizing_json=json.dumps(res.to_dict()))
             self.an.analyse(self.pid, dict(d["row"]), reuse_sizing=True, persist=True)

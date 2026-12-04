@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -143,6 +144,12 @@ class AppearancePreferencesDialog(QDialog):
         self.statusbar_chk = QCheckBox("Show bottom Status Bar hints and analysis summaries")
         wf.addRow("", self.statusbar_chk)
 
+        self.tooltips_chk = QCheckBox("Show hover explanation tooltips across controls && parameters")
+        self.tooltips_chk.setToolTip(
+            "When unchecked, disables all cursor hover help tooltips across every window and dialog (also toggleable from the View menu)"
+        )
+        wf.addRow("", self.tooltips_chk)
+
         self.toolbar_cb = QComboBox()
         self.toolbar_cb.addItems(["Icons & Text", "Icons Only", "Text Only"])
         wf.addRow("Toolbar Display:", self.toolbar_cb)
@@ -157,8 +164,21 @@ class AppearancePreferencesDialog(QDialog):
 
         ll.addWidget(g_ws)
 
+        g_id = QGroupBox("Default Report Operator && Laboratory")
+        idf = QFormLayout(g_id)
+        idf.setSpacing(8)
+        self.operator_ed = QLineEdit()
+        self.operator_ed.setPlaceholderText("e.g. Dr. Jane Doe (auto-filled in Analysis Reports)")
+        self.operator_ed.setToolTip("Default operator / analyst name automatically inserted into exported Analysis Reports")
+        self.lab_ed = QLineEdit()
+        self.lab_ed.setPlaceholderText("e.g. Molecular Ecology Lab, WSL")
+        self.lab_ed.setToolTip("Default laboratory or institution name included in Analysis Report headers")
+        idf.addRow("Operator / Analyst:", self.operator_ed)
+        idf.addRow("Laboratory / Unit:", self.lab_ed)
+        ll.addWidget(g_id)
+
         note = QLabel(
-            "Tip: Quick theme, accent, sidebar, and density toggles are also available directly from the View menu."
+            "Tip: Quick theme, accent, sidebar, tooltip, and density toggles are also available directly from the View menu."
         )
         note.setWordWrap(True)
         note.setStyleSheet("font-size: 11.5px; opacity: 0.8;")
@@ -256,9 +276,12 @@ class AppearancePreferencesDialog(QDialog):
 
         self.sidebar_chk.setChecked(p.show_sidebar)
         self.statusbar_chk.setChecked(p.show_statusbar)
+        self.tooltips_chk.setChecked(p.show_tooltips)
         self._select_combo_data(self.toolbar_cb, p.toolbar_style)
         self._select_combo_data(self.default_tab_cb, p.default_tab)
         self.remember_geo_chk.setChecked(p.remember_geometry)
+        self.operator_ed.setText(p.operator_name)
+        self.lab_ed.setText(p.lab_name)
 
         self.spp_sb.setValue(p.default_samples_per_page)
         self._select_combo_data(self.drag_cb, p.default_drag_mode)
@@ -285,8 +308,11 @@ class AppearancePreferencesDialog(QDialog):
             show_sidebar=self.sidebar_chk.isChecked(),
             toolbar_style=self.toolbar_cb.currentText(),
             show_statusbar=self.statusbar_chk.isChecked(),
+            show_tooltips=self.tooltips_chk.isChecked(),
             default_tab=int(self.default_tab_cb.currentData() or 0),
             remember_geometry=self.remember_geo_chk.isChecked(),
+            operator_name=self.operator_ed.text().strip(),
+            lab_name=self.lab_ed.text().strip(),
             default_samples_per_page=int(self.spp_sb.value()),
             default_drag_mode=self.drag_cb.currentText(),
             default_label_mode=int(self.label_cb.currentIndex()),

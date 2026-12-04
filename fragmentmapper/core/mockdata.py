@@ -89,6 +89,22 @@ def write_abif_fsa(
     add("RUND", 1, _DATE, 4, 1, struct.pack(">hBB", *run_date))
     add("RUNT", 1, _TIME, 4, 1, struct.pack(">BBBB", run_time[0], run_time[1], run_time[2], 0))
     add("SCAN", 1, _LONG, 4, 1, struct.pack(">i", n_scans))
+    add("EPVt", 1, _LONG, 4, 1, struct.pack(">i", 15000))
+    add("InVt", 1, _LONG, 4, 1, struct.pack(">i", 1000))
+    add("InSc", 1, _SHORT, 2, 1, struct.pack(">h", 10))
+    add("Tmpr", 1, _SHORT, 2, 1, struct.pack(">h", 60))
+    add("LANE", 1, _SHORT, 2, 1, struct.pack(">h", max(1, (sum(ord(c) for c in well) % 24) + 1)))
+    # Synthetic EPT run telemetry (DATA5=Voltage 10V, DATA6=Current uA, DATA7=Power 0.1W, DATA8=Temp C)
+    n_ept = 200
+    ramp = np.minimum(1.0, np.arange(n_ept, dtype=float) / 6.0)
+    ept_v = np.round(1500.0 * ramp)
+    ept_c = np.round((105.0 - 4.0 * np.linspace(0.0, 1.0, n_ept)) * ramp)
+    ept_p = np.round(15.0 * ramp)
+    ept_t = np.full(n_ept, 60.0)
+    add("DATA", 5, *_pack_short_array(ept_v))
+    add("DATA", 6, *_pack_short_array(ept_c))
+    add("DATA", 7, *_pack_short_array(ept_p))
+    add("DATA", 8, *_pack_short_array(ept_t))
     if offscale_scans:
         add("OfSc", 1, *_pack_long_array(offscale_scans))
 

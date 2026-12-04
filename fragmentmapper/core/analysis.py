@@ -5,6 +5,7 @@ Quality flags (open-source rule set for Sizing Quality and Genotype Quality):
   LP  allele peak below min height        HB  heterozygote imbalance
   XP  extra / supplementary peaks         SP  saturated (off-scale) peak
   PU  allele peak flagged as pull-up      NC  no call
+  CC  negative control contamination      CM  positive control allele mismatch
 GQ = 1 - sum(weights of raised flags), clipped to 0..1.
 
 Enhanced microsatellite calling incorporates stutter-chain clustering, plus-A
@@ -15,16 +16,17 @@ Peccoud (2025, PLOS ONE 20(3): e0318806), generalized to arbitrary ploidy (1-8n)
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
-from .panels import DYE_COLOURS, Marker, Panel
+from .panels import DYE_COLOURS, Bin, Marker, Panel
 from .peaks import PeakTable, detect_crosstalk, find_trace_peaks, preprocess
 from .sizing import SizingResult, size_sample
 
-CALLING_MODES = ["enhanced", "classic"]
+CALLING_MODES = ["enhanced", "classic", "aflp"]
 
 FLAG_WEIGHTS = {
     "SQ": 1.0,
@@ -35,6 +37,8 @@ FLAG_WEIGHTS = {
     "XP": 0.2,
     "SP": 0.5,
     "PU": 0.3,
+    "CC": 0.6,
+    "CM": 0.6,
 }
 
 
@@ -72,6 +76,7 @@ class AnalysisMethod:
     sq_low: float = 0.25
     gq_pass: float = 0.75
     gq_low: float = 0.25
+    description: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -87,7 +92,14 @@ class AnalysisMethod:
 def builtin_methods() -> List[AnalysisMethod]:
     """Standard analysis method presets covering common fragment-analysis applications."""
     return [
-        AnalysisMethod(name="Microsatellite Default"),
+        AnalysisMethod(
+            name="Microsatellite Default",
+            description=(
+                "Recommended default for routine diploid SSR / STR genotyping (2–6 bp repeats). "
+                "Uses Local Southern calibration, rolling-minimum baseline subtraction, enhanced shape-overlap "
+                "crosstalk detection, and stutter-chain / plus-A / short-allele-dominance calling."
+            ),
+        ),
         AnalysisMethod(
             name="Microsatellite (Peak-Preserving Baseline)",
             baseline_method="peak_preserving",
@@ -97,6 +109,11 @@ def builtin_methods() -> List[AnalysisMethod]:
             plus_a_filter=True,
             short_allele_dominance=True,
             project_1bp_rescue=True,
+            description=(
+                "Best for runs with sloped, drifting, or elevated fluorescence baselines (e.g. strong dye-blob "
+                "tails or noisy capillaries). Applies 3-pass peak-preserving linear baseline subtraction "
+                "(Peccoud, 2025) to flatten troughs to 0 RFU while preserving true peak apex heights."
+            ),
         ),
         AnalysisMethod(
             name="Polyploid Microsatellite (4n)",
@@ -107,6 +124,11 @@ def builtin_methods() -> List[AnalysisMethod]:
             stutter_default=0.12,
             calling_mode="enhanced",
             project_1bp_rescue=False,
+            description=(
+                "Use for tetraploid plants, crops, or polyploid organisms where up to 4 alleles can appear at "
+                "one locus. Relaxes the heterozygote peak-height ratio (0.15) to retain minor-dosage alleles "
+                "(e.g. 3:1 or 2:1:1 copy ratios)."
+            ),
         ),
         AnalysisMethod(
             name="Low-Input / High Sensitivity",
@@ -115,6 +137,11 @@ def builtin_methods() -> List[AnalysisMethod]:
             size_std_min_height=25.0,
             smoothing="heavy",
             min_het_ratio=0.20,
+            description=(
+                "Use for degraded, ancient, herbarium, non-invasive, or low-concentration DNA yielding weak "
+                "peaks (20–80 RFU). Lowers peak thresholds to 20 RFU and enables heavy smoothing — inspect "
+                "low-peak (LP) calls carefully to rule out baseline noise."
+            ),
         ),
         AnalysisMethod(
             name="Strict QC (High Stringency)",
@@ -124,6 +151,11 @@ def builtin_methods() -> List[AnalysisMethod]:
             pullup_ratio=0.08,
             sq_pass=0.85,
             gq_pass=0.85,
+            description=(
+                "Use for allelic ladders, positive control reference trees, or strict validation sets where "
+                "only clean high-amplitude peaks (≥ 150 RFU, SQ/GQ ≥ 0.85, tight pull-up and heterozygote "
+                "balance) should pass automatically."
+            ),
         ),
         AnalysisMethod(
             name="Dominant / AFLP (Presence-Absence)",
@@ -132,10 +164,15 @@ def builtin_methods() -> List[AnalysisMethod]:
             min_height={d: 50.0 for d in DYE_COLOURS},
             min_het_ratio=0.10,
             stutter_filter=False,
-            calling_mode="classic",
+            calling_mode="aflp",
             plus_a_filter=False,
             short_allele_dominance=False,
             project_1bp_rescue=False,
+            description=(
+                "Use for dominant multi-band assays (AFLP, ISSR, RAPD). Scores every defined bin containing a "
+                "non-pull-up peak ≥ 50 RFU with no ploidy cap or stutter removal. Pair with 'Generate AFLP "
+                "Panel...' in Panel Manager and 'Binary 0/1 Matrix' in Export Studio."
+            ),
         ),
     ]
 
@@ -253,6 +290,7 @@ def analyse_traces(
     sizing: Optional[SizingResult] = None,
     offscale=None,
     marker_offsets: Optional[Dict[str, Tuple[float, float]]] = None,
+    sample_type: str = "Sample",
 ) -> SampleAnalysis:
     min_h_ref = min(method.min_height.values()) if method.min_height else 50.0
     sig = preprocess(
@@ -269,10 +307,13 @@ def analyse_traces(
             sizing.ladder_scans,
             sizing.ladder_sizes,
             method.sizing_method,
-            sizing.sq,
+            1.0 if sizing.sq_override else sizing.sq,
             sizing.manual,
             sizing.unmatched_sizes,
+            sq_override=sizing.sq_override,
         )
+    elif sizing.sq_override and sizing.sq < 1.0:
+        sizing.sq = 1.0
     n = sig.shape[1]
     if sizing.ok:
         cal = sizing.calibrator()
@@ -297,7 +338,7 @@ def analyse_traces(
     if panel is not None:
         for m in panel.markers:
             off = offsets.get(m.name, (0.0, 1.0))
-            res.calls[m.name] = call_marker(res, m, method, offset=off)
+            res.calls[m.name] = call_marker(res, m, method, offset=off, sample_type=sample_type)
     return res
 
 
@@ -441,6 +482,25 @@ def _call_marker_enhanced(
     return arr, supplementary
 
 
+def _apply_control_qc(mc: MarkerCall, m: Marker, method: AnalysisMethod, sample_type: str) -> MarkerCall:
+    """Apply automated Positive Control expected-allele & Negative Control contamination checks."""
+    stype = (sample_type or "Sample").strip().lower()
+    if stype == "negative control":
+        if mc.alleles:
+            mc.flags = sorted(set(mc.flags) | {"CC"})
+            mc.gq = gq_from_flags(mc.flags)
+    elif stype == "positive control" and m.control_alleles.strip():
+        exp = [tok for tok in re.split(r"[,;/\s]+", m.control_alleles.strip()) if tok]
+        if exp:
+            if len(exp) == 1 and method.ploidy >= 2:
+                exp = exp * 2
+            got = sorted(mc.allele_names(method.ploidy))
+            if got != sorted(exp):
+                mc.flags = sorted(set(mc.flags) | {"CM"})
+                mc.gq = gq_from_flags(mc.flags)
+    return mc
+
+
 def _finalize_marker_call(
     res: SampleAnalysis,
     m: Marker,
@@ -449,12 +509,14 @@ def _finalize_marker_call(
     eff_ps: np.ndarray,
     extra_xp: bool,
     pullup_in_range: bool,
+    sample_type: str = "Sample",
+    is_aflp: bool = False,
 ) -> MarkerCall:
     d = m.dye_index
     pt = res.peaks[d]
     mc = MarkerCall(m.name, m.dye)
     flags: List[str] = []
-    if extra_xp:
+    if extra_xp and not is_aflp:
         flags.append("XP")
     for i in keep:
         sz = float(eff_ps[i])
@@ -465,7 +527,7 @@ def _finalize_marker_call(
         mc.alleles.append(AlleleCall(name, sz, float(pt.height[i]), float(pt.area[i]), int(pt.scan[i])))
         if pt.saturated[i]:
             flags.append("SP")
-    if len(mc.alleles) == 2 and min(a.height for a in mc.alleles) < 0.5 * max(a.height for a in mc.alleles):
+    if not is_aflp and len(mc.alleles) == 2 and min(a.height for a in mc.alleles) < 0.5 * max(a.height for a in mc.alleles):
         flags.append("HB")
     thr = method.min_height.get(m.dye, 50)
     if any(a.height < 2 * thr for a in mc.alleles):
@@ -476,7 +538,7 @@ def _finalize_marker_call(
         flags.append("SQ")
     mc.flags = sorted(set(flags))
     mc.gq = gq_from_flags(mc.flags)
-    return mc
+    return _apply_control_qc(mc, m, method, sample_type)
 
 
 def call_marker(
@@ -484,6 +546,7 @@ def call_marker(
     m: Marker,
     method: AnalysisMethod,
     offset: Optional[Tuple[float, float]] = None,
+    sample_type: str = "Sample",
 ) -> MarkerCall:
     d = m.dye_index
     mc = MarkerCall(m.name, m.dye)
@@ -502,11 +565,31 @@ def call_marker(
     if len(sel) == 0:
         mc.flags = ["NC"] + (["SQ"] if res.sizing.sq < method.sq_low else []) + (["PU"] if pullup_in_range else [])
         mc.gq = 0.0
-        return mc
+        return _apply_control_qc(mc, m, method, sample_type)
+
+    # AFLP / Dominant presence-absence mode: score tallest peak per defined bin (no ploidy cap)
+    if method.calling_mode == "aflp":
+        if m.bins:
+            chosen_idxs: List[int] = []
+            for b in m.bins:
+                in_b = [int(i) for i in sel if b.contains(float(eff_ps[i]))]
+                if in_b:
+                    best_i = max(in_b, key=lambda idx: float(pt.height[idx]))
+                    if best_i not in chosen_idxs:
+                        chosen_idxs.append(best_i)
+            keep = np.array(chosen_idxs, dtype=int)
+        else:
+            keep = sel
+        if len(keep) == 0:
+            mc.flags = ["NC"] + (["SQ"] if res.sizing.sq < method.sq_low else [])
+            mc.gq = 0.0
+            return _apply_control_qc(mc, m, method, sample_type)
+        keep = keep[np.argsort(eff_ps[keep])]
+        return _finalize_marker_call(res, m, method, keep, eff_ps, False, pullup_in_range, sample_type, is_aflp=True)
 
     if method.calling_mode == "enhanced" and method.stutter_filter:
         keep, extra_xp = _call_marker_enhanced(pt, eff_ps, sel, m, method)
-        return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range)
+        return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range, sample_type)
 
     # Classic calling mode (simple single-step stutter filter + flat ratio)
     keep_list = []
@@ -528,7 +611,7 @@ def call_marker(
     extra_xp = len(keep) > method.ploidy
     keep = keep[np.argsort(-pt.height[keep])][: method.ploidy]
     keep = keep[np.argsort(eff_ps[keep])]
-    return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range)
+    return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range, sample_type)
 
 
 def apply_project_1bp_rescue(
@@ -678,3 +761,86 @@ def auto_bins(sizes: List[float], repeat: int, tol: float = 0.0, min_count: int 
         hw = float(max(0.4, tol, 2 * g.std(ddof=1) if len(g) > 2 else 0.0))
         out.append((f"{round(c)}", round(c, 2), round(hw, 2), len(g)))
     return out
+
+
+def generate_aflp_panel(
+    panel_name: str,
+    analyses: Sequence[SampleAnalysis],
+    dyes: Sequence[str] = ("blue",),
+    min_bp: float = 50.0,
+    max_bp: float = 500.0,
+    min_rfu: float = 50.0,
+    bin_half_width: float = 0.50,
+    min_samples: int = 2,
+    kit: str = "AFLP_Panels",
+) -> Panel:
+    """Algorithmically generate an AFLP dominant panel and bin set from pooled peaks across calibrated samples."""
+    panel = Panel(name=panel_name, kit=kit, binset=f"{panel_name}_Bins")
+    hw = max(0.15, float(bin_half_width))
+    gap_lim = 2.0 * hw
+    max_span = 2.4 * hw
+    min_n = max(1, int(min_samples))
+
+    for d_name in dyes:
+        if d_name not in DYE_COLOURS:
+            continue
+        d_idx = DYE_COLOURS.index(d_name)
+        pts: List[Tuple[float, int]] = []
+        for s_i, ana in enumerate(analyses):
+            if ana is None or not ana.sizing.ok or d_idx >= len(ana.peaks):
+                continue
+            pt = ana.peaks[d_idx]
+            ps = ana.peak_sizes[d_idx]
+            pu = ana.pullup[d_idx]
+            for j in range(len(pt)):
+                sz = float(ps[j])
+                if not np.isfinite(sz) or pu[j]:
+                    continue
+                if min_bp <= sz <= max_bp and float(pt.height[j]) >= min_rfu:
+                    pts.append((sz, s_i))
+        if not pts:
+            continue
+        pts.sort(key=lambda x: x[0])
+        clusters: List[List[Tuple[float, int]]] = [[pts[0]]]
+        for sz, s_i in pts[1:]:
+            cur = clusters[-1]
+            if (sz - cur[-1][0]) <= gap_lim and (sz - cur[0][0]) <= max_span:
+                cur.append((sz, s_i))
+            else:
+                clusters.append([(sz, s_i)])
+
+        bins: List[Bin] = []
+        used_names: Set[str] = set()
+        for cl in clusters:
+            n_distinct = len({s_i for _, s_i in cl})
+            if n_distinct < min_n:
+                continue
+            center = round(float(np.median([sz for sz, _ in cl])), 2)
+            # Prevent overlapping neighbouring bins by clamping half-width to half midpoint gap
+            b_name = f"{center:.1f}"
+            if b_name in used_names:
+                b_name = f"{center:.2f}"
+            used_names.add(b_name)
+            bins.append(Bin(name=b_name, size=center, left=round(hw, 2), right=round(hw, 2)))
+
+        # Resolve any slight bin boundary overlap cleanly
+        for k in range(len(bins) - 1):
+            gap = bins[k + 1].size - bins[k].size
+            if bins[k].right + bins[k + 1].left >= gap:
+                half_g = max(0.10, round(0.45 * gap, 2))
+                bins[k].right = min(bins[k].right, half_g)
+                bins[k + 1].left = min(bins[k + 1].left, half_g)
+
+        if bins:
+            panel.markers.append(
+                Marker(
+                    name=f"AFLP_{d_name.capitalize()}",
+                    dye=d_name,
+                    min_bp=round(float(min_bp), 2),
+                    max_bp=round(float(max_bp), 2),
+                    repeat=1,
+                    stutter_ratio=0.0,
+                    bins=bins,
+                )
+            )
+    return panel

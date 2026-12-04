@@ -36,7 +36,7 @@ from PySide6.QtGui import (
     QPixmap,
     QTextDocument,
 )
-from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrintPreviewDialog
+from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -67,12 +68,13 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..core.abif import AbifFile
 from ..core.analysis import MarkerCall
 from ..core.archive import Archive
 from ..core.panels import DYE_COLOURS, DYE_HEX
 from ..core.project import ProjectAnalyser
 from .common import app_icon
-from .theme import ui_font_family
+from .theme import current_preferences, is_dark_theme, save_preferences, ui_font_family
 
 COLOUR_PRESETS: Dict[str, Dict[str, str]] = {
     "Standard Capillary": dict(DYE_HEX),
@@ -131,6 +133,8 @@ class ExportStudioDialog(QDialog):
         self._ana_cache = {}
         self.colours: Dict[str, str] = dict(DYE_HEX)
         self.preview_page = 0
+        self._preview_zoom = 1.0
+        self._preview_page_count = 1
 
         proj_row = self.ar.con.execute("SELECT name FROM projects WHERE id=?", (pid,)).fetchone()
         self.proj_name = proj_row[0] if proj_row else "Project"
@@ -159,44 +163,62 @@ class ExportStudioDialog(QDialog):
         self.tabs.currentChanged.connect(lambda _: self.refresh_preview())
         split.addWidget(self.tabs)
 
-        # Right live preview pane
+        # Right all-pages live print preview pane
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(8, 0, 0, 0)
         rl.setSpacing(6)
 
         pbar = QHBoxLayout()
-        pbar.addWidget(QLabel("<b>Live Preview</b>"))
-        pbar.addStretch()
-        self.btn_prev = QPushButton("◀ Prev Page")
-        self.btn_prev.clicked.connect(lambda: self._step_page(-1))
-        self.lbl_page = QLabel("Page 1 / 1")
+        pbar.addWidget(QLabel("<b>Live Print Preview</b>"))
+        self.lbl_page = QLabel("1 page")
         self.lbl_page.setStyleSheet("color: #515154; padding: 0 8px;")
-        self.btn_next = QPushButton("Next Page ▶")
-        self.btn_next.clicked.connect(lambda: self._step_page(1))
-        pbar.addWidget(self.btn_prev)
         pbar.addWidget(self.lbl_page)
-        pbar.addWidget(self.btn_next)
+        pbar.addStretch()
+
+        self.btn_zoom_out = QPushButton("−")
+        self.btn_zoom_out.setFixedWidth(28)
+        self.btn_zoom_out.setToolTip("Zoom preview pages out")
+        self.btn_zoom_out.clicked.connect(lambda: self._set_preview_zoom(self._preview_zoom - 0.15))
+        self.lbl_zoom = QLabel("100%")
+        self.lbl_zoom.setStyleSheet("color: #515154; min-width: 40px;")
+        self.lbl_zoom.setAlignment(Qt.AlignCenter)
+        self.btn_zoom_in = QPushButton("+")
+        self.btn_zoom_in.setFixedWidth(28)
+        self.btn_zoom_in.setToolTip("Zoom preview pages in")
+        self.btn_zoom_in.clicked.connect(lambda: self._set_preview_zoom(self._preview_zoom + 0.15))
+        self.btn_zoom_fit = QPushButton("Reset Zoom")
+        self.btn_zoom_fit.setToolTip("Reset page preview zoom to 100%")
+        self.btn_zoom_fit.clicked.connect(lambda: self._set_preview_zoom(1.0))
+        pbar.addWidget(self.btn_zoom_out)
+        pbar.addWidget(self.lbl_zoom)
+        pbar.addWidget(self.btn_zoom_in)
+        pbar.addWidget(self.btn_zoom_fit)
         rl.addLayout(pbar)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet("QScrollArea { background-color: #DCDCE2; border: 1px solid #C7C7CC; border-radius: 6px; }")
-        self.preview_lbl = QLabel()
-        self.preview_lbl.setAlignment(Qt.AlignCenter)
-        self.preview_lbl.setContentsMargins(16, 16, 16, 16)
-        self.scroll.setWidget(self.preview_lbl)
+        bg_canvas = "#1E2028" if is_dark_theme() else "#DCDCE2"
+        bdr_canvas = "#353846" if is_dark_theme() else "#C7C7CC"
+        self.scroll.setStyleSheet(
+            f"QScrollArea {{ background-color: {bg_canvas}; border: 1px solid {bdr_canvas}; border-radius: 6px; }}"
+        )
+        self.preview_container = QWidget()
+        self.preview_container.setStyleSheet(f"background-color: {bg_canvas};")
+        self.preview_layout = QVBoxLayout(self.preview_container)
+        self.preview_layout.setContentsMargins(18, 16, 18, 22)
+        self.preview_layout.setSpacing(16)
+        self.preview_layout.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+        self.scroll.setWidget(self.preview_container)
         rl.addWidget(self.scroll, 1)
 
         # Universal bottom bar
         bot = QHBoxLayout()
-        b_print_prev = QPushButton("Print Preview...")
-        b_print_prev.clicked.connect(self.print_preview)
-        b_print = QPushButton("Print Directly...")
+        b_print = QPushButton("Print...")
+        b_print.setToolTip("Send all previewed pages directly to a system printer or macOS/Windows PDF printer")
         b_print.clicked.connect(self.print_direct)
         b_close = QPushButton("Close")
         b_close.clicked.connect(self.accept)
-        bot.addWidget(b_print_prev)
         bot.addWidget(b_print)
         bot.addStretch()
         bot.addWidget(b_close)
@@ -448,17 +470,28 @@ class ExportStudioDialog(QDialog):
         self.tbl_shape_cb.addItems([
             "Long Format (1 row per Sample × Marker)",
             "Wide Matrix (1 row per Sample × Marker Columns)",
+            "Binary 0/1 Matrix (AFLP Presence–Absence)",
         ])
+        self.tbl_shape_cb.setToolTip(
+            "Long: 1 row per Sample × Marker with full peak metrics; Wide: 1 row per sample for pop-gen tools; "
+            "Binary 0/1: Sample × Bin presence (1) / absence (0) matrix for AFLP/dominant markers"
+        )
+        self.tbl_shape_cb.currentIndexChanged.connect(self._on_table_shape_changed)
         tf.addRow("Table Layout:", self.tbl_shape_cb)
 
         p_row = QHBoxLayout()
         self.tbl_ploidy_sb = QSpinBox()
         self.tbl_ploidy_sb.setRange(1, 8)
         self.tbl_ploidy_sb.setValue(2)
+        self.tbl_ploidy_sb.setToolTip("Number of allele columns exported per marker (Long & Wide layouts)")
+        self.tbl_ploidy_sb.valueChanged.connect(self.refresh_preview)
         self.tbl_missing_cb = QComboBox()
         self.tbl_missing_cb.addItems(["(blank)", "0", "-9", "NA"])
+        self.tbl_missing_cb.setToolTip("Placeholder code written for missing / uncalled alleles")
+        self.tbl_missing_cb.currentIndexChanged.connect(self.refresh_preview)
         self.tbl_delim_cb = QComboBox()
         self.tbl_delim_cb.addItems(["Tab-Delimited (.txt / .tsv)", "Comma-Separated (.csv)", "Styled HTML Table (.html)"])
+        self.tbl_delim_cb.setToolTip("Output file format for the exported genotype table")
         p_row.addWidget(QLabel("Alleles:"))
         p_row.addWidget(self.tbl_ploidy_sb)
         p_row.addWidget(QLabel("Missing:"))
@@ -496,31 +529,48 @@ class ExportStudioDialog(QDialog):
         lay.setContentsMargins(12, 12, 12, 12)
         lay.setSpacing(10)
 
-        g_meta = QGroupBox("Analysis Report Metadata")
+        g_meta = QGroupBox("Analysis Report Metadata && Operator")
         mf = QFormLayout(g_meta)
+        prefs = current_preferences()
         self.rep_title = QLineEdit(f"Fragment Analysis Report — {self.proj_name}")
+        self.rep_title.setCursorPosition(0)
+        self.rep_title.setToolTip("Main document title printed at the top of the PDF/HTML report")
         self.rep_title.textChanged.connect(self.refresh_preview)
-        self.rep_author = QLineEdit()
-        self.rep_author.setPlaceholderText("Analyst / Laboratory name")
+        self.rep_author = QLineEdit(prefs.operator_name)
+        self.rep_author.setPlaceholderText("Operator / Analyst name (remembered for future reports)")
+        self.rep_author.setToolTip("User or operator who performed the scoring (saved automatically in preferences)")
+        self.rep_author.editingFinished.connect(self._persist_operator_fields)
         self.rep_author.textChanged.connect(self.refresh_preview)
+        self.rep_lab = QLineEdit(prefs.lab_name)
+        self.rep_lab.setPlaceholderText("Laboratory / Institute / Facility")
+        self.rep_lab.setToolTip("Laboratory or organization name included in the report header")
+        self.rep_lab.editingFinished.connect(self._persist_operator_fields)
+        self.rep_lab.textChanged.connect(self.refresh_preview)
         self.rep_notes = QPlainTextEdit()
-        self.rep_notes.setPlaceholderText("Optional run notes, QC remarks, or experimental summary...")
-        self.rep_notes.setMaximumHeight(75)
+        self.rep_notes.setPlaceholderText("Optional run notes, QC remarks, PCR/multiplex protocol notes, or experimental summary...")
+        self.rep_notes.setToolTip("Free-text notes box rendered directly below the report header")
+        self.rep_notes.setMaximumHeight(68)
         self.rep_notes.textChanged.connect(self.refresh_preview)
         mf.addRow("Document Title:", self.rep_title)
-        mf.addRow("Prepared By:", self.rep_author)
-        mf.addRow("Notes:", self.rep_notes)
+        mf.addRow("Operator / Analyst:", self.rep_author)
+        mf.addRow("Laboratory / Unit:", self.rep_lab)
+        mf.addRow("Run && QC Notes:", self.rep_notes)
         lay.addWidget(g_meta)
 
         g_sec = QGroupBox("Included Document Sections")
         sl = QVBoxLayout(g_sec)
-        self.sec_summary = QCheckBox("Project Overview & Quality Summary")
+        self.sec_summary = QCheckBox("Project Overview, Control QC && Quality Summary")
         self.sec_summary.setChecked(True)
-        self.sec_methods = QCheckBox("Analysis Methods, Size Standards & Marker Panel Specification")
+        self.sec_instrument = QCheckBox("Instrument, Capillary Run && Electrophoresis Provenance")
+        self.sec_instrument.setChecked(True)
+        self.sec_instrument.setToolTip(
+            "Automatically lists instruments, models, plates, run dates, dye sets, voltage, injection parameters, and oven temperature from the .fsa files"
+        )
+        self.sec_methods = QCheckBox("Analysis Methods, Marker Offsets, Size Standards && Panels")
         self.sec_methods.setChecked(True)
-        self.sec_samples = QCheckBox("Sample Inventory & Sizing Quality (SQ) Table")
+        self.sec_samples = QCheckBox("Sample Inventory && Sizing Quality (SQ) Table")
         self.sec_samples.setChecked(True)
-        self.sec_genotypes = QCheckBox("Genotype Calls Table (styled per 'Table & Files' tab)")
+        self.sec_genotypes = QCheckBox("Genotype Calls Table (styled per 'Table && Files' tab)")
         self.sec_genotypes.setChecked(True)
         self.sec_audit = QCheckBox("Audit Trail of Manual Scoring Edits")
         self.sec_audit.setChecked(True)
@@ -528,6 +578,7 @@ class ExportStudioDialog(QDialog):
         self.sec_plots.setChecked(True)
         for chk in (
             self.sec_summary,
+            self.sec_instrument,
             self.sec_methods,
             self.sec_samples,
             self.sec_genotypes,
@@ -562,12 +613,20 @@ class ExportStudioDialog(QDialog):
         self.xmin_sb.setEnabled(custom)
         self.xmax_sb.setEnabled(custom)
 
-    def _reset_and_preview(self):
-        self.preview_page = 0
+    def _on_table_shape_changed(self):
+        is_bin = self.tbl_shape_cb.currentIndex() == 2
+        self.tbl_ploidy_sb.setEnabled(not is_bin)
+        for c in (self.chk_sizes, self.chk_heights, self.chk_gq, self.chk_hist, self.chk_comm):
+            c.setEnabled(self.tbl_shape_cb.currentIndex() == 0)
         self.refresh_preview()
 
-    def _step_page(self, delta: int):
-        self.preview_page = max(0, self.preview_page + delta)
+    def _set_preview_zoom(self, zoom: float):
+        self._preview_zoom = max(0.5, min(1.8, round(float(zoom), 2)))
+        self.lbl_zoom.setText(f"{int(round(self._preview_zoom * 100))}%")
+        self.refresh_preview()
+
+    def _reset_and_preview(self):
+        self.preview_page = 0
         self.refresh_preview()
 
     def _apply_colour_preset(self, name: str):
@@ -955,39 +1014,168 @@ class ExportStudioDialog(QDialog):
                 return nice * mag
         return 10.0 * mag
 
-    # --------------------------------------------------------- Live Preview
-    def refresh_preview(self):
-        tab = self.tabs.currentIndex()
-        if tab == 0:
-            n_pages = self.plot_page_count()
-            self.preview_page = min(self.preview_page, n_pages - 1)
-            self.lbl_page.setText(f"Plot Page {self.preview_page + 1} / {n_pages}")
-            self.btn_prev.setEnabled(self.preview_page > 0)
-            self.btn_next.setEnabled(self.preview_page < n_pages - 1)
+    # --------------------------------------------------------- All-Pages Live Print Preview
+    def _clear_preview_sheets(self):
+        while self.preview_layout.count():
+            item = self.preview_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
-            w_mm, h_mm = PAGE_PRESETS[self.page_size_cb.currentText()]
-            scale_px_per_mm = 3.2
-            img = QImage(int(w_mm * scale_px_per_mm), int(h_mm * scale_px_per_mm), QImage.Format_ARGB32_Premultiplied)
-            p = QPainter(img)
-            self.render_plot_page(p, QRectF(0, 0, img.width(), img.height()), self.preview_page, dpi=scale_px_per_mm * 25.4)
-            p.end()
-            pm = QPixmap.fromImage(img)
-            pm.setDevicePixelRatio(1.5)
-            self.preview_lbl.setPixmap(pm)
-        else:
-            # Render clean document preview (first page of report/table)
-            self.lbl_page.setText("Document Preview")
-            self.btn_prev.setEnabled(False)
-            self.btn_next.setEnabled(False)
-            doc = QTextDocument()
-            doc.setHtml(self.build_report_html(embed_plots=False))
-            doc.setPageSize(QSize(760, 1040))
-            img = QImage(760, min(1100, max(540, int(doc.size().height()))), QImage.Format_ARGB32_Premultiplied)
+    def _add_preview_sheet(self, img: QImage, page_num: int, total_pages: int, dpr: float = 1.5):
+        disp_w = max(120, int(round(img.width() / dpr)))
+        disp_h = max(120, int(round(img.height() / dpr)))
+
+        sheet = QFrame(self.preview_container)
+        sheet.setFixedSize(disp_w + 2, disp_h + 2)
+        sheet.setStyleSheet(
+            "QFrame { background-color: #FFFFFF; border: 1px solid #AEAEB2; border-radius: 2px; }"
+        )
+        sl = QVBoxLayout(sheet)
+        sl.setContentsMargins(1, 1, 1, 1)
+        sl.setSpacing(0)
+
+        lbl_img = QLabel(sheet)
+        lbl_img.setFixedSize(disp_w, disp_h)
+        lbl_img.setAlignment(Qt.AlignCenter)
+        lbl_img.setStyleSheet("border: none; background: #FFFFFF;")
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(dpr)
+        lbl_img.setPixmap(pm)
+        sl.addWidget(lbl_img)
+
+        self.preview_layout.addWidget(sheet, 0, Qt.AlignHCenter)
+
+        cap = QLabel(f"Page {page_num} of {total_pages}", self.preview_container)
+        cap.setFixedHeight(16)
+        cap.setAlignment(Qt.AlignCenter)
+        cap.setStyleSheet(
+            f"color: {'#9EA3B0' if is_dark_theme() else '#515154'}; font-size: 10.5px; background: transparent;"
+        )
+        self.preview_layout.addWidget(cap, 0, Qt.AlignHCenter)
+
+    def _render_html_pages_to_images(
+        self, html_str: str, zoom: float = 1.0, dpr: float = 1.5, max_pages: int = 24
+    ) -> Tuple[List[QImage], int]:
+        # Fixed logical A4 content width so HTML tables wrap identically at every zoom level
+        log_w, log_h = 680.0, 960.0
+        margin_l = 32.0
+        doc = QTextDocument()
+        doc.setHtml(html_str)
+        doc.setPageSize(QSize(int(log_w), int(log_h)))
+        total = max(1, doc.pageCount())
+        n_show = min(total, max_pages)
+        # Map logical A4 sheet onto display width ~520 * zoom logical px (x dpr backing pixels)
+        fit_scale = (540.0 * zoom) / (log_w + 2.0 * margin_l)
+        px_scale = fit_scale * dpr
+        img_w = max(200, int(round((log_w + 2.0 * margin_l) * px_scale)))
+        img_h = max(260, int(round((log_h + 2.0 * margin_l) * px_scale)))
+        imgs: List[QImage] = []
+        for i in range(n_show):
+            img = QImage(img_w, img_h, QImage.Format_ARGB32_Premultiplied)
             img.fill(QColor("#FFFFFF"))
             p = QPainter(img)
-            doc.drawContents(p, QRectF(0, 0, img.width(), img.height()))
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setRenderHint(QPainter.TextAntialiasing, True)
+            p.scale(px_scale, px_scale)
+            p.translate(margin_l, margin_l - i * log_h)
+            clip = QRectF(0.0, i * log_h, log_w, log_h)
+            doc.drawContents(p, clip)
             p.end()
-            self.preview_lbl.setPixmap(QPixmap.fromImage(img))
+            imgs.append(img)
+        return imgs, total
+
+    def refresh_preview(self):
+        self._clear_preview_sheets()
+        tab = self.tabs.currentIndex()
+        max_live = 24
+        z = self._preview_zoom
+        dpr = 1.5
+
+        if tab == 0:
+            n_pages = self.plot_page_count()
+            self._preview_page_count = n_pages
+            w_mm, h_mm = PAGE_PRESETS[self.page_size_cb.currentText()]
+            scale_px_per_mm = 3.2 * z
+            px_w = max(200, int(w_mm * scale_px_per_mm))
+            px_h = max(160, int(h_mm * scale_px_per_mm))
+            dpi = scale_px_per_mm * 25.4
+            n_show = min(n_pages, max_live)
+            for pg_i in range(n_show):
+                img = QImage(px_w, px_h, QImage.Format_ARGB32_Premultiplied)
+                p = QPainter(img)
+                self.render_plot_page(p, QRectF(0, 0, px_w, px_h), pg_i, dpi=dpi)
+                p.end()
+                self._add_preview_sheet(img, pg_i + 1, n_pages, dpr=dpr)
+            if n_pages > max_live:
+                note = QLabel(f"Showing first {max_live} of {n_pages} pages (all {n_pages} pages will be exported/printed).")
+                note.setStyleSheet("color:#6E6E73; font-style:italic;")
+                self.preview_layout.addWidget(note, 0, Qt.AlignHCenter)
+            self.lbl_page.setText(f"{n_pages} plot page{'s' if n_pages != 1 else ''}")
+        elif tab == 1:
+            head, rows = self.build_genotype_matrix()
+            html_str = self._matrix_to_standalone_html(head, rows)
+            imgs, total = self._render_html_pages_to_images(html_str, zoom=z, dpr=dpr, max_pages=max_live)
+            self._preview_page_count = total
+            for idx, img in enumerate(imgs):
+                self._add_preview_sheet(img, idx + 1, total, dpr=dpr)
+            if total > max_live:
+                note = QLabel(f"Showing first {max_live} of {total} table pages (all rows will be exported/printed).")
+                note.setStyleSheet("color:#6E6E73; font-style:italic;")
+                self.preview_layout.addWidget(note, 0, Qt.AlignHCenter)
+            self.lbl_page.setText(f"{total} table page{'s' if total != 1 else ''} · {len(rows):,} rows")
+        else:
+            # Full Analysis Report: paginated text sections + appended electropherogram pages
+            has_text = any(
+                c.isChecked()
+                for c in (
+                    self.sec_summary,
+                    self.sec_instrument,
+                    self.sec_methods,
+                    self.sec_samples,
+                    self.sec_genotypes,
+                    self.sec_audit,
+                )
+            )
+            doc_imgs: List[QImage] = []
+            n_doc = 0
+            if has_text:
+                doc_imgs, n_doc = self._render_html_pages_to_images(
+                    self.build_report_html(embed_plots=False), zoom=z, dpr=dpr, max_pages=max_live
+                )
+            n_plot = self.plot_page_count() if self.sec_plots.isChecked() else 0
+            total_pages = max(1, n_doc + n_plot)
+            self._preview_page_count = total_pages
+
+            rendered = 0
+            for idx, img in enumerate(doc_imgs):
+                self._add_preview_sheet(img, idx + 1, total_pages, dpr=dpr)
+                rendered += 1
+
+            if n_plot > 0 and rendered < max_live:
+                w_mm, h_mm = PAGE_PRESETS[self.page_size_cb.currentText()]
+                scale_px_per_mm = 3.2 * z
+                px_w = max(200, int(w_mm * scale_px_per_mm))
+                px_h = max(160, int(h_mm * scale_px_per_mm))
+                dpi = scale_px_per_mm * 25.4
+                for pg_i in range(min(n_plot, max_live - rendered)):
+                    img = QImage(px_w, px_h, QImage.Format_ARGB32_Premultiplied)
+                    p = QPainter(img)
+                    self.render_plot_page(p, QRectF(0, 0, px_w, px_h), pg_i, dpi=dpi)
+                    p.end()
+                    self._add_preview_sheet(img, n_doc + pg_i + 1, total_pages, dpr=dpr)
+                    rendered += 1
+
+            if total_pages > rendered:
+                note = QLabel(
+                    f"Showing first {rendered} of {total_pages} report pages (all {total_pages} pages will be exported/printed)."
+                )
+                note.setStyleSheet("color:#6E6E73; font-style:italic;")
+                self.preview_layout.addWidget(note, 0, Qt.AlignHCenter)
+            self.lbl_page.setText(f"{total_pages} report page{'s' if total_pages != 1 else ''}")
+        self.preview_container.adjustSize()
 
     # --------------------------------------------------- Plot File Export
     def export_plots_file(self):
@@ -1017,15 +1205,22 @@ class ExportStudioDialog(QDialog):
             path, _ = QFileDialog.getSaveFileName(self, "Export Plots SVG", f"{self.proj_name}_plots.svg", "SVG (*.svg)")
             if not path:
                 return
-            gen = QSvgGenerator()
-            gen.setFileName(path)
             px_w, px_h = int(w_mm / 25.4 * 96), int(h_mm / 25.4 * 96)
-            gen.setSize(QSize(px_w, px_h))
-            gen.setViewBox(QRectF(0, 0, px_w, px_h))
-            p = QPainter(gen)
-            self.render_plot_page(p, QRectF(0, 0, px_w, px_h), self.preview_page, dpi=96.0)
-            p.end()
-            QMessageBox.information(self, "SVG Exported", f"Saved vector SVG (page {self.preview_page + 1}) to:\n{path}")
+            base, cur_ext = os.path.splitext(path)
+            if not cur_ext:
+                cur_ext = ".svg"
+            written = []
+            for pg_i in range(n_pages):
+                out_p = f"{base}_page{pg_i + 1}{cur_ext}" if n_pages > 1 else f"{base}{cur_ext}"
+                gen = QSvgGenerator()
+                gen.setFileName(out_p)
+                gen.setSize(QSize(px_w, px_h))
+                gen.setViewBox(QRectF(0, 0, px_w, px_h))
+                p = QPainter(gen)
+                self.render_plot_page(p, QRectF(0, 0, px_w, px_h), pg_i, dpi=96.0)
+                p.end()
+                written.append(out_p)
+            QMessageBox.information(self, "SVG Exported", f"Saved {len(written)} vector SVG file(s):\n" + "\n".join(written[:6]))
             return
 
         ext = "png" if "PNG" in fmt_txt else ("tiff" if "TIFF" in fmt_txt else "jpg")
@@ -1078,7 +1273,9 @@ class ExportStudioDialog(QDialog):
         sids = [r["sample_id"] for r, _ in items]
         ploidy = self.tbl_ploidy_sb.value()
         miss = "" if self.tbl_missing_cb.currentIndex() == 0 else self.tbl_missing_cb.currentText()
-        wide = self.tbl_shape_cb.currentIndex() == 1
+        shape_idx = self.tbl_shape_cb.currentIndex()
+        wide = shape_idx == 1
+        binary_aflp = shape_idx == 2
 
         calls_by_sid: Dict[int, Dict[str, dict]] = {sid: {} for sid in sids}
         markers_order = []
@@ -1092,6 +1289,53 @@ class ExportStudioDialog(QDialog):
             calls_by_sid[sid][r["marker"]] = d
             if r["marker"] not in markers_order:
                 markers_order.append(r["marker"])
+
+        if binary_aflp:
+            # Build canonical (marker, allele_name) columns from panel bins + any extra called alleles
+            bin_cols: List[Tuple[str, str]] = []
+            seen_cols = set()
+            panels_db = self.ar.panels()
+            for r, _ in items:
+                p = panels_db.get(r.get("panel") or "")
+                if not p:
+                    continue
+                for mk in p.markers:
+                    for b in mk.bins:
+                        key = (mk.name, b.name)
+                        if key not in seen_cols:
+                            seen_cols.add(key)
+                            bin_cols.append(key)
+            for m in markers_order:
+                extras = sorted(
+                    {
+                        a["allele"]
+                        for sid in sids
+                        if m in calls_by_sid[sid]
+                        for a in calls_by_sid[sid][m].get("alleles", [])
+                        if a.get("allele") and a.get("allele") != "?"
+                    }
+                )
+                for al_name in extras:
+                    key = (m, al_name)
+                    if key not in seen_cols:
+                        seen_cols.add(key)
+                        bin_cols.append(key)
+
+            head = ["Export Label", "Sample File", "Sample Name", "Status", "SQ"] + [
+                f"{m}_{al}" for m, al in bin_cols
+            ]
+            rows_out = []
+            for r, lbl in items:
+                sid = r["sample_id"]
+                sz = json.loads(r["sizing_json"]) if r.get("sizing_json") else None
+                sq_s = f"{sz['sq']:.2f}" if sz else ""
+                line = [lbl, r["file_name"], r.get("sample_name") or "", r.get("status") or "", sq_s]
+                for m, al_name in bin_cols:
+                    c = calls_by_sid[sid].get(m)
+                    called = {a["allele"] for a in c.get("alleles", [])} if c else set()
+                    line.append("1" if al_name in called else "0")
+                rows_out.append(line)
+            return head, rows_out
 
         if wide:
             head = ["Export Label", "Sample File", "Sample Name", "Status", "SQ"]
@@ -1203,47 +1447,159 @@ class ExportStudioDialog(QDialog):
         )
 
     # ------------------------------------------ Full Analysis Report Builder
+    def _persist_operator_fields(self):
+        p = current_preferences()
+        op = self.rep_author.text().strip()
+        lb = self.rep_lab.text().strip()
+        if op != p.operator_name or lb != p.lab_name:
+            p.operator_name = op
+            p.lab_name = lb
+            save_preferences(p)
+
+    def _collect_run_provenance(self, items: List[Tuple[dict, str]]) -> List[dict]:
+        """Extract instrument, capillary run, dye set, and electrophoresis parameters from included .fsa files."""
+        grouped: Dict[Tuple[str, str, str], dict] = {}
+        for r, _ in items:
+            inst = r.get("instrument") or "Unknown"
+            run_n = r.get("run_name") or "—"
+            plate = r.get("container") or "—"
+            key = (inst, run_n, plate)
+            entry = grouped.get(key)
+            if entry is None:
+                entry = {
+                    "instrument": inst,
+                    "model": "",
+                    "run_name": run_n,
+                    "plate": plate,
+                    "dates": [],
+                    "dye_sets": set(),
+                    "epvt": set(),
+                    "invt": set(),
+                    "insc": set(),
+                    "tmpr": set(),
+                    "sver": set(),
+                    "n_samples": 0,
+                }
+                grouped[key] = entry
+            entry["n_samples"] += 1
+            if r.get("run_start"):
+                entry["dates"].append(str(r["run_start"]).replace("T", " "))
+            p_path = r.get("path") or ""
+            if p_path and os.path.exists(p_path):
+                try:
+                    af = AbifFile(p_path)
+                    if not entry["model"]:
+                        entry["model"] = str(af.get("MODL", 1) or "")
+                    ds = str(af.get("DySN", 1) or "")
+                    if ds:
+                        entry["dye_sets"].add(ds)
+                    if isinstance(af.get("EPVt", 1), (int, float)):
+                        entry["epvt"].add(f"{int(af.get('EPVt', 1)):,} V")
+                    if isinstance(af.get("InVt", 1), (int, float)):
+                        entry["invt"].add(f"{int(af.get('InVt', 1)):,} V")
+                    if isinstance(af.get("InSc", 1), (int, float)):
+                        entry["insc"].add(f"{af.get('InSc', 1)} s")
+                    if isinstance(af.get("Tmpr", 1), (int, float)):
+                        entry["tmpr"].add(f"{af.get('Tmpr', 1)} °C")
+                    sv = str(af.get("SVER", 1) or "")
+                    if sv:
+                        entry["sver"].add(sv)
+                except Exception:
+                    pass
+        return list(grouped.values())
+
     def build_report_html(self, embed_plots: bool = False) -> str:
         items = self.active_samples_and_labels()
         now_s = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
         title = _html.escape(self.rep_title.text().strip() or f"Analysis Report — {self.proj_name}")
         author = _html.escape(self.rep_author.text().strip())
+        lab = _html.escape(self.rep_lab.text().strip())
         notes = _html.escape(self.rep_notes.toPlainText().strip()).replace("\n", "<br>")
+
+        meta_bits = [f"Generated by <b>FragmentMapper {__version__}</b>", now_s]
+        if author:
+            meta_bits.append(f"Operator: <b>{author}</b>")
+        if lab:
+            meta_bits.append(f"Laboratory: <b>{lab}</b>")
 
         parts = [
             "<!DOCTYPE html><html><head><meta charset='utf-8'><style>",
-            "body { font-family: -apple-system, 'Helvetica Neue', 'Segoe UI', sans-serif; color: #1D1D1F; font-size: 9.5pt; line-height: 1.4; }",
-            "h1 { font-size: 16pt; margin: 0 0 4px 0; color: #1D1D1F; }",
-            "h2 { font-size: 11.5pt; margin: 16px 0 6px 0; padding-bottom: 3px; border-bottom: 1px solid #C7C7CC; color: #2C2C2E; }",
-            ".meta { color: #6E6E73; font-size: 8.5pt; margin-bottom: 12px; }",
-            ".notes { background: #F5F5F7; border: 1px solid #D2D2D7; padding: 8px 10px; margin-bottom: 12px; }",
-            "table { border-collapse: collapse; width: 100%; font-size: 8.2pt; margin-bottom: 12px; }",
+            "body { font-family: -apple-system, 'Helvetica Neue', 'Segoe UI', sans-serif; color: #1D1D1F; font-size: 9.2pt; line-height: 1.4; }",
+            "h1 { font-size: 15.5pt; margin: 0 0 4px 0; color: #1D1D1F; }",
+            "h2 { font-size: 11pt; margin: 15px 0 6px 0; padding-bottom: 3px; border-bottom: 1px solid #C7C7CC; color: #2C2C2E; }",
+            ".meta { color: #515154; font-size: 8.5pt; margin-bottom: 10px; }",
+            ".notes { background: #F5F5F7; border: 1px solid #D2D2D7; padding: 7px 10px; margin-bottom: 10px; }",
+            "table { border-collapse: collapse; width: 100%; font-size: 8pt; margin-bottom: 11px; }",
             "th { background-color: #F2F2F5; color: #3A3A3C; font-weight: 600; text-align: left; padding: 4px 6px; border-bottom: 1px solid #C7C7CC; }",
             "td { padding: 3.5px 6px; border-bottom: 1px solid #EBEBEF; }",
             "</style></head><body>",
             f"<h1>{title}</h1>",
-            f"<div class='meta'>Generated by FragmentMapper {__version__} &nbsp;&middot;&nbsp; {now_s}"
-            + (f" &nbsp;&middot;&nbsp; Analyst: <b>{author}</b>" if author else "")
-            + "</div>",
+            f"<div class='meta'>{' &nbsp;&middot;&nbsp; '.join(meta_bits)}</div>",
         ]
         if notes:
             parts.append(f"<div class='notes'>{notes}</div>")
 
+        sec_num = 0
         if self.sec_summary.isChecked():
+            sec_num += 1
             n_pass = sum(1 for r, _ in items if r.get("status") == "pass")
-            calls = [c for c in self.ar.project_calls(self.pid) if c["sample_id"] in {r["sample_id"] for r, _ in items}]
+            n_rev = sum(1 for r, _ in items if r.get("reviewed"))
+            sids_inc = {r["sample_id"] for r, _ in items}
+            calls = [c for c in self.ar.project_calls(self.pid) if c["sample_id"] in sids_inc]
             n_ed = sum(1 for c in calls if c["edited"])
             n_fl = sum(1 for c in calls if (c["gq"] or 0) < 0.75)
-            parts.append("<h2>1. Project Summary</h2>")
+            n_ctrl_cc = sum(1 for c in calls if "CC" in (c["flags"] or ""))
+            n_ctrl_cm = sum(1 for c in calls if "CM" in (c["flags"] or ""))
+            ctrl_txt = (
+                f"{n_ctrl_cc} contam / {n_ctrl_cm} mismatch"
+                if (n_ctrl_cc or n_ctrl_cm)
+                else "Clean"
+            )
+            parts.append(f"<h2>{sec_num}. Project Overview &amp; Quality Summary</h2>")
             parts.append(
-                f"<table><tr><th>Project</th><th>Samples Included</th><th>Sizing Pass</th>"
-                f"<th>Total Locus Calls</th><th>Flagged Calls</th><th>Manual Edits</th></tr>"
+                "<table><tr><th>Project</th><th>Samples</th><th>Sizing Pass</th><th>Reviewed</th>"
+                "<th>Locus Calls</th><th>Flagged (GQ&lt;0.75)</th><th>Manual Edits</th><th>Control QC</th></tr>"
                 f"<tr><td>{_html.escape(self.proj_name)}</td><td>{len(items)}</td><td>{n_pass}/{len(items)}</td>"
-                f"<td>{len(calls)}</td><td>{n_fl}</td><td>{n_ed}</td></tr></table>"
+                f"<td>{n_rev}/{len(items)}</td><td>{len(calls)}</td><td>{n_fl}</td><td>{n_ed}</td>"
+                f"<td>{ctrl_txt}</td></tr></table>"
+            )
+
+        if self.sec_instrument.isChecked():
+            sec_num += 1
+            prov = self._collect_run_provenance(items)
+            parts.append(f"<h2>{sec_num}. Instrument &amp; Capillary Run Provenance</h2>")
+            prows = []
+            for pv in prov:
+                inst_s = f"{pv['instrument']}" + (f" ({pv['model']})" if pv["model"] else "")
+                d_lo = min(pv["dates"]) if pv["dates"] else "—"
+                d_hi = max(pv["dates"]) if pv["dates"] else ""
+                d_rng = d_lo if (not d_hi or d_lo[:10] == d_hi[:10]) else f"{d_lo[:10]} – {d_hi[:10]}"
+                run_params = " · ".join(
+                    x
+                    for x in (
+                        "/".join(sorted(pv["epvt"])),
+                        ("Inj " + "/".join(sorted(pv["invt"])) + " " + "/".join(sorted(pv["insc"]))).strip()
+                        if (pv["invt"] or pv["insc"])
+                        else "",
+                        "/".join(sorted(pv["tmpr"])),
+                    )
+                    if x
+                ) or "—"
+                prows.append(
+                    f"<tr><td><b>{_html.escape(inst_s)}</b></td><td>{_html.escape(pv['run_name'])}</td>"
+                    f"<td>{_html.escape(pv['plate'])}</td><td>{_html.escape(d_rng)}</td>"
+                    f"<td>{_html.escape(', '.join(sorted(pv['dye_sets'])) or '—')}</td>"
+                    f"<td>{_html.escape(run_params)}</td><td>{pv['n_samples']}</td></tr>"
+                )
+            parts.append(
+                "<table><tr><th>Instrument / Model</th><th>Run Name</th><th>Plate / Container</th>"
+                "<th>Run Date</th><th>Dye Set</th><th>Run / Injection / Oven</th><th>Samples</th></tr>"
+                f"{''.join(prows)}</table>"
             )
 
         if self.sec_methods.isChecked():
-            parts.append("<h2>2. Analysis Methods, Size Standards &amp; Marker Panels</h2>")
+            sec_num += 1
+            parts.append(f"<h2>{sec_num}. Analysis Methods, Mobility Offsets, Size Standards &amp; Panels</h2>")
             used_methods = sorted({r.get("method") or "" for r, _ in items if r.get("method")})
             used_stds = sorted({r.get("size_standard") or "" for r, _ in items if r.get("size_standard")})
             used_panels = sorted({r.get("panel") or "" for r, _ in items if r.get("panel")})
@@ -1254,10 +1610,23 @@ class ExportStudioDialog(QDialog):
                 if m:
                     parts.append(
                         f"<p><b>Method — {_html.escape(m.name)}:</b> Sizing: <code>{m.sizing_method}</code>, "
-                        f"Ploidy: {m.ploidy}, Baseline window: {m.baseline_window} scans, Smoothing: {m.smoothing}, "
-                        f"Stutter filter: {'On' if m.stutter_filter else 'Off'} (default {m.stutter_default:.2f}), "
-                        f"Min het ratio: {m.min_het_ratio:.2f}, Pull-up ratio: {m.pullup_ratio:.2f}.</p>"
+                        f"Baseline: <code>{m.baseline_method}</code> (win {m.baseline_window}), Smoothing: {m.smoothing}, "
+                        f"Calling: <code>{m.calling_mode}</code> (ploidy {m.ploidy}, het ≥ {m.min_het_ratio:.2f}, "
+                        f"plus-A: {'On' if m.plus_a_filter else 'Off'}, short-allele rescue: {'On' if m.short_allele_dominance else 'Off'}, "
+                        f"1-bp rescue: {'On' if m.project_1bp_rescue else 'Off'}), "
+                        f"Crosstalk: <code>{m.crosstalk_mode}</code> (ratio {m.pullup_ratio:.2f}), "
+                        f"SQ/GQ pass ≥ {m.sq_pass:.2f}/{m.gq_pass:.2f}.</p>"
                     )
+            offsets = self.ar.project_marker_offsets(self.pid)
+            if offsets:
+                orows = "".join(
+                    f"<tr><td><b>{_html.escape(mk)}</b></td><td>{a:+.3f} bp</td><td>{b:.5f}</td></tr>"
+                    for mk, (a, b) in sorted(offsets.items())
+                )
+                parts.append(
+                    "<p><b>Per-Project Marker Mobility Offsets (y = a + b·x):</b></p>"
+                    f"<table><tr><th>Marker</th><th>Shift (a)</th><th>Slope (b)</th></tr>{orows}</table>"
+                )
             stds_db = self.ar.size_standards()
             for sname in used_stds:
                 st = stds_db.get(sname)
@@ -1272,35 +1641,40 @@ class ExportStudioDialog(QDialog):
                     mrows = "".join(
                         f"<tr><td><b>{_html.escape(mk.name)}</b></td><td>{mk.dye}</td>"
                         f"<td>{mk.min_bp:.1f}–{mk.max_bp:.1f} bp</td><td>{mk.repeat} bp</td>"
-                        f"<td>{mk.stutter_ratio:.2f}</td><td>{len(mk.bins)}</td></tr>"
+                        f"<td>{mk.stutter_ratio:.2f}</td><td>{len(mk.bins)}</td>"
+                        f"<td>{_html.escape(mk.control_alleles or '—')}</td></tr>"
                         for mk in p.markers
                     )
                     parts.append(
                         f"<p><b>Panel — {_html.escape(p.name)}</b> (Kit: {_html.escape(p.kit or '—')})</p>"
                         "<table><tr><th>Marker</th><th>Dye</th><th>Range</th><th>Repeat</th>"
-                        f"<th>Stutter</th><th>Bins</th></tr>{mrows}</table>"
+                        f"<th>Stutter</th><th>Bins</th><th>Control Alleles</th></tr>{mrows}</table>"
                     )
 
         if self.sec_samples.isChecked():
-            parts.append("<h2>3. Sample Inventory &amp; Sizing Quality</h2>")
+            sec_num += 1
+            parts.append(f"<h2>{sec_num}. Sample Inventory &amp; Sizing Quality</h2>")
             srows = []
             for r, lbl in items:
                 sz = json.loads(r["sizing_json"]) if r.get("sizing_json") else None
-                sq = f"{sz['sq']:.2f}" if sz else "—"
+                sq = (f"{sz['sq']:.2f}" + (" (Ovr)" if sz.get("sq_override") else "")) if sz else "—"
                 n_m = str(len(sz["ladder_scans"])) if sz else "—"
                 srows.append(
                     f"<tr><td><b>{_html.escape(lbl)}</b></td><td>{_html.escape(r['file_name'])}</td>"
+                    f"<td>{_html.escape(r.get('well') or '—')}</td>"
                     f"<td>{_html.escape(r.get('sample_type') or '')}</td><td>{_html.escape(r.get('panel') or '')}</td>"
                     f"<td>{_html.escape(r.get('size_standard') or '')}</td><td>{n_m}</td><td>{sq}</td>"
-                    f"<td>{_html.escape((r.get('status') or '').capitalize())}</td></tr>"
+                    f"<td>{_html.escape((r.get('status') or '').capitalize())}</td>"
+                    f"<td>{'✓' if r.get('reviewed') else ''}</td></tr>"
                 )
             parts.append(
-                "<table><tr><th>Label</th><th>File</th><th>Type</th><th>Panel</th>"
-                f"<th>Size Standard</th><th>Matched</th><th>SQ</th><th>Status</th></tr>{''.join(srows)}</table>"
+                "<table><tr><th>Label</th><th>File</th><th>Well</th><th>Type</th><th>Panel</th>"
+                f"<th>Size Standard</th><th>Matched</th><th>SQ</th><th>Status</th><th>Rev</th></tr>{''.join(srows)}</table>"
             )
 
         if self.sec_genotypes.isChecked():
-            parts.append("<h2>4. Genotype Table</h2>")
+            sec_num += 1
+            parts.append(f"<h2>{sec_num}. Genotype Table</h2>")
             head, rows = self.build_genotype_matrix()
             ths = "".join(f"<th>{_html.escape(h)}</th>" for h in head)
             trs = "".join(
@@ -1312,7 +1686,8 @@ class ExportStudioDialog(QDialog):
         if self.sec_audit.isChecked():
             edits = self.ar.edits(self.pid, limit=250)
             if edits:
-                parts.append("<h2>5. Manual Scoring Audit Trail</h2>")
+                sec_num += 1
+                parts.append(f"<h2>{sec_num}. Manual Scoring Audit Trail</h2>")
                 erows = "".join(
                     f"<tr><td>{_html.escape(e['ts'] or '')}</td><td>{_html.escape(e['user'] or '')}</td>"
                     f"<td>{_html.escape(e['file_name'] or '')}</td><td>{_html.escape(e['marker'] or '')}</td>"
@@ -1357,7 +1732,14 @@ class ExportStudioDialog(QDialog):
         """Print formatted text sections + optional vector electropherogram pages onto QPdfWriter or QPrinter."""
         has_text_sections = any(
             c.isChecked()
-            for c in (self.sec_summary, self.sec_methods, self.sec_samples, self.sec_genotypes, self.sec_audit)
+            for c in (
+                self.sec_summary,
+                self.sec_instrument,
+                self.sec_methods,
+                self.sec_samples,
+                self.sec_genotypes,
+                self.sec_audit,
+            )
         )
         include_plots = self.sec_plots.isChecked()
         only_plots_tab = self.tabs.currentIndex() == 0
@@ -1420,13 +1802,6 @@ class ExportStudioDialog(QDialog):
             w_mm, h_mm = PAGE_PRESETS[self.page_size_cb.currentText()]
             printer.setPageOrientation(QPageLayout.Landscape if w_mm > h_mm else QPageLayout.Portrait)
         return printer
-
-    def print_preview(self):
-        printer = self._configure_printer()
-        dlg = QPrintPreviewDialog(printer, self)
-        dlg.resize(1020, 780)
-        dlg.paintRequested.connect(lambda pr: self._render_report_to_paged_device(pr, float(pr.resolution())))
-        dlg.exec()
 
     def print_direct(self):
         printer = self._configure_printer()

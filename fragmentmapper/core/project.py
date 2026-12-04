@@ -60,6 +60,7 @@ class ProjectAnalyser:
             sizing,
             offscale,
             marker_offsets=offsets,
+            sample_type=row["sample_type"] or "Sample",
         )
         if persist:
             status = quality_class(res.sizing.sq, method.sq_pass, method.sq_low)

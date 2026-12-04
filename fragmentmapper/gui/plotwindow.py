@@ -12,6 +12,8 @@ import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIntValidator, QKeySequence, QPen, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -32,6 +35,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
     QToolBar,
     QToolButton,
     QVBoxLayout,
@@ -260,6 +265,19 @@ class EditMarkerOffsetCommand(QUndoCommand):
         self._apply(self.old_off)
 
 
+class _NumTableItem(QTableWidgetItem):
+    """Table item that sorts numerically using a stored float value."""
+
+    def __init__(self, text: str, num: float):
+        super().__init__(text)
+        self._num = float(num)
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if isinstance(other, _NumTableItem):
+            return self._num < other._num
+        return super().__lt__(other)
+
+
 # ------------------------------------------------------- graphics items
 class OverlayRegionsItem(pg.GraphicsObject):
     """Fast batched renderer for allele bins and top marker range bars."""
@@ -448,6 +466,11 @@ class PlotWindow(QMainWindow):
         self._check_timer.setInterval(25)
         self._check_timer.timeout.connect(lambda: self.show_page(0, preserve_x=True))
 
+        self._pt_timer = QTimer(self)
+        self._pt_timer.setSingleShot(True)
+        self._pt_timer.setInterval(75)
+        self._pt_timer.timeout.connect(self._refresh_peak_table)
+
         self.an.reload_library()
         self.setWindowTitle(f"Samples Plot — {len(rows)} sample(s)")
         self.setWindowIcon(app_icon())
@@ -616,6 +639,28 @@ class PlotWindow(QMainWindow):
         self.act_autoy.triggered.connect(self.auto_fit_y)
         tb2.addAction(self.act_autoy)
 
+        self.uniform_y_chk = QCheckBox("Uniform Y")
+        self.uniform_y_chk.setChecked(False)
+        self.uniform_y_chk.setToolTip("Lock identical Y-axis (RFU) scale across all panes on the current page")
+        self.uniform_y_chk.toggled.connect(lambda _: self.auto_fit_y())
+        tb2.addWidget(self.uniform_y_chk)
+
+        self.act_zoom_to = QAction("Zoom To...", self)
+        self.act_zoom_to.setShortcut("Ctrl+Shift+G")
+        self.act_zoom_to.setToolTip("Zoom to an exact X (bp) and optional Y (RFU) range (Ctrl+Shift+G)")
+        self.act_zoom_to.triggered.connect(self.zoom_to_dialog)
+        self.addAction(self.act_zoom_to)
+
+        self.peak_table_btn = QToolButton()
+        self.peak_table_btn.setText("Peak Table")
+        self.peak_table_btn.setCheckable(True)
+        self.peak_table_btn.setChecked(False)
+        self.peak_table_btn.setToolTip(
+            "Toggle collapsible Peak / Sizing Table below the trace (essential for sizing-only runs and exact peak metrics)"
+        )
+        self.peak_table_btn.toggled.connect(self._toggle_peak_drawer)
+        tb2.addWidget(self.peak_table_btn)
+
         tb2.addWidget(QLabel("Labels:"))
         self.label_cb = QComboBox()
         self.label_cb.addItems(LABEL_MODES)
@@ -759,8 +804,57 @@ class PlotWindow(QMainWindow):
         self.plot_scroll.setFrameShape(QFrame.NoFrame)
         self.plot_scroll.setWidget(self.glw)
 
+        # Collapsible Peak / Sizing Table drawer below the trace panes
+        self.peak_drawer = QWidget()
+        pdl = QVBoxLayout(self.peak_drawer)
+        pdl.setContentsMargins(8, 4, 8, 6)
+        pdl.setSpacing(4)
+        pd_hdr = QHBoxLayout()
+        pd_hdr.setSpacing(10)
+        lbl_pt = QLabel("PEAK / SIZING TABLE")
+        lbl_pt.setObjectName("SidebarTitle")
+        pd_hdr.addWidget(lbl_pt)
+        self.peak_in_view_chk = QCheckBox("Only peaks in current X window")
+        self.peak_in_view_chk.setChecked(True)
+        self.peak_in_view_chk.toggled.connect(lambda _: self._refresh_peak_table())
+        pd_hdr.addWidget(self.peak_in_view_chk)
+        self.peak_called_only_chk = QCheckBox("Called alleles only")
+        self.peak_called_only_chk.setChecked(False)
+        self.peak_called_only_chk.toggled.connect(lambda _: self._refresh_peak_table())
+        pd_hdr.addWidget(self.peak_called_only_chk)
+        pd_hdr.addStretch()
+        self.peak_count_lbl = QLabel("0 peaks")
+        self.peak_count_lbl.setStyleSheet("color:#6E6E73; font-size:11px;")
+        pd_hdr.addWidget(self.peak_count_lbl)
+        b_copy_pt = QPushButton("Copy Table (TSV)")
+        b_copy_pt.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        b_copy_pt.clicked.connect(self._copy_peak_table)
+        pd_hdr.addWidget(b_copy_pt)
+        pdl.addLayout(pd_hdr)
+
+        self.peak_table = QTableWidget(0, 9)
+        self.peak_table.setHorizontalHeaderLabels(
+            ["Sample", "Dye", "Marker", "Allele", "Size (bp)", "Height (RFU)", "Area", "Scan", "Flags"]
+        )
+        self.peak_table.setAlternatingRowColors(True)
+        self.peak_table.verticalHeader().setDefaultSectionSize(22)
+        self.peak_table.verticalHeader().setVisible(False)
+        self.peak_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.peak_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.peak_table.setSortingEnabled(True)
+        self.peak_table.horizontalHeader().setStretchLastSection(True)
+        self.peak_table.cellClicked.connect(self._on_peak_table_row_clicked)
+        pdl.addWidget(self.peak_table, 1)
+        self.peak_drawer.setVisible(False)
+
+        self.right_split = QSplitter(Qt.Vertical)
+        self.right_split.addWidget(self.plot_scroll)
+        self.right_split.addWidget(self.peak_drawer)
+        self.right_split.setStretchFactor(0, 3)
+        self.right_split.setStretchFactor(1, 1)
+
         split.addWidget(sidebar)
-        split.addWidget(self.plot_scroll)
+        split.addWidget(self.right_split)
         split.setStretchFactor(1, 1)
         self.setCentralWidget(split)
         self.status = self.statusBar()
@@ -1103,6 +1197,10 @@ class PlotWindow(QMainWindow):
         self.pullup_chk.setChecked(True)
         self.pullup_chk.blockSignals(False)
 
+        self.uniform_y_chk.blockSignals(True)
+        self.uniform_y_chk.setChecked(False)
+        self.uniform_y_chk.blockSignals(False)
+
         self.zoom_btn.blockSignals(True)
         self.pan_btn.blockSignals(True)
         self.zoom_btn.setChecked(prefs.default_drag_mode != "Pan")
@@ -1307,7 +1405,8 @@ class PlotWindow(QMainWindow):
             title += "   <span style='color:#C9342B; font-weight:600;'>(Sizing failed — open Size Match Editor)</span>"
         elif pane.ana is not None and pane.forced_dye in (None, self.visible_dyes()[0] if self.visible_dyes() else None):
             sq_col = "#248A3D" if pane.ana.sizing.sq >= 0.75 else "#C98A00"
-            title += f"   <span style='color:{sq_col}; font-weight:600;'>SQ {pane.ana.sizing.sq:.2f}</span>"
+            ov_tag = " (Override)" if pane.ana.sizing.sq_override else ""
+            title += f"   <span style='color:{sq_col}; font-weight:600;'>SQ {pane.ana.sizing.sq:.2f}{ov_tag}</span>"
         title += rev_tag
         pane.plot.setTitle(title, size="8.8pt", justify="left")
 
@@ -1428,6 +1527,8 @@ class PlotWindow(QMainWindow):
             self._rebuilding_page = False
         if not preserve_x:
             self._schedule_view_history()
+        if self.peak_table_btn.isChecked():
+            self._pt_timer.start()
 
     def _on_pane_range_changed(self, pn: Pane):
         self._place_marker_names(pn)
@@ -1437,15 +1538,21 @@ class PlotWindow(QMainWindow):
         for pn in self.panes:
             self._place_marker_names(pn)
         self._schedule_view_history()
+        if self.peak_table_btn.isChecked() and self.peak_in_view_chk.isChecked():
+            self._pt_timer.start()
 
     def auto_fit_y(self):
-        """One-shot auto-fit of Y-axis (RFU) on all visible panes with label & marker-bar headroom."""
+        """One-shot auto-fit of Y-axis (RFU) on all visible panes with label & marker-bar headroom.
+
+        When 'Uniform Y' is checked, all panes share the maximum RFU scale across the page.
+        """
         if self._fitting_y or not self.panes:
             return
         self._fitting_y = True
         try:
             lbl_mode = self.label_cb.currentIndex()
             base_head = {0: 1.50, 1: 1.66, 2: 1.82, 3: 1.24}.get(lbl_mode, 1.50)
+            pane_stats: List[Tuple[Pane, float, float]] = []
             for pane in self.panes:
                 if pane.plot is None or pane.cached is None:
                     continue
@@ -1468,11 +1575,237 @@ class PlotWindow(QMainWindow):
                                 ymax = max(ymax, float(np.max(ysc[d][i0:i1])))
                 if ymax <= 0:
                     ymax = 200.0
-                pane.plot.vb.setYRange(-0.04 * ymax, headroom * ymax, padding=0)
-                self._place_marker_names(pane)
+                pane_stats.append((pane, ymax, headroom))
+            if self.uniform_y_chk.isChecked() and pane_stats:
+                u_ymax = max(y for _, y, _ in pane_stats)
+                u_head = max(h for _, _, h in pane_stats)
+                for pane, _, _ in pane_stats:
+                    pane.plot.vb.setYRange(-0.04 * u_ymax, u_head * u_ymax, padding=0)
+                    self._place_marker_names(pane)
+            else:
+                for pane, ymax, headroom in pane_stats:
+                    pane.plot.vb.setYRange(-0.04 * ymax, headroom * ymax, padding=0)
+                    self._place_marker_names(pane)
         finally:
             self._fitting_y = False
         self._schedule_view_history()
+
+    def apply_exact_zoom(
+        self,
+        x_min: float,
+        x_max: float,
+        y_min: Optional[float] = None,
+        y_max: Optional[float] = None,
+    ):
+        """Zoom all visible panes to an exact X (bp/scan) and optional Y (RFU) window."""
+        if not self.panes or self.panes[0].plot is None or x_max <= x_min:
+            return
+        self.panes[0].plot.setXRange(float(x_min), float(x_max), padding=0.0)
+        if y_min is not None and y_max is not None and y_max > y_min:
+            for pn in self.panes:
+                if pn.plot is not None:
+                    pn.plot.vb.setYRange(float(y_min), float(y_max), padding=0.0)
+                    self._place_marker_names(pn)
+        else:
+            self.auto_fit_y()
+        self._commit_view_history()
+
+    def zoom_to_dialog(self):
+        """Open a compact dialog to jump to exact X (bp) and optional Y (RFU) coordinates."""
+        if not self.panes or self.panes[0].plot is None:
+            return
+        (x0, x1), (y0, y1) = self.panes[0].plot.vb.viewRange()
+        bp = self.panes[0].ana is not None and self.panes[0].ana.sizing.ok
+        unit = "bp" if bp else "scan"
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Zoom To Exact Range ({unit} / RFU)")
+        fl = QFormLayout(dlg)
+        sx0 = QDoubleSpinBox()
+        sx0.setRange(-500.0, 50000.0)
+        sx0.setDecimals(2)
+        sx0.setValue(float(x0))
+        sx1 = QDoubleSpinBox()
+        sx1.setRange(-500.0, 50000.0)
+        sx1.setDecimals(2)
+        sx1.setValue(float(x1))
+        chk_y = QCheckBox("Also set exact Y-axis (RFU) on all panes")
+        chk_y.setChecked(True)
+        sy0 = QDoubleSpinBox()
+        sy0.setRange(-50000.0, 200000.0)
+        sy0.setDecimals(0)
+        sy0.setValue(round(float(y0)))
+        sy1 = QDoubleSpinBox()
+        sy1.setRange(-50000.0, 200000.0)
+        sy1.setDecimals(0)
+        sy1.setValue(round(float(y1)))
+        chk_y.toggled.connect(lambda on: (sy0.setEnabled(on), sy1.setEnabled(on)))
+        fl.addRow(f"X Min ({unit}):", sx0)
+        fl.addRow(f"X Max ({unit}):", sx1)
+        fl.addRow("", chk_y)
+        fl.addRow("Y Min (RFU):", sy0)
+        fl.addRow("Y Max (RFU):", sy1)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        fl.addRow(btns)
+        if dlg.exec() == QDialog.Accepted and sx1.value() > sx0.value():
+            if chk_y.isChecked() and sy1.value() > sy0.value():
+                self.apply_exact_zoom(sx0.value(), sx1.value(), sy0.value(), sy1.value())
+            else:
+                self.apply_exact_zoom(sx0.value(), sx1.value())
+
+    # ---------------------------------------------- Collapsible Peak / Sizing Table
+    def _toggle_peak_drawer(self, show: bool):
+        self.peak_drawer.setVisible(show)
+        if show:
+            tot = max(400, self.right_split.height())
+            self.right_split.setSizes([int(tot * 0.72), int(tot * 0.28)])
+            self._refresh_peak_table()
+
+    def _refresh_peak_table(self):
+        if not self.peak_table_btn.isChecked():
+            return
+        only_in_view = self.peak_in_view_chk.isChecked()
+        only_called = self.peak_called_only_chk.isChecked()
+        x0, x1 = (-1e12, 1e12)
+        if only_in_view and self.panes and self.panes[0].plot is not None:
+            (x0, x1), _ = self.panes[0].plot.vb.viewRange()
+
+        offsets = self.ar.project_marker_offsets(self.pid)
+        rows_data = []
+        seen_samples = set()
+        vis_global = self.visible_dyes()
+
+        for pn in self.panes:
+            if pn.is_overlay:
+                sample_items = [(r_o, cd_o, [pn.forced_dye] if pn.forced_dye is not None else vis_global) for r_o, cd_o in pn.overlay_cached]
+            else:
+                sample_items = [(pn.row, pn.cached, self.pane_Visible_dyes(pn))]
+            for row_s, cd, dyes_s in sample_items:
+                if cd is None or cd.ana is None:
+                    continue
+                sid = row_s["sample_id"]
+                ana = cd.ana
+                bp = ana.sizing.ok
+                p = self.an._panels.get(row_s.get("panel") or "")
+                # Map (dye_index, scan) -> (marker_name, allele_name) for called peaks
+                called_map: Dict[Tuple[int, int], Tuple[str, str]] = {}
+                calls_dict = pn.calls if (not pn.is_overlay and sid == pn.sid) else ana.calls
+                for mname, mc in calls_dict.items():
+                    di = DYE_COLOURS.index(mc.dye) if mc.dye in DYE_COLOURS else 0
+                    for a in mc.alleles:
+                        called_map[(di, int(a.scan))] = (mname, a.allele)
+                for d in dyes_s:
+                    if (sid, d) in seen_samples or d >= len(ana.peaks):
+                        continue
+                    seen_samples.add((sid, d))
+                    pt = ana.peaks[d]
+                    ps = ana.peak_sizes[d]
+                    pu = ana.pullup[d]
+                    pu_src = ana.pullup_source[d] if d < len(ana.pullup_source) else None
+                    dye_lbl = DYE_COLOURS[d].capitalize() if d < len(DYE_COLOURS) else f"Ch{d+1}"
+                    for j in range(len(pt)):
+                        sc = int(pt.scan[j])
+                        raw_sz = float(ps[j]) if (bp and j < len(ps)) else float("nan")
+                        x_pos = raw_sz if (bp and np.isfinite(raw_sz)) else float(sc)
+                        if only_in_view and not (x0 <= x_pos <= x1):
+                            continue
+                        hit_call = called_map.get((d, sc))
+                        if only_called and hit_call is None:
+                            continue
+                        m_name = hit_call[0] if hit_call else ""
+                        a_name = hit_call[1] if hit_call else ""
+                        disp_sz = raw_sz
+                        if not m_name and p is not None and bp and np.isfinite(raw_sz):
+                            for mk in p.markers:
+                                if mk.dye_index == d:
+                                    ao, bo = offsets.get(mk.name, (0.0, 1.0))
+                                    esz = ao + bo * raw_sz
+                                    if mk.min_bp <= esz <= mk.max_bp:
+                                        m_name = mk.name
+                                        disp_sz = esz
+                                        break
+                        elif m_name and bp and np.isfinite(raw_sz):
+                            ao, bo = offsets.get(m_name, (0.0, 1.0))
+                            disp_sz = ao + bo * raw_sz
+                        fl = []
+                        if pt.saturated[j]:
+                            fl.append("SAT")
+                        if pu[j]:
+                            sd = int(pu_src[j]) if pu_src is not None and j < len(pu_src) else -1
+                            fl.append(f"Pull-Up ({DYE_COLOURS[sd].capitalize()})" if 0 <= sd < len(DYE_COLOURS) else "Pull-Up")
+                        rows_data.append(
+                            (
+                                row_s.get("sample_name") or row_s["file_name"],
+                                dye_lbl,
+                                d,
+                                m_name,
+                                a_name,
+                                disp_sz,
+                                float(pt.height[j]),
+                                float(pt.area[j]),
+                                sc,
+                                ", ".join(fl),
+                                x_pos,
+                            )
+                        )
+
+        self.peak_table.setSortingEnabled(False)
+        self.peak_table.setRowCount(len(rows_data))
+        for r_i, (sname, dye_lbl, d_idx, m_name, a_name, sz, h, area, sc, fl_txt, x_pos) in enumerate(rows_data):
+            it_s = QTableWidgetItem(sname)
+            it_s.setData(Qt.UserRole, x_pos)
+            it_d = QTableWidgetItem(dye_lbl)
+            it_d.setForeground(dye_qcolor(d_idx))
+            it_m = QTableWidgetItem(m_name)
+            it_a = QTableWidgetItem(a_name)
+            it_sz = _NumTableItem(f"{sz:.2f}" if np.isfinite(sz) else "—", sz if np.isfinite(sz) else -1.0)
+            it_h = _NumTableItem(f"{h:.0f}", h)
+            it_ar = _NumTableItem(f"{area:.0f}", area)
+            it_sc = _NumTableItem(str(sc), float(sc))
+            it_fl = QTableWidgetItem(fl_txt)
+            for c_i, it in enumerate((it_s, it_d, it_m, it_a, it_sz, it_h, it_ar, it_sc, it_fl)):
+                self.peak_table.setItem(r_i, c_i, it)
+        self.peak_table.setSortingEnabled(True)
+        self.peak_table.resizeColumnsToContents()
+        self.peak_count_lbl.setText(f"{len(rows_data):,} peak(s)")
+
+    def _on_peak_table_row_clicked(self, row: int, _col: int):
+        it0 = self.peak_table.item(row, 0)
+        if it0 is None or not self.panes or self.panes[0].plot is None:
+            return
+        x_pos = it0.data(Qt.UserRole)
+        if x_pos is None or not np.isfinite(x_pos):
+            return
+        (x0, x1), _ = self.panes[0].plot.vb.viewRange()
+        if not (x0 <= x_pos <= x1):
+            half = max(8.0, 0.5 * (x1 - x0))
+            self.panes[0].plot.setXRange(x_pos - half, x_pos + half, padding=0.0)
+            self._commit_view_history()
+        sname = it0.text()
+        dye = self.peak_table.item(row, 1).text() if self.peak_table.item(row, 1) else ""
+        sz = self.peak_table.item(row, 4).text() if self.peak_table.item(row, 4) else ""
+        h = self.peak_table.item(row, 5).text() if self.peak_table.item(row, 5) else ""
+        self.status.showMessage(f"Selected peak: {sname} · {dye} · {sz} bp · {h} RFU", 5000)
+
+    def _copy_peak_table(self):
+        headers = [self.peak_table.horizontalHeaderItem(c).text() for c in range(self.peak_table.columnCount())]
+        lines = ["\t".join(headers)]
+        for r in range(self.peak_table.rowCount()):
+            lines.append(
+                "\t".join(
+                    (self.peak_table.item(r, c).text() if self.peak_table.item(r, c) else "")
+                    for c in range(self.peak_table.columnCount())
+                )
+            )
+        QApplication.clipboard().setText("\n".join(lines))
+        self.status.showMessage(f"Copied {self.peak_table.rowCount():,} peak rows to clipboard (TSV).", 4000)
+
+    def open_sample_inspector(self, sid: int):
+        from .inspector import SampleInspectorDialog
+
+        dlg = SampleInspectorDialog(self.ar, sid, parent=self)
+        dlg.exec()
 
     def _fit_all_y_with_headroom(self):
         self.auto_fit_y()
@@ -1697,6 +2030,8 @@ class PlotWindow(QMainWindow):
                 self.draw_labels(pn)
         if not pane:
             self.auto_fit_y()
+        if self.peak_table_btn.isChecked():
+            self._pt_timer.start()
 
     def draw_labels(self, pane: Pane):
         if pane.plot is None:
@@ -1836,7 +2171,7 @@ class PlotWindow(QMainWindow):
                 if cd is None:
                     continue
                 meth = methods.get(r.get("method") or "") or next(iter(methods.values()))
-                new_mc = call_marker(cd.ana, m, meth, offset=off)
+                new_mc = call_marker(cd.ana, m, meth, offset=off, sample_type=r.get("sample_type") or "Sample")
                 cd.ana.calls[marker_name] = new_mc
                 existing = self.ar.get_call(self.pid, sid, marker_name)
                 if existing is None or not existing.edited:
@@ -1870,7 +2205,7 @@ class PlotWindow(QMainWindow):
             else:
                 cd.ana.marker_offsets[marker_name] = off
             meth = methods.get(r.get("method") or "") or next(iter(methods.values()))
-            new_mc = call_marker(cd.ana, m, meth, offset=off)
+            new_mc = call_marker(cd.ana, m, meth, offset=off, sample_type=r.get("sample_type") or "Sample")
             cd.ana.calls[marker_name] = new_mc
             existing = self.ar.get_call(self.pid, sid, marker_name)
             if existing is None or not existing.edited:
@@ -2586,9 +2921,13 @@ class PlotWindow(QMainWindow):
             self.toggle_checked_reviewed,
         )
         menu.addAction("Auto Y (Fit Peaks)", self.auto_fit_y)
+        menu.addAction("Zoom To Exact bp / RFU...", self.zoom_to_dialog)
         menu.addAction("Zoom to Genotyping Region", self.zoom_genotyping_region)
         menu.addAction("Full Trace View", self.zoom_full_trace)
         menu.addAction("Default Layout", self.reset_default_layout)
+        menu.addSeparator()
+        menu.addAction("Toggle Peak / Sizing Table", self.peak_table_btn.toggle)
+        menu.addAction("Sample Info / Raw & EPT...", lambda: self.open_sample_inspector(pn.sid))
         menu.addAction("Open Size Match Editor...", lambda: self.openSizeMatch.emit([pn.sid]))
         menu.addAction("Export / Print Plots...", self.export_plots_dialog)
         menu.exec(screen_pos.toPoint())
@@ -2733,6 +3072,8 @@ class PlotWindow(QMainWindow):
                 self.load_calls(pn)
                 self.draw_labels(pn)
         self.callsChanged.emit(sid)
+        if self.peak_table_btn.isChecked():
+            self._pt_timer.start()
 
     def sizing_changed(self, sids):
         for sid in sids:

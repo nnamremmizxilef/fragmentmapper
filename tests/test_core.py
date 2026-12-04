@@ -17,6 +17,7 @@ from fragmentmapper.core.analysis import (
     auto_bins,
     call_marker,
     estimate_marker_offset,
+    generate_aflp_panel,
 )
 from fragmentmapper.core.archive import Archive
 from fragmentmapper.core.mockdata import (
@@ -420,3 +421,80 @@ def test_marker_offset_and_archive_persistence(tmp_path):
 
     ar.save_archive_filters([{"name": "Beech Flagged", "cfg": {"text": "Beech", "call_filter": "flagged"}}])
     assert ar.saved_archive_filters()[0]["name"] == "Beech Flagged"
+
+
+def test_control_qc_flags_and_sq_override():
+    """Verify CC (Negative Control contamination), CM (Positive Control mismatch), and sq_override round-trip."""
+    m = Marker(
+        "M_Ctrl",
+        "blue",
+        100.0,
+        150.0,
+        repeat=2,
+        control_alleles="110,116",
+        bins=[Bin(str(sz), float(sz), 0.5, 0.5) for sz in (110, 114, 116, 120)],
+    )
+    meth = AnalysisMethod(calling_mode="enhanced", ploidy=2)
+
+    # Clean Positive Control matches 110/116 -> no CM flag
+    ana_pos_ok = _synthetic_sample_analysis([(110.0, 1800.0, 0), (116.0, 1750.0, 0)])
+    mc_ok = call_marker(ana_pos_ok, m, meth, sample_type="Positive Control")
+    assert "CM" not in mc_ok.flags
+
+    # Mismatched Positive Control (110/120 instead of 110/116) -> CM flag raised
+    ana_pos_bad = _synthetic_sample_analysis([(110.0, 1800.0, 0), (120.0, 1750.0, 0)])
+    mc_bad = call_marker(ana_pos_bad, m, meth, sample_type="Positive Control")
+    assert "CM" in mc_bad.flags and mc_bad.gq < 0.75
+
+    # Clean Negative Control (no peaks) -> NC only, no CC
+    ana_neg_ok = _synthetic_sample_analysis([])
+    mc_neg_ok = call_marker(ana_neg_ok, m, meth, sample_type="Negative Control")
+    assert "NC" in mc_neg_ok.flags and "CC" not in mc_neg_ok.flags
+
+    # Contaminated Negative Control (unexpected peak at 110) -> CC flag raised
+    ana_neg_bad = _synthetic_sample_analysis([(110.0, 600.0, 0)])
+    mc_neg_bad = call_marker(ana_neg_bad, m, meth, sample_type="Negative Control")
+    assert "CC" in mc_neg_bad.flags and mc_neg_bad.gq < 0.75
+
+    # SizingResult sq_override JSON round-trip
+    sr = SizingResult(np.array([100.0, 200.0, 300.0, 400.0]), np.array([75.0, 100.0, 150.0, 200.0]), "local_southern", 1.0, True, sq_override=True)
+    sr2 = SizingResult.from_dict(sr.to_dict())
+    assert sr2.sq_override is True and sr2.sq == 1.0
+
+
+def test_aflp_panel_generation_and_unlimited_calling(tmp_path):
+    """AFLP panel generator clusters recurring peaks and AFLP calling scores >8 bands without ploidy cap."""
+    # 12 bands in dye 0 across 3 samples (plus 1 singleton artifact only in sample 0)
+    shared_bp = [70.0, 82.0, 95.0, 108.0, 121.0, 134.0, 148.0, 162.0, 177.0, 191.0, 205.0, 220.0]
+    a1 = _synthetic_sample_analysis([(bp + 0.05, 900.0, 0) for bp in shared_bp] + [(240.0, 500.0, 0)])
+    a2 = _synthetic_sample_analysis([(bp - 0.04, 850.0, 0) for bp in shared_bp])
+    a3 = _synthetic_sample_analysis([(bp + 0.02, 880.0, 0) for bp in shared_bp[:10]])
+
+    panel = generate_aflp_panel(
+        "AFLP_Test",
+        [a1, a2, a3],
+        dyes=["blue"],
+        min_bp=50.0,
+        max_bp=300.0,
+        min_rfu=50.0,
+        bin_half_width=0.5,
+        min_samples=2,
+    )
+    assert len(panel.markers) == 1
+    m_aflp = panel.markers[0]
+    assert len(m_aflp.bins) == 12  # singleton 240.0 excluded!
+
+    meth_aflp = AnalysisMethod(name="AFLP", calling_mode="aflp", stutter_filter=False)
+    mc1 = call_marker(a1, m_aflp, meth_aflp)
+    assert len(mc1.alleles) == 12  # all 12 bands scored (no 8-allele cap!)
+    assert "XP" not in mc1.flags and "HB" not in mc1.flags
+
+    # Also verify ABIF EPT telemetry & all_tags on demo FSA files
+    ar = Archive(str(tmp_path / "ept_demo.sqlite"))
+    info = load_demo_project(ar)
+    sample0 = ar.project_samples(info["project_id"])[0]
+    af = AbifFile(sample0["path"])
+    ept = af.ept_telemetry()
+    assert len(ept) == 4 and "Voltage (kV)" in ept and "Oven Temp (°C)" in ept
+    tags = af.all_tags()
+    assert any(t[0] == "EPVt" for t in tags)

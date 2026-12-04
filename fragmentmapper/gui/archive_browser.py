@@ -94,12 +94,14 @@ class ArchiveBrowser(QDialog):
 
         self.text = QLineEdit()
         self.text.setPlaceholderText("Keywords (sample, file, well...)")
+        self.text.setToolTip("Multi-keyword search across sample names, filenames, runs, plates, wells, and notes (space-separated AND tokens)")
         self.text.setClearButtonEnabled(True)
         self.text.returnPressed.connect(self.search)
         form.addRow("Keywords:", self.text)
 
         self.date_preset = QComboBox()
         self.date_preset.addItems(["All Dates", "Last 7 Days", "Last 30 Days", "This Year", "Custom Range"])
+        self.date_preset.setToolTip("Filter archived trace files by acquisition run date")
         self.date_preset.currentIndexChanged.connect(self._on_date_preset)
         form.addRow("Run Date:", self.date_preset)
 
@@ -117,23 +119,29 @@ class ArchiveBrowser(QDialog):
         form.addRow("To:", self.d_to)
 
         self.run_cb = QComboBox()
+        self.run_cb.setToolTip("Filter by capillary electrophoresis run name")
         form.addRow("Run:", self.run_cb)
 
         self.plate_cb = QComboBox()
+        self.plate_cb.setToolTip("Filter by plate / container identifier")
         form.addRow("Plate:", self.plate_cb)
 
         self.inst_cb = QComboBox()
+        self.inst_cb.setToolTip("Filter by electrophoresis instrument")
         form.addRow("Instrument:", self.inst_cb)
 
         self.proj_cb = QComboBox()
+        self.proj_cb.setToolTip("Filter by project membership (including Unassigned samples in 0 projects)")
         form.addRow("Projects:", self.proj_cb)
 
         self.marker_cb = QComboBox()
         self.marker_cb.setEditable(True)
+        self.marker_cb.setToolTip("Restrict genotype filters to a specific marker locus")
         form.addRow("Marker:", self.marker_cb)
 
         self.allele = QLineEdit()
         self.allele.setPlaceholderText("e.g. 126 or 110-130")
+        self.allele.setToolTip("Find samples carrying an exact allele name (e.g. 126) or numeric size range (e.g. 110-130)")
         self.allele.setClearButtonEnabled(True)
         self.allele.returnPressed.connect(self.search)
         form.addRow("Allele / Range:", self.allele)
@@ -143,6 +151,7 @@ class ArchiveBrowser(QDialog):
         self.call_filter.addItem("Flagged (GQ < Pass)", "flagged")
         self.call_filter.addItem("Off-Bin (?)", "offbin")
         self.call_filter.addItem("Manually Edited", "edited")
+        self.call_filter.setToolTip("Filter samples by locus call quality status")
         form.addRow("Call Filter:", self.call_filter)
 
         sl.addLayout(form)

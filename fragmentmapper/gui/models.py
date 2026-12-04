@@ -156,9 +156,28 @@ class SamplesModel(QAbstractTableModel):
     def columnCount(self, parent=QModelIndex()):
         return len(self.COLS)
 
+    COL_TIPS = {
+        "Status": "Overall sizing status: Green = Pass (SQ ≥ pass), Yellow = Check, Red = Low / failed sizing.",
+        "Reviewed": "Manual review bookmark (synced with Samples Plot). Filter via 'Unreviewed only'.",
+        "Sample File": "Original .fsa or .hid trace filename (opened strictly read-only).",
+        "Sample Name": "Sample identifier stored inside the ABIF header.",
+        "Sample Type": "Sample, Positive Control (auto-checked against marker Control Alleles -> CM flag), Negative Control (checked for contamination -> CC flag), or Allelic Ladder.",
+        "Panel": "Multiplex marker & allele-bin panel assigned to this sample (double-click to change across selected rows; leave blank for sizing-only).",
+        "Size Standard": "Internal fluorescent DNA size-standard ladder used to calibrate scan → bp.",
+        "Analysis Method": "Scoring preset controlling baseline subtraction, crosstalk detection, ploidy, and allele calling.",
+        "SQ": "Sizing Quality (0.00–1.00). Measures completeness and linearity of the internal size standard match.",
+        "Run Name": "Electrophoresis run identifier from the instrument header.",
+        "Well": "96-/384-well plate position.",
+        "Run Date": "Acquisition timestamp from the instrument.",
+        "Instrument": "Capillary electrophoresis instrument identifier.",
+    }
+
     def headerData(self, s, o, role=Qt.DisplayRole):
-        if o == Qt.Horizontal and role == Qt.DisplayRole:
-            return self.COLS[s]
+        if o == Qt.Horizontal:
+            if role == Qt.DisplayRole:
+                return self.COLS[s]
+            if role == Qt.ToolTipRole:
+                return self.COL_TIPS.get(self.COLS[s])
         return None
 
     def flags(self, idx):
@@ -424,9 +443,35 @@ class GenotypesModel(QAbstractTableModel):
     def columnCount(self, parent=QModelIndex()):
         return len(self.cols)
 
+    COL_TIPS = {
+        "Status": "Genotype call quality class derived from GQ (Green = Pass, Yellow = Check, Red = Low).",
+        "Sample File": "Source .fsa/.hid trace filename.",
+        "Sample Name": "Sample name from trace header.",
+        "Panel": "Panel defining this marker and its allele bins.",
+        "Marker": "Locus / marker name (double-click row to jump straight to this marker in Samples Plot).",
+        "Dye": "Fluorescent dye channel of this marker.",
+        "GQ": "Genotype Quality (0.00–1.00), penalized when quality flags (OB, LP, HB, XP, SP, PU, CC, CM, SQ, NC) are raised.",
+        "Flags": "Quality flags: OB=Off-Bin (?), LP=Low Peak, HB=Het Imbalance, XP=Extra Peak, SP=Saturated, PU=Pull-Up, CC=Neg Control Contamination, CM=Pos Control Mismatch, SQ=Sizing Quality, NC=No Call.",
+        "Historical": "Previously imported reference genotype for concordance validation.",
+        "Match": "Concordance between current call and imported Historical reference (Pass / Mismatch).",
+        "Edited": "Indicates manually curated calls (preserved automatically during re-analysis).",
+        "Comment": "Editable per-locus note (double-click to edit; supports Undo/Redo and exports to reports).",
+    }
+
     def headerData(self, s, o, role=Qt.DisplayRole):
-        if o == Qt.Horizontal and role == Qt.DisplayRole:
-            return self.cols[s]
+        if o == Qt.Horizontal:
+            if role == Qt.DisplayRole:
+                return self.cols[s]
+            if role == Qt.ToolTipRole:
+                col = self.cols[s]
+                if col in self.COL_TIPS:
+                    return self.COL_TIPS[col]
+                if col.startswith("Allele "):
+                    return "Called allele bin name ('?' indicates an off-bin peak outside defined bins)."
+                if col.startswith("Size "):
+                    return "Calibrated fragment length in base pairs (bp), including any active project marker offset."
+                if col.startswith("Height "):
+                    return "Peak fluorescence amplitude in Relative Fluorescence Units (RFU)."
         return None
 
     def flags(self, idx):

@@ -8,7 +8,7 @@ import sys
 from typing import Dict, Optional
 
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle
 
@@ -333,12 +333,17 @@ class UiPreferences:
     table_density: str = "Standard"
     dye_palette: str = "Standard Capillary"
 
-    # Main Window Layout
+    # Main Window Layout & Guidance
     show_sidebar: bool = True
     toolbar_style: str = "Icons & Text"  # "Icons & Text", "Icons Only", "Text Only"
     show_statusbar: bool = True
+    show_tooltips: bool = True
     default_tab: int = 0  # 0 = Samples, 1 = Genotypes
     remember_geometry: bool = True
+
+    # Report Identity (persisted across sessions)
+    operator_name: str = ""
+    lab_name: str = ""
 
     # Samples Plot Defaults
     default_samples_per_page: int = 4
@@ -430,8 +435,11 @@ def load_preferences() -> UiPreferences:
             show_sidebar=_to_bool(s.value("show_sidebar", defaults.show_sidebar), defaults.show_sidebar),
             toolbar_style=toolbar_style,
             show_statusbar=_to_bool(s.value("show_statusbar", defaults.show_statusbar), defaults.show_statusbar),
+            show_tooltips=_to_bool(s.value("show_tooltips", defaults.show_tooltips), defaults.show_tooltips),
             default_tab=tab,
             remember_geometry=_to_bool(s.value("remember_geometry", defaults.remember_geometry), defaults.remember_geometry),
+            operator_name=str(s.value("operator_name", defaults.operator_name) or ""),
+            lab_name=str(s.value("lab_name", defaults.lab_name) or ""),
             default_samples_per_page=spp,
             default_drag_mode=drag_mode,
             default_label_mode=lbl,
@@ -1048,11 +1056,26 @@ def build_qss(prefs: Optional[UiPreferences] = None) -> str:
     )
 
 
+class _GlobalTooltipFilter(QObject):
+    """App-wide event filter that suppresses hover tooltips whenever the user disables them."""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.ToolTip and not _ACTIVE_PREFS.show_tooltips:
+            return True
+        return False
+
+
+_TOOLTIP_FILTER: Optional[_GlobalTooltipFilter] = None
+
+
 def apply_desktop_theme(app: QApplication, prefs: Optional[UiPreferences] = None) -> UiPreferences:
-    """Apply the selected desktop theme, accent colour, font scale, and plot defaults."""
-    global _ACTIVE_PREFS
+    """Apply the selected desktop theme, accent colour, font scale, tooltip policy, and plot defaults."""
+    global _ACTIVE_PREFS, _TOOLTIP_FILTER
     p = prefs if prefs is not None else load_preferences()
     _ACTIVE_PREFS = p
+    if _TOOLTIP_FILTER is None:
+        _TOOLTIP_FILTER = _GlobalTooltipFilter(app)
+        app.installEventFilter(_TOOLTIP_FILTER)
     tok = active_theme_tokens(p)
     dark = bool(tok["dark"])
 

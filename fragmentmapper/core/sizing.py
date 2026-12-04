@@ -56,6 +56,7 @@ class SizingResult:
     manual: bool = False
     unmatched_sizes: List[float] = field(default_factory=list)
     candidate_scans: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    sq_override: bool = False
 
     @property
     def ok(self) -> bool:
@@ -69,6 +70,7 @@ class SizingResult:
             "sq": float(self.sq),
             "manual": self.manual,
             "unmatched_sizes": [float(x) for x in self.unmatched_sizes],
+            "sq_override": bool(self.sq_override),
         }
 
     @classmethod
@@ -80,6 +82,7 @@ class SizingResult:
             d.get("sq", 0.0),
             d.get("manual", False),
             d.get("unmatched_sizes", []),
+            sq_override=bool(d.get("sq_override", False)),
         )
 
     def calibrator(self) -> "Calibrator":
