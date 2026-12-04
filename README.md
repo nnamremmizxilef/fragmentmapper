@@ -103,7 +103,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 2. **Dye Channels, `Split Dyes` & `Overlay Samples`:**
    - Toggle individual dye channels (`B`, `G`, `Y`, `R`, `O`) on or off, and choose **Samples/Page** from the dropdown (`1, 2, 4, 6, 8, 12, 16`) or type any custom number from **`1` to `16`**.
    - Tick **`Split Dyes`** to expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange).
-   - Tick **`Overlay Samples`** alongside `Split Dyes` to stack **one pane per dye channel** with all samples on the current page overlaid in distinct colours — ideal for comparing replicates, controls, or allele bin alignment side by side.
+   - Tick **`Overlay Samples`** alongside `Split Dyes` to stack **one lightly dye-tinted pane per channel** (soft blue, green, yellow, red, or orange shading) with all samples on the current page overlaid using distinct non-dye colours and solid/dashed line styles — ideal for comparing replicates, controls, or allele bin alignment side by side.
 3. **Marker Overlays & Direct In-Plot Bin / Marker Editing:**
    - **`Bins`:** Shows shaded vertical allele bin corridors (dashed/lighter shading indicates virtual bins). In multi-dye overview zoom, overlapping bins from different dyes are hidden automatically until you zoom into a region (`<= 145 bp`) or view a single dye.
    - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`).

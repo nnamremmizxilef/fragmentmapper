@@ -46,16 +46,26 @@ from .theme import plot_font, style_clean_plot
 from .viewbox import SmartPlotViewBox
 
 LABEL_MODES = ["Allele", "Allele + size", "Allele + size + height", "Hidden"]
+# Distinct sample palette intentionally separate from capillary dye colours (Blue/Green/Yellow/Red/Orange)
 OVERLAY_COLOURS = [
-    "#0066CC",
-    "#D97706",
-    "#16A34A",
-    "#DC2626",
-    "#7C3AED",
-    "#0891B2",
-    "#BE185D",
-    "#4B5563",
+    "#1D1D1F",  # Deep graphite
+    "#5B21B6",  # Deep violet
+    "#0F766E",  # Dark teal
+    "#9D174D",  # Plum magenta
+    "#78350F",  # Espresso bronze
+    "#475569",  # Slate steel
+    "#86198F",  # Deep orchid
+    "#3F6212",  # Dark olive
 ]
+# Subtle channel-tinted plot backgrounds for Split Dyes + Overlay Samples panes
+DYE_BG_TINT = {
+    "blue": "#EEF5FF",
+    "green": "#EEF9F2",
+    "yellow": "#FBF8E8",
+    "red": "#FDF0F0",
+    "orange": "#FFF4EB",
+    "purple": "#F5F0FE",
+}
 
 
 # ---------------------------------------------------------------- undo
@@ -990,20 +1000,25 @@ class PlotWindow(QMainWindow):
             dn = DYE_COLOURS[pane.forced_dye]
             dc = DYE_HEX.get(dn, "#3A3A3C")
             legend_parts = []
-            for idx_o, r_o in enumerate(pane.overlay_rows[:8]):
+            for idx_o, r_o in enumerate(pane.overlay_rows[:12]):
                 c_hex = OVERLAY_COLOURS[idx_o % len(OVERLAY_COLOURS)]
+                glyph = "━" if idx_o < len(OVERLAY_COLOURS) else "┄"
                 short_name = r_o.get("sample_name") or r_o["file_name"]
-                if len(short_name) > 20:
-                    short_name = short_name[:19] + "…"
-                legend_parts.append(f"<span style='color:{c_hex}; font-weight:700;'>■</span> {short_name}")
-            if len(pane.overlay_rows) > 8:
-                legend_parts.append(f"<span style='color:#6E6E73;'>+{len(pane.overlay_rows) - 8} more</span>")
+                if len(short_name) > 18:
+                    short_name = short_name[:17] + "…"
+                bold_s = "font-weight:700;" if r_o["sample_id"] == pane.sid else ""
+                legend_parts.append(
+                    f"<span style='color:{c_hex}; font-weight:700;'>{glyph}</span> "
+                    f"<span style='color:#1D1D1F; {bold_s}'>{short_name}</span>"
+                )
+            if len(pane.overlay_rows) > 12:
+                legend_parts.append(f"<span style='color:#6E6E73;'>+{len(pane.overlay_rows) - 12} more</span>")
             title = (
                 f"<span style='color:{dc}; font-weight:700;'>{dn.capitalize()} Channel</span>"
                 f" <span style='color:#6E6E73;'>({len(pane.overlay_rows)} overlaid)</span>"
                 f"  &nbsp;&nbsp; " + " &nbsp; ".join(legend_parts)
             )
-            pane.plot.setTitle(title, size="8.5pt", justify="left")
+            pane.plot.setTitle(title, size="8.4pt", justify="left")
             return
 
         row = pane.row
@@ -1090,6 +1105,9 @@ class PlotWindow(QMainWindow):
                 left_label="RFU",
                 left_width=54,
             )
+            if pane.is_overlay and f_dye is not None:
+                dn = DYE_COLOURS[f_dye] if f_dye < len(DYE_COLOURS) else "blue"
+                plt.getViewBox().setBackgroundColor(DYE_BG_TINT.get(dn, "#F8F8FA"))
             pane.plot = plt
             self._update_pane_title(pane)
             plt.vb.setMouseMode(mouse_mode)
@@ -1254,10 +1272,11 @@ class PlotWindow(QMainWindow):
                         continue
                     col_o = QColor(OVERLAY_COLOURS[idx_o % len(OVERLAY_COLOURS)])
                     is_primary = r_o["sample_id"] == pn.sid
-                    width = 1.8 if is_primary else 1.15
+                    width = 1.9 if is_primary else 1.2
+                    style = Qt.SolidLine if idx_o < len(OVERLAY_COLOURS) else Qt.DashLine
                     if not is_primary:
-                        col_o.setAlpha(205)
-                    c = pg.PlotDataItem(xo, yso[d], pen=pg.mkPen(col_o, width=width))
+                        col_o.setAlpha(215)
+                    c = pg.PlotDataItem(xo, yso[d], pen=pg.mkPen(col_o, width=width, style=style))
                     c.setZValue(2 if is_primary else 1)
                     pn.plot.addItem(c)
                     c.setDownsampling(auto=True, method="peak")
