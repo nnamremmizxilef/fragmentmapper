@@ -7,7 +7,9 @@
 <p align="center">
   <b>Capillary-electrophoresis fragment analysis &amp; microsatellite genotyping for macOS, Windows, and Linux</b><br/>
   <i>Fast interactive trace scoring, internal size-standard calibration, multiplex panel management, searchable run archiving, and print-ready reporting — licence-free and offline.</i><br/><br/>
-  <a href="docs/FragmentMapper_Manual.pdf"><b>&#128214; Full User Manual &amp; Scientific Reference (PDF)</b></a>
+  <a href="https://github.com/nnamremmizxilef/fragmentmapper/releases/latest"><b>&#11015;&#65039; Download Installers (macOS &amp; Windows)</b></a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/FragmentMapper_Manual.pdf"><b>&#128214; Full User Manual (PDF)</b></a>
   &nbsp;&middot;&nbsp;
   <a href="https://github.com/nnamremmizxilef/fragmentmapper/issues"><b>&#128027; Report a Bug / Request a Feature</b></a>
 </p>
@@ -32,16 +34,20 @@ FragmentMapper can be installed as a standalone desktop application (bundling Py
 
 ### Option A — Standalone Desktop Installers (macOS & Windows)
 
+Download the latest pre-built installers from [**GitHub Releases**](https://github.com/nnamremmizxilef/fragmentmapper/releases/latest):
+
 | Platform | Installer File | Setup Instructions |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon & Intel) | `FragmentMapper-0.1.2-macos-*.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
+| **macOS** (Apple Silicon) | `FragmentMapper-0.1.2-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
 | **Windows 10 / 11** | `FragmentMapper-0.1.2-Setup.exe` | 1. Double-click `FragmentMapper-0.1.2-Setup.exe` *(or extract `FragmentMapper-0.1.2-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
 
-> [!NOTE]
-> Compiled `.dmg` and `.exe` installers (`~70–120 MB`) are published automatically via [**GitHub Releases**](https://github.com/nnamremmizxilef/fragmentmapper/releases) (built on every `v*` tag by `.github/workflows/build-installers.yml`) or built locally into the git-ignored `dist/` folder:
-> - **Build on macOS:** `bash packaging/build_macos.sh` &rarr; produces `dist/FragmentMapper.app` and `dist/FragmentMapper-0.1.2-macos-<arch>.dmg` (with custom app & volume icons).
-> - **Build on Windows:** `packaging\build_windows.bat` &rarr; produces `dist\FragmentMapper-0.1.2-Setup.exe` (or Portable `.zip`).
-> - **Full PDF Manual:** Always kept up to date in [`docs/FragmentMapper_Manual.pdf`](docs/FragmentMapper_Manual.pdf) (LaTeX source in [`docs/manual/FragmentMapper_Manual.tex`](docs/manual/FragmentMapper_Manual.tex)).
+<details>
+<summary>Building installers locally from source (for developers)</summary>
+
+- **macOS:** `bash packaging/build_macos.sh` &rarr; writes `dist/FragmentMapper.app` and `dist/FragmentMapper-<version>-macos-<arch>.dmg`.
+- **Windows:** `packaging\build_windows.bat` &rarr; writes `dist\FragmentMapper-<version>-Setup.exe` (or Portable `.zip`).
+
+</details>
 
 ### Offline Operation & Optional Update Checks (`Help` &rarr; `Check for Updates...`)
 

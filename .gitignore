@@ -26,6 +26,13 @@ tests/data/
 *.sqlite-wal
 *.sqlite-shm
 
+# LaTeX manual temporary build files (published PDF lives at docs/FragmentMapper_Manual.pdf)
+docs/manual/*.aux
+docs/manual/*.log
+docs/manual/*.out
+docs/manual/*.toc
+docs/manual/*.pdf
+
 # macOS / Windows OS metadata
 .DS_Store
 Thumbs.db

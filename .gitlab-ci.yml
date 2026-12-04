@@ -34,7 +34,7 @@ package-linux:
   script:
     - python packaging/make_icons.py
     - pyinstaller packaging/fragmentmapper.spec --noconfirm
-    - tar -C dist -czf "dist/FragmentMapper-${CI_COMMIT_TAG:-0.1.0}-Linux-x86_64.tar.gz" FragmentMapper
+    - tar -C dist -czf "dist/FragmentMapper-${CI_COMMIT_TAG:-0.1.2}-Linux-x86_64.tar.gz" FragmentMapper
   artifacts:
     paths:
       - dist/*.tar.gz

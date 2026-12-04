@@ -17,7 +17,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 RES_DIR = os.path.join(ROOT, "fragmentmapper", "resources")
 DOCS_IMG_DIR = os.path.join(ROOT, "docs", "images")
-ICON_DIR = os.path.join(ROOT, "icon")
 
 
 def _squircle_mask(dim: int, pad_frac: float = 0.055, exp_n: float = 4.6) -> np.ndarray:
@@ -164,11 +163,9 @@ def _render_chevron(direction: str, color_rgba: Tuple[int, int, int, int], size:
 def main() -> None:
     os.makedirs(RES_DIR, exist_ok=True)
     os.makedirs(DOCS_IMG_DIR, exist_ok=True)
-    os.makedirs(ICON_DIR, exist_ok=True)
 
     master = render_icon(size=1024)
 
-    master.save(os.path.join(ICON_DIR, "icon_fragmentmapper.png"))
     master.resize((512, 512), Image.Resampling.LANCZOS).save(os.path.join(RES_DIR, "icon.png"))
     master.resize((256, 256), Image.Resampling.LANCZOS).save(os.path.join(DOCS_IMG_DIR, "app_icon.png"))
     master.resize((512, 512), Image.Resampling.LANCZOS).save(os.path.join(HERE, "icon_512.png"))
