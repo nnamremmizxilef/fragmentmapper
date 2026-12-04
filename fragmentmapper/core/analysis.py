@@ -71,6 +71,46 @@ class AnalysisMethod:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
+def builtin_methods() -> List[AnalysisMethod]:
+    """Standard analysis method presets covering common fragment-analysis applications."""
+    return [
+        AnalysisMethod(name="Microsatellite Default"),
+        AnalysisMethod(
+            name="Polyploid Microsatellite (4n)",
+            ploidy=4,
+            min_height={d: 40.0 for d in DYE_COLOURS},
+            min_het_ratio=0.15,
+            stutter_filter=True,
+            stutter_default=0.12,
+        ),
+        AnalysisMethod(
+            name="Low-Input / High Sensitivity",
+            ploidy=2,
+            min_height={d: 20.0 for d in DYE_COLOURS},
+            size_std_min_height=25.0,
+            smoothing="heavy",
+            min_het_ratio=0.20,
+        ),
+        AnalysisMethod(
+            name="Strict QC (High Stringency)",
+            ploidy=2,
+            min_height={d: 150.0 for d in DYE_COLOURS},
+            min_het_ratio=0.35,
+            pullup_ratio=0.08,
+            sq_pass=0.85,
+            gq_pass=0.85,
+        ),
+        AnalysisMethod(
+            name="Dominant / AFLP (Presence-Absence)",
+            ploidy=8,
+            sizing_method="cubic_spline",
+            min_height={d: 50.0 for d in DYE_COLOURS},
+            min_het_ratio=0.10,
+            stutter_filter=False,
+        ),
+    ]
+
+
 @dataclass
 class AlleleCall:
     allele: str

@@ -24,9 +24,9 @@ def main() -> None:
     from .core.archive import Archive
     from .gui.common import app_icon
     from .gui.main_window import MainWindow
-    from .gui.theme import apply_macos_pubr_theme
+    from .gui.theme import apply_desktop_theme
 
-    apply_macos_pubr_theme(app)
+    apply_desktop_theme(app)
     app.setWindowIcon(app_icon())
 
     path = (

@@ -1,19 +1,22 @@
-"""Main window: macOS-style project sidebar, Samples tab, and Genotypes tab."""
+"""Main window: minimal macOS-style project sidebar, Samples tab, and Genotypes tab."""
 from __future__ import annotations
 
 import json
 import os
 import shutil
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -23,6 +26,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressDialog,
     QPushButton,
@@ -42,11 +46,175 @@ from ..core.archive import Archive
 from ..core.mockdata import load_demo_project
 from ..core.project import ProjectAnalyser
 from ..core.tables import read_genotype_table, write_genotype_table
+from .archive_browser import ArchiveBrowser
 from .common import Worker, app_icon, app_pixmap, icon
+from .export_studio import ExportStudioDialog
 from .library import LibraryManager
 from .models import ComboDelegate, GenotypesModel, SamplesModel, SortFilterProxy, sample_type_items
 from .plotwindow import PlotWindow
 from .sizematch import SizeMatchEditor
+
+PLOIDY_CHOICES = (1, 2, 3, 4, 6, 8)
+
+
+class ProjectPanelsDialog(QDialog):
+    """Select which installed panels are shown in dropdown menus for the active project."""
+
+    def __init__(self, all_panels: List[str], active_panels: List[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Project Panels Filter")
+        self.resize(440, 480)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 12)
+        lay.setSpacing(8)
+
+        desc = QLabel(
+            "Choose which panels appear in the <b>Panel</b> dropdown for this project. "
+            "When many panels are installed on a shared computer, filtering keeps dropdowns short and focused.<br>"
+            "<span style='color:#6E6E73;'>Tip: If all or none are ticked, every installed panel remains available.</span>"
+        )
+        desc.setWordWrap(True)
+        lay.addWidget(desc)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search panels...")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+        lay.addWidget(self.search)
+
+        btn_row = QHBoxLayout()
+        b_all = QPushButton("Select All")
+        b_none = QPushButton("Clear All")
+        b_all.clicked.connect(lambda: self._set_all(True))
+        b_none.clicked.connect(lambda: self._set_all(False))
+        btn_row.addWidget(b_all)
+        btn_row.addWidget(b_none)
+        btn_row.addStretch()
+        self.count_lbl = QLabel()
+        self.count_lbl.setStyleSheet("color:#6E6E73; font-size:11px;")
+        btn_row.addWidget(self.count_lbl)
+        lay.addLayout(btn_row)
+
+        self.list = QListWidget()
+        active_set = set(active_panels)
+        check_all = len(active_set) == 0
+        for p in all_panels:
+            it = QListWidgetItem(p)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            it.setCheckState(Qt.Checked if (check_all or p in active_set) else Qt.Unchecked)
+            self.list.addItem(it)
+        self.list.itemChanged.connect(lambda *_: self._update_count())
+        lay.addWidget(self.list, 1)
+        self._update_count()
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+    def _filter(self, q: str):
+        ql = q.strip().lower()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            it.setHidden(bool(ql) and ql not in it.text().lower())
+
+    def _set_all(self, checked: bool):
+        self.list.blockSignals(True)
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if not it.isHidden():
+                it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        self.list.blockSignals(False)
+        self._update_count()
+
+    def _update_count(self):
+        n_chk = sum(1 for i in range(self.list.count()) if self.list.item(i).checkState() == Qt.Checked)
+        self.count_lbl.setText(f"{n_chk}/{self.list.count()} selected")
+
+    def selected_subset(self) -> List[str]:
+        total = self.list.count()
+        checked = [self.list.item(i).text() for i in range(total) if self.list.item(i).checkState() == Qt.Checked]
+        if len(checked) == 0 or len(checked) == total:
+            return []  # Empty list means "no restriction — show all panels"
+        return checked
+
+
+class MultiSortDialog(QDialog):
+    """Configure up to 3 sorting levels (e.g. Sample Name -> Panel -> Well)."""
+
+    def __init__(self, columns: List[str], current_specs: List[Tuple[int, Qt.SortOrder]], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Multi-Level Sort")
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 12)
+        lay.setSpacing(10)
+
+        hint = QLabel(
+            "Sort rows by up to three columns in priority order "
+            "(for example: <b>Sample Name</b> &rarr; <b>Panel</b> &rarr; <b>Well</b>).<br>"
+            "<span style='color:#6E6E73;'>Tip: You can also hold <b>Shift</b> while clicking column headers.</span>"
+        )
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.col_cbs: List[QComboBox] = []
+        self.ord_cbs: List[QComboBox] = []
+        labels = ["Sort by:", "Then by:", "Then by:"]
+        for lvl in range(3):
+            row_w = QWidget()
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(6)
+            c_cb = QComboBox()
+            c_cb.addItem("(None)", -1)
+            for idx, name in enumerate(columns):
+                c_cb.addItem(name, idx)
+            o_cb = QComboBox()
+            o_cb.addItem("Ascending (A → Z / 0 → 9)", Qt.AscendingOrder)
+            o_cb.addItem("Descending (Z → A / 9 → 0)", Qt.DescendingOrder)
+
+            if lvl < len(current_specs):
+                col_i, order = current_specs[lvl]
+                pos = c_cb.findData(col_i)
+                if pos >= 0:
+                    c_cb.setCurrentIndex(pos)
+                o_cb.setCurrentIndex(0 if order == Qt.AscendingOrder else 1)
+            elif lvl == 0 and columns:
+                c_cb.setCurrentIndex(1)
+
+            rl.addWidget(c_cb, 2)
+            rl.addWidget(o_cb, 2)
+            form.addRow(labels[lvl], row_w)
+            self.col_cbs.append(c_cb)
+            self.ord_cbs.append(o_cb)
+        lay.addLayout(form)
+
+        bot = QHBoxLayout()
+        b_clear = QPushButton("Reset Sort")
+        b_clear.clicked.connect(self._clear_all)
+        bot.addWidget(b_clear)
+        bot.addStretch()
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        bot.addWidget(btns)
+        lay.addLayout(bot)
+
+    def _clear_all(self):
+        for cb in self.col_cbs:
+            cb.setCurrentIndex(0)
+        self.accept()
+
+    def specs(self) -> List[Tuple[int, Qt.SortOrder]]:
+        out: List[Tuple[int, Qt.SortOrder]] = []
+        for c_cb, o_cb in zip(self.col_cbs, self.ord_cbs):
+            col_i = int(c_cb.currentData())
+            if col_i >= 0:
+                out.append((col_i, o_cb.currentData()))
+        return out
 
 
 class MainWindow(QMainWindow):
@@ -58,7 +226,7 @@ class MainWindow(QMainWindow):
         self.undo = QUndoStack(self)
         self.plot_windows: List[PlotWindow] = []
         self.setWindowIcon(app_icon())
-        self.resize(1440, 880)
+        self.resize(1460, 860)
         self._build()
         self.refresh_projects()
         last = self.ar.setting("last_project")
@@ -83,6 +251,7 @@ class MainWindow(QMainWindow):
         f = mb.addMenu("&File")
         act(f, "New Project...", self.new_project, "Ctrl+N")
         act(f, "Load Demo Project (Mock Data)", self.load_demo, "Ctrl+Shift+D", "plot")
+        act(f, "Project Panels Filter...", self.configure_project_panels)
         act(f, "Rename Project...", self.rename_project)
         act(f, "Delete Project...", self.delete_project)
         f.addSeparator()
@@ -92,8 +261,12 @@ class MainWindow(QMainWindow):
         act(f, "Import Folder into Archive (Bulk)...", self.bulk_import)
         act(f, "Import Historical Genotypes Table...", self.import_historical_table)
         f.addSeparator()
-        self.a_export = act(f, "Export Genotypes Table...", self.export_table, "Ctrl+E", "export")
-        act(f, "Export Sample Files (Original .fsa)...", self.export_fsa)
+        self.a_export_studio = act(
+            f, "Export Analysis, Plots & Report...", lambda: self.open_export_studio(2), "Ctrl+P", "report"
+        )
+        act(f, "Export Plots Studio...", lambda: self.open_export_studio(0), None, "export")
+        self.a_export = act(f, "Quick Export Genotypes Table (.txt)...", self.export_table, "Ctrl+E")
+        act(f, "Export Original Sample Files (.fsa)...", self.export_fsa)
         f.addSeparator()
         act(f, "Change Archive Location...", self.change_archive)
         act(f, "Quit", self.close, "Ctrl+Q")
@@ -105,7 +278,20 @@ class MainWindow(QMainWindow):
         e.addAction(ua)
         e.addAction(ra)
         e.addSeparator()
+        a_copy = QAction("Copy Selected Cells", self)
+        a_copy.setShortcut(QKeySequence.Copy)
+        a_copy.triggered.connect(self.copy_cells)
+        e.addAction(a_copy)
+        a_paste = QAction("Paste into Selected Cells", self)
+        a_paste.setShortcut(QKeySequence.Paste)
+        a_paste.triggered.connect(self.paste_cells)
+        e.addAction(a_paste)
         act(e, "Fill Down", self.fill_down, "Ctrl+D")
+        act(e, "Multi-Level Sort...", self.open_multi_sort)
+        e.addSeparator()
+        act(e, "Mark Selected Samples as Reviewed", lambda: self.batch_set_selected("reviewed", 1))
+        act(e, "Clear Reviewed Mark on Selected", lambda: self.batch_set_selected("reviewed", 0))
+        e.addSeparator()
         act(e, "Remove Selected Samples from Project", self.remove_samples)
 
         an = mb.addMenu("&Analysis")
@@ -124,66 +310,62 @@ class MainWindow(QMainWindow):
         h = mb.addMenu("&Help")
         act(h, "About FragmentMapper", self.about)
 
-        # Clean macOS-style toolbar with icon + label
+        # Minimal Apple-grey toolbar
         tb = QToolBar("Main")
         tb.setMovable(False)
-        tb.setIconSize(QSize(18, 18))
+        tb.setIconSize(QSize(16, 16))
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
 
         tb.addAction(self.a_add)
 
-        # Prominent emerald Analyze button
         self.btn_analyse = QToolButton()
         self.btn_analyse.setObjectName("AnalyzeToolBtn")
         self.btn_analyse.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.btn_analyse.setIcon(icon("analyse_white"))
+        self.btn_analyse.setIcon(icon("analyse"))
         self.btn_analyse.setText("Analyze")
         self.btn_analyse.setToolTip("Run size calibration and allele calling (Ctrl+R)")
         self.btn_analyse.clicked.connect(lambda: self.analyse(False))
         tb.addWidget(self.btn_analyse)
 
         tb.addSeparator()
-        for a in (self.a_plot, self.a_size, self.a_panels, self.a_archive, self.a_export):
+        for a in (self.a_plot, self.a_size, self.a_panels, self.a_archive):
             tb.addAction(a)
+        tb.addSeparator()
+
+        a_exp_tb = QAction(icon("export"), "Export / Report...", self)
+        a_exp_tb.setToolTip(
+            "Open Export & Print Studio for Plots, Tables, File Renaming, and Full PDF/HTML Reports (Ctrl+P)"
+        )
+        a_exp_tb.triggered.connect(lambda: self.open_export_studio(2))
+        tb.addAction(a_exp_tb)
 
         spacer = QWidget()
         spacer.setSizePolicy(spacer.sizePolicy().Policy.Expanding, spacer.sizePolicy().Policy.Preferred)
         tb.addWidget(spacer)
 
-        lbl_cols = QLabel("Ploidy columns:")
-        lbl_cols.setStyleSheet("color: #475569; font-weight: 500; padding-right: 4px;")
+        lbl_cols = QLabel("Allele columns:")
+        lbl_cols.setStyleSheet("color: #515154; padding-right: 4px;")
         tb.addWidget(lbl_cols)
         self.n_alleles = QComboBox()
-        self.n_alleles.addItems(["2 alleles", "4 alleles", "6 alleles"])
+        for k in PLOIDY_CHOICES:
+            self.n_alleles.addItem(f"{k} allele{'s' if k > 1 else ''}", k)
+        self.n_alleles.setCurrentIndex(1)  # 2 alleles default
+        self.n_alleles.setToolTip("Choose how many allele/size/height columns to display per marker (diploid = 2, polyploid = 3–8)")
         self.n_alleles.currentIndexChanged.connect(lambda _: self.refresh_genotypes())
         tb.addWidget(self.n_alleles)
         self.addToolBar(tb)
 
-        # Main horizontal splitter: sleek macOS sidebar + main workspace
+        # Main horizontal splitter: macOS neutral sidebar + clean data workspace
         main_split = QSplitter(Qt.Horizontal)
         main_split.setChildrenCollapsible(False)
 
         sidebar = QWidget()
         sidebar.setObjectName("SidebarPanel")
-        sidebar.setMinimumWidth(225)
-        sidebar.setMaximumWidth(290)
+        sidebar.setMinimumWidth(215)
+        sidebar.setMaximumWidth(275)
         dl = QVBoxLayout(sidebar)
-        dl.setContentsMargins(12, 14, 12, 12)
-        dl.setSpacing(8)
-
-        # Brand header inside sidebar
-        brand_row = QHBoxLayout()
-        brand_ic = QLabel()
-        pm = app_pixmap(28)
-        pm.setDevicePixelRatio(2)
-        brand_ic.setPixmap(pm)
-        brand_ic.setFixedSize(28, 28)
-        brand_row.addWidget(brand_ic)
-        brand_txt = QLabel("<b>FragmentMapper</b>")
-        brand_txt.setStyleSheet("font-size: 14px; color: #0F172A;")
-        brand_row.addWidget(brand_txt)
-        brand_row.addStretch()
-        dl.addLayout(brand_row)
+        dl.setContentsMargins(10, 12, 10, 10)
+        dl.setSpacing(6)
 
         proj_hdr = QLabel("PROJECTS")
         proj_hdr.setObjectName("SidebarTitle")
@@ -210,41 +392,21 @@ class MainWindow(QMainWindow):
         ar_card = QFrame()
         ar_card.setObjectName("ArchiveCard")
         ar_lay = QVBoxLayout(ar_card)
-        ar_lay.setContentsMargins(10, 8, 10, 8)
+        ar_lay.setContentsMargins(9, 7, 9, 7)
         self.archive_label = QLabel()
         self.archive_label.setWordWrap(True)
-        self.archive_label.setStyleSheet("color: #475569; font-size: 11px;")
+        self.archive_label.setStyleSheet("color: #515154; font-size: 11px;")
         ar_lay.addWidget(self.archive_label)
         dl.addWidget(ar_card)
 
         main_split.addWidget(sidebar)
 
-        # Right workspace area
+        # Right workspace area — clean, minimal, focused on tables
         workspace = QWidget()
         wl = QVBoxLayout(workspace)
-        wl.setContentsMargins(14, 12, 14, 12)
-        wl.setSpacing(10)
+        wl.setContentsMargins(10, 10, 10, 10)
+        wl.setSpacing(0)
 
-        # Quick workflow banner
-        self.banner = QFrame()
-        self.banner.setObjectName("HintBanner")
-        bl = QHBoxLayout(self.banner)
-        bl.setContentsMargins(12, 7, 12, 7)
-        hint = QLabel(
-            "<span style='color:#1E40AF; font-weight:600;'>Workflow:</span> "
-            "<span style='color:#334155;'>"
-            "1. Create/select a project  &rarr;  "
-            "2. Add <code>.fsa</code> files  &rarr;  "
-            "3. Set <b>Panel</b> &amp; <b>Size Standard</b> (<code>Ctrl+D</code> fills down)  &rarr;  "
-            "4. Click <b>Analyze</b>  &rarr;  "
-            "5. Double-click any row to inspect &amp; score traces."
-            "</span>"
-        )
-        hint.setWordWrap(True)
-        bl.addWidget(hint)
-        wl.addWidget(self.banner)
-
-        # Tabs: Samples & Genotypes
         self.tabs = QTabWidget()
 
         # --- Samples tab ---
@@ -254,33 +416,73 @@ class MainWindow(QMainWindow):
         self.sv = QTableView()
         self.sv.setModel(self.sp)
         self.sv.setSortingEnabled(True)
+        self.sv.sortByColumn(-1, Qt.AscendingOrder)
         self.sv.setAlternatingRowColors(True)
         self.sv.setSelectionBehavior(QAbstractItemView.SelectItems)
-        self.sv.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.SelectedClicked)
+        self.sv.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.sv.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.sv.horizontalHeader().setStretchLastSection(True)
-        self.sv.verticalHeader().setDefaultSectionSize(28)
+        self.sv.verticalHeader().setDefaultSectionSize(26)
         self.sv.verticalHeader().setVisible(False)
-        self.sv.setItemDelegateForColumn(3, ComboDelegate(sample_type_items, self))
-        self.sv.setItemDelegateForColumn(4, ComboDelegate(lambda: [""] + list(self.ar.panels()), self))
-        self.sv.setItemDelegateForColumn(5, ComboDelegate(lambda: [""] + list(self.ar.size_standards()), self))
-        self.sv.setItemDelegateForColumn(6, ComboDelegate(lambda: list(self.ar.methods()), self))
+        self.sv.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.sv.customContextMenuRequested.connect(self._samples_context_menu)
+
+        self.sv.setItemDelegateForColumn(
+            SamplesModel.COL_SAMPLE_TYPE, ComboDelegate(sample_type_items, self.sv, self)
+        )
+        self.sv.setItemDelegateForColumn(
+            SamplesModel.COL_PANEL, ComboDelegate(lambda: [""] + self._available_panels(), self.sv, self)
+        )
+        self.sv.setItemDelegateForColumn(
+            SamplesModel.COL_STD, ComboDelegate(lambda: [""] + list(self.ar.size_standards()), self.sv, self)
+        )
+        self.sv.setItemDelegateForColumn(
+            SamplesModel.COL_METHOD, ComboDelegate(lambda: list(self.ar.methods()), self.sv, self)
+        )
         self.sv.doubleClicked.connect(self._sample_dclick)
+        self.sp.multiSortChanged.connect(self._update_sort_buttons)
 
         sw = QWidget()
         sl = QVBoxLayout(sw)
-        sl.setContentsMargins(10, 10, 10, 10)
-        sl.setSpacing(8)
+        sl.setContentsMargins(8, 8, 8, 8)
+        sl.setSpacing(6)
         sf_row = QHBoxLayout()
+        sf_row.setSpacing(6)
         self.s_filter = QLineEdit()
         self.s_filter.setPlaceholderText("Filter samples by file, sample name, panel, well, or status...")
         self.s_filter.setClearButtonEnabled(True)
         self.s_filter.textChanged.connect(self.sp.setFilterFixedString)
         sf_row.addWidget(self.s_filter, 1)
-        btn_fill = QPushButton("Fill Down (Ctrl+D)")
-        btn_fill.setToolTip("Copy top selected cell value down to all selected rows")
+
+        self.s_unrev = QCheckBox("Unreviewed only")
+        self.s_unrev.setToolTip("Show only samples not yet marked as Reviewed (helpful when resuming large runs)")
+        self.s_unrev.toggled.connect(self._sfilter)
+        sf_row.addWidget(self.s_unrev)
+
+        self.btn_batch = QPushButton("Set for Selected ▾")
+        self.btn_batch.setToolTip(
+            "Assign Panel, Size Standard, Analysis Method, Sample Type, or Reviewed status to all selected samples at once"
+        )
+        self.btn_batch.clicked.connect(self._show_batch_menu)
+        sf_row.addWidget(self.btn_batch)
+
+        self.btn_proj_panels = QPushButton("Project Panels...")
+        self.btn_proj_panels.setToolTip(
+            "Filter which installed panels appear in the Panel dropdown for this project"
+        )
+        self.btn_proj_panels.clicked.connect(self.configure_project_panels)
+        sf_row.addWidget(self.btn_proj_panels)
+
+        self.btn_s_sort = QPushButton("Multi-Sort...")
+        self.btn_s_sort.setToolTip("Sort samples by multiple columns (e.g. Sample Name → Panel), or Shift+Click headers")
+        self.btn_s_sort.clicked.connect(lambda: self.open_multi_sort(for_genotypes=False))
+        sf_row.addWidget(self.btn_s_sort)
+
+        btn_fill = QPushButton("Fill Down")
+        btn_fill.setToolTip("Copy top selected cell value down to all selected rows (Ctrl+D)")
         btn_fill.clicked.connect(self.fill_down)
         sf_row.addWidget(btn_fill)
+
         sl.addLayout(sf_row)
         sl.addWidget(self.sv)
         self.tabs.addTab(sw, "Samples")
@@ -292,18 +494,21 @@ class MainWindow(QMainWindow):
         self.gv = QTableView()
         self.gv.setModel(self.gp)
         self.gv.setSortingEnabled(True)
+        self.gv.sortByColumn(-1, Qt.AscendingOrder)
         self.gv.setAlternatingRowColors(True)
         self.gv.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.gv.horizontalHeader().setStretchLastSection(True)
-        self.gv.verticalHeader().setDefaultSectionSize(28)
+        self.gv.verticalHeader().setDefaultSectionSize(26)
         self.gv.verticalHeader().setVisible(False)
         self.gv.doubleClicked.connect(self._genotype_dclick)
+        self.gp.multiSortChanged.connect(self._update_sort_buttons)
 
         gw = QWidget()
         gl = QVBoxLayout(gw)
-        gl.setContentsMargins(10, 10, 10, 10)
-        gl.setSpacing(8)
+        gl.setContentsMargins(8, 8, 8, 8)
+        gl.setSpacing(6)
         fl = QHBoxLayout()
+        fl.setSpacing(6)
         self.g_filter = QLineEdit()
         self.g_filter.setPlaceholderText("Filter genotypes by sample, marker, allele, dye, or flag...")
         self.g_filter.setClearButtonEnabled(True)
@@ -315,6 +520,12 @@ class MainWindow(QMainWindow):
         self.c_mis.toggled.connect(self._gfilter)
         fl.addWidget(self.c_flag)
         fl.addWidget(self.c_mis)
+
+        self.btn_g_sort = QPushButton("Multi-Sort...")
+        self.btn_g_sort.setToolTip("Sort genotypes by multiple columns (e.g. Marker → Sample Name)")
+        self.btn_g_sort.clicked.connect(lambda: self.open_multi_sort(for_genotypes=True))
+        fl.addWidget(self.btn_g_sort)
+
         gl.addLayout(fl)
         gl.addWidget(self.gv)
         self.tabs.addTab(gw, "Genotypes")
@@ -324,12 +535,258 @@ class MainWindow(QMainWindow):
         main_split.addWidget(workspace)
         main_split.setStretchFactor(1, 1)
         self.setCentralWidget(main_split)
-        self.statusBar().showMessage("Ready.")
+        self.statusBar().showMessage(
+            "Ready — Double-click dropdown cells to edit (applies to all selected rows) · Ctrl+C / Ctrl+V copies & pastes cells."
+        )
+
+    def _current_ploidy_cols(self) -> int:
+        return int(self.n_alleles.currentData() or 2)
+
+    def _available_panels(self) -> List[str]:
+        all_p = list(self.ar.panels())
+        if self.pid is None:
+            return all_p
+        allowed = self.ar.project_allowed_panels(self.pid)
+        if not allowed:
+            return all_p
+        allowed_set = set(allowed)
+        filtered = [p for p in all_p if p in allowed_set]
+        return filtered if filtered else all_p
+
+    def _update_project_panels_btn(self):
+        all_p = list(self.ar.panels())
+        allowed = self.ar.project_allowed_panels(self.pid) if self.pid is not None else []
+        if allowed and len(allowed) < len(all_p):
+            self.btn_proj_panels.setText(f"Project Panels ({len(allowed)}/{len(all_p)})")
+        else:
+            self.btn_proj_panels.setText("Project Panels...")
+
+    def configure_project_panels(self):
+        if not self._need_project():
+            return
+        all_p = list(self.ar.panels())
+        if not all_p:
+            QMessageBox.information(
+                self, "Project Panels", "No panels are stored yet. Open Tools → Panel Manager to create or import panels."
+            )
+            return
+        cur = self.ar.project_allowed_panels(self.pid)
+        dlg = ProjectPanelsDialog(all_p, cur, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            subset = dlg.selected_subset()
+            self.ar.set_project_allowed_panels(self.pid, subset)
+            self._update_project_panels_btn()
+            n_txt = f"{len(subset)} of {len(all_p)}" if subset else f"all {len(all_p)}"
+            self.statusBar().showMessage(f"Project Panel dropdowns updated: showing {n_txt} panel(s).", 6000)
+
+    def _sfilter(self):
+        self.sp.only_unreviewed = self.s_unrev.isChecked()
+        self.sp.invalidate()
 
     def _gfilter(self):
         self.gp.only_flagged = self.c_flag.isChecked()
         self.gp.only_mismatch = self.c_mis.isChecked()
-        self.gp.invalidateFilter()
+        self.gp.invalidate()
+
+    def _update_sort_buttons(self):
+        ns = len(self.sp.multi_sort_specs)
+        self.btn_s_sort.setText(f"Multi-Sort ({ns})" if ns > 1 else "Multi-Sort...")
+        ng = len(self.gp.multi_sort_specs)
+        self.btn_g_sort.setText(f"Multi-Sort ({ng})" if ng > 1 else "Multi-Sort...")
+
+    def open_multi_sort(self, for_genotypes: Optional[bool] = None):
+        if for_genotypes is None:
+            for_genotypes = self.tabs.currentIndex() == 1
+        if for_genotypes:
+            cols = list(self.gm.cols)
+            proxy = self.gp
+        else:
+            cols = list(SamplesModel.COLS)
+            proxy = self.sp
+        dlg = MultiSortDialog(cols, proxy.multi_sort_specs, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            specs = dlg.specs()
+            proxy.set_multi_sort(specs)
+            if specs:
+                desc = " → ".join(
+                    f"{cols[c]} ({'Asc' if o == Qt.AscendingOrder else 'Desc'})" for c, o in specs
+                )
+                self.statusBar().showMessage(f"Sorted by: {desc}", 7000)
+            else:
+                self.statusBar().showMessage("Sort order reset.", 4000)
+
+    # ------------------------------------ Batch Edit & Copy/Paste on Samples
+    def _build_batch_menu(self, menu: QMenu):
+        sel_rows = self._selected_proxy_rows()
+        n = len(sel_rows)
+        suffix = f" ({n} selected)" if n else ""
+
+        m_panel = menu.addMenu(f"Set Panel{suffix}")
+        m_panel.addAction("(Clear Panel)", lambda: self.batch_set_selected("panel", ""))
+        for p in self._available_panels():
+            m_panel.addAction(p, lambda v=p: self.batch_set_selected("panel", v))
+
+        m_std = menu.addMenu(f"Set Size Standard{suffix}")
+        m_std.addAction("(Clear Size Standard)", lambda: self.batch_set_selected("size_standard", ""))
+        for s in self.ar.size_standards():
+            m_std.addAction(s, lambda v=s: self.batch_set_selected("size_standard", v))
+
+        m_meth = menu.addMenu(f"Set Analysis Method{suffix}")
+        for m in self.ar.methods():
+            m_meth.addAction(m, lambda v=m: self.batch_set_selected("method", v))
+
+        m_type = menu.addMenu(f"Set Sample Type{suffix}")
+        for st in sample_type_items():
+            m_type.addAction(st, lambda v=st: self.batch_set_selected("sample_type", v))
+
+        menu.addSeparator()
+        menu.addAction("✓ Mark Selected as Reviewed", lambda: self.batch_set_selected("reviewed", 1))
+        menu.addAction("Clear Reviewed Mark on Selected", lambda: self.batch_set_selected("reviewed", 0))
+
+    def _show_batch_menu(self):
+        if not self._need_project():
+            return
+        menu = QMenu(self)
+        self._build_batch_menu(menu)
+        menu.exec(self.btn_batch.mapToGlobal(QPoint(0, self.btn_batch.height())))
+
+    def _samples_context_menu(self, pos: QPoint):
+        if self.pid is None:
+            return
+        menu = QMenu(self)
+        self._build_batch_menu(menu)
+        menu.addSeparator()
+        menu.addAction("Copy Selected Cells (Ctrl+C)", self.copy_cells)
+        menu.addAction("Paste into Selected Cells (Ctrl+V)", self.paste_cells)
+        menu.addAction("Fill Down (Ctrl+D)", self.fill_down)
+        menu.addSeparator()
+        menu.addAction("Display Plots for Selected (Ctrl+L)", self.plot_selected)
+        menu.addAction("Size Match Editor for Selected (Ctrl+M)", self.size_match)
+        menu.addSeparator()
+        menu.addAction("Remove Selected from Project", self.remove_samples)
+        menu.exec(self.sv.viewport().mapToGlobal(pos))
+
+    def _selected_proxy_rows(self) -> List[int]:
+        if self.sv.selectionModel() is None:
+            return []
+        return sorted({i.row() for i in self.sv.selectionModel().selectedIndexes()})
+
+    def batch_set_selected(self, field: str, value):
+        if not self._need_project():
+            return
+        proxy_rows = self._selected_proxy_rows()
+        if not proxy_rows:
+            QMessageBox.information(self, "No Selection", "Select one or more samples in the Samples table first.")
+            return
+        col_map = {
+            "reviewed": SamplesModel.COL_REVIEWED,
+            "sample_type": SamplesModel.COL_SAMPLE_TYPE,
+            "panel": SamplesModel.COL_PANEL,
+            "size_standard": SamplesModel.COL_STD,
+            "method": SamplesModel.COL_METHOD,
+        }
+        col = col_map[field]
+        role = Qt.CheckStateRole if field == "reviewed" else Qt.EditRole
+        set_val = (Qt.Checked if value else Qt.Unchecked) if field == "reviewed" else value
+        src_rows = sorted({self.sp.mapToSource(self.sp.index(r, 0)).row() for r in proxy_rows})
+        for sr in src_rows:
+            self.sm.setData(self.sm.index(sr, col), set_val, role)
+        default_keys = {"panel": "default_panel", "size_standard": "default_std", "method": "default_method"}
+        if field in default_keys and value:
+            self.ar.set_setting(default_keys[field], value)
+        self.statusBar().showMessage(f"Updated {field.replace('_', ' ')} across {len(src_rows)} selected sample(s).", 5000)
+
+    def copy_cells(self):
+        view = self.gv if self.tabs.currentIndex() == 1 else self.sv
+        if view.selectionModel() is None:
+            return
+        idxs = view.selectionModel().selectedIndexes()
+        if not idxs:
+            return
+        rows = sorted({i.row() for i in idxs})
+        cols = sorted({i.column() for i in idxs})
+        lookup = {(i.row(), i.column()): i for i in idxs}
+        model = view.model()
+        lines = []
+        for r in rows:
+            vals = []
+            for c in cols:
+                idx = lookup.get((r, c))
+                if idx is None:
+                    vals.append("")
+                else:
+                    v = model.data(idx, Qt.EditRole)
+                    if v is None or v == "":
+                        v = model.data(idx, Qt.DisplayRole)
+                    vals.append("" if v is None else str(v))
+            lines.append("\t".join(vals))
+        QApplication.clipboard().setText("\n".join(lines))
+        self.statusBar().showMessage(f"Copied {len(rows)} row(s) × {len(cols)} column(s) to clipboard.", 4000)
+
+    def paste_cells(self):
+        if self.tabs.currentIndex() == 1:
+            # Allow pasting into Comment column in Genotypes tab if selected
+            raw = QApplication.clipboard().text()
+            if not raw or self.gv.selectionModel() is None:
+                return
+            val = raw.splitlines()[0].split("\t")[0].strip()
+            comment_col = self.gm.cols.index("Comment")
+            for r in sorted({i.row() for i in self.gv.selectionModel().selectedIndexes()}):
+                self.gp.setData(self.gp.index(r, comment_col), val, Qt.EditRole)
+            return
+
+        if self.pid is None or self.sv.selectionModel() is None:
+            return
+        raw = QApplication.clipboard().text()
+        if raw is None or raw == "":
+            return
+        raw_clean = raw.rstrip("\r\n")
+        grid = [line.split("\t") for line in raw_clean.splitlines()] if raw_clean else [[""]]
+        idxs = self.sv.selectionModel().selectedIndexes()
+        if not idxs:
+            return
+
+        editable_cols = set(SamplesModel.EDITABLE.keys()) | {SamplesModel.COL_REVIEWED}
+        sel_rows = sorted({i.row() for i in idxs})
+        sel_cols = sorted({i.column() for i in idxs})
+        n_updated = 0
+
+        if len(grid) == 1 and len(grid[0]) == 1:
+            # Single copied value -> map all selected editable cells to source indices first
+            val = grid[0][0].strip()
+            src_targets = [
+                self.sp.mapToSource(i) for i in idxs if i.column() in editable_cols
+            ]
+            for si in src_targets:
+                if self.sm.setData(si, val, Qt.EditRole):
+                    n_updated += 1
+        elif len(grid) == 1 and len(grid[0]) > 1:
+            c0 = sel_cols[0]
+            src_targets = []
+            for r in sel_rows:
+                for dc, val in enumerate(grid[0]):
+                    c = c0 + dc
+                    if c < self.sp.columnCount() and c in editable_cols:
+                        src_targets.append((self.sp.mapToSource(self.sp.index(r, c)), val.strip()))
+            for si, val in src_targets:
+                if self.sm.setData(si, val, Qt.EditRole):
+                    n_updated += 1
+        else:
+            r0, c0 = sel_rows[0], sel_cols[0]
+            src_targets = []
+            for dr, row_vals in enumerate(grid):
+                r = r0 + dr
+                if r >= self.sp.rowCount():
+                    break
+                for dc, val in enumerate(row_vals):
+                    c = c0 + dc
+                    if c < self.sp.columnCount() and c in editable_cols:
+                        src_targets.append((self.sp.mapToSource(self.sp.index(r, c)), val.strip()))
+            for si, val in src_targets:
+                if self.sm.setData(si, val, Qt.EditRole):
+                    n_updated += 1
+
+        self.statusBar().showMessage(f"Pasted clipboard into {n_updated} cell(s).", 4000)
 
     def _update_title(self):
         name = ""
@@ -339,11 +796,12 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"FragmentMapper {__version__}" + (f"  —  {name}" if name else ""))
         db_short = os.path.basename(self.ar.db_path)
         self.archive_label.setText(
-            f"<b style='color:#1E293B;'>Archive:</b> {db_short}<br>"
+            f"<b style='color:#1D1D1F;'>Archive:</b> {db_short}<br>"
             f"<b>{self.ar.count_samples():,}</b> indexed <code>.fsa</code> files<br>"
             f"<b>{self.ar.count_historical():,}</b> historical calls"
         )
         self.archive_label.setToolTip(self.ar.db_path)
+        self._update_project_panels_btn()
 
     # -------------------------------------------------------- projects
     def refresh_projects(self):
@@ -389,18 +847,17 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Demo Project Loaded",
-                f"Loaded <b>{info['project_name']}</b> ({info['n_samples']} synthetic ABIF <code>.fsa</code> samples, "
+                f"Loaded <b>{info['project_name']}</b> ({info['n_samples']} synthetic <code>.fsa</code> samples, "
                 f"panel <b>{info['panel_name']}</b>).<br><br>"
-                "Included scenarios to explore:<br>"
+                "Included scenarios:<br>"
                 "• <b>A01–A02:</b> Clean heterozygote &amp; homozygote diploid calls<br>"
                 "• <b>A03:</b> Historical reference mismatch (<i>Genotypes &rarr; Mismatches vs. Historical</i>)<br>"
-                "• <b>A04:</b> Novel off-bin microvariant (<code>?</code>) for manual scoring practice<br>"
+                "• <b>A04:</b> Novel off-bin microvariant (<code>?</code>) for manual scoring<br>"
                 "• <b>A05–A06:</b> Low RFU, heterozygote imbalance &amp; saturated pull-up flags<br>"
-                "• <b>A07–A08:</b> Positive &amp; Negative (water blank) controls<br><br>"
-                "Double-click any row in <b>Samples</b> or <b>Genotypes</b> to inspect the electropherograms.",
+                "• <b>A07–A08:</b> Positive &amp; Negative (water blank) controls",
             )
 
-        self._run(job, "Generating mock .fsa traces & scoring demo project...", done)
+        self._run(job, "Generating demo traces & scoring project...", done)
 
     def rename_project(self):
         if self.pid is None:
@@ -493,7 +950,7 @@ class MainWindow(QMainWindow):
         self._update_title()
         msg = (
             f"{n} sample(s) added.\n\nSet Panel, Size Standard, and Analysis Method "
-            "(select cells and press Ctrl+D to fill down), then click Analyze."
+            "(select multiple samples and double-click a dropdown, or use 'Set for Selected ▾'), then click Analyze."
         )
         if errs:
             msg += "\n\nUnreadable files:\n" + "\n".join(errs[:20])
@@ -517,13 +974,19 @@ class MainWindow(QMainWindow):
         by_col = {}
         for i in idx:
             by_col.setdefault(i.column(), []).append(i)
+        editable_cols = set(SamplesModel.EDITABLE.keys()) | {SamplesModel.COL_REVIEWED}
         for col, items in by_col.items():
-            if self.sm.EDITABLE.get(col) is None:
+            if col not in editable_cols:
                 continue
             val = items[0].data(Qt.EditRole)
-            for i in items[1:]:
-                self.sp.setData(i, val, Qt.EditRole)
-        for col, key in ((4, "default_panel"), (5, "default_std"), (6, "default_method")):
+            src_targets = [self.sp.mapToSource(i) for i in items[1:]]
+            for si in src_targets:
+                self.sm.setData(si, val, Qt.EditRole)
+        for col, key in (
+            (SamplesModel.COL_PANEL, "default_panel"),
+            (SamplesModel.COL_STD, "default_std"),
+            (SamplesModel.COL_METHOD, "default_method"),
+        ):
             if col in by_col:
                 self.ar.set_setting(key, by_col[col][0].data(Qt.EditRole))
 
@@ -570,7 +1033,7 @@ class MainWindow(QMainWindow):
         )
 
     def refresh_genotypes(self):
-        n = (2, 4, 6)[self.n_alleles.currentIndex()]
+        n = self._current_ploidy_cols()
         if self.gm.n != n:
             self.gm.n = n
             self.gm.cols = self.gm._cols()
@@ -587,10 +1050,20 @@ class MainWindow(QMainWindow):
         w = PlotWindow(self.ar, self.an, self.pid, rows, self.undo, marker, parent=self)
         w.setAttribute(Qt.WA_DeleteOnClose)
         w.callsChanged.connect(lambda _sid: self._calls_changed())
+        w.sampleReviewedChanged.connect(self._on_sample_reviewed_changed)
+        w.panelEdited.connect(self._on_panel_edited_in_plot)
         w.openSizeMatch.connect(lambda sids: self.size_match([r for r in self.sm.rows if r["sample_id"] in sids]))
         w.destroyed.connect(lambda *_: self.plot_windows.remove(w) if w in self.plot_windows else None)
         self.plot_windows.append(w)
         w.show()
+
+    def _on_sample_reviewed_changed(self, sid: int, reviewed: bool):
+        self.sm.set_reviewed_for_sid(sid, reviewed)
+        self.sp.invalidate()
+
+    def _on_panel_edited_in_plot(self):
+        self.an.reload_library()
+        self.refresh_genotypes()
 
     def _calls_changed(self):
         QTimer.singleShot(0, self.refresh_genotypes)
@@ -609,7 +1082,8 @@ class MainWindow(QMainWindow):
             self._open_plot(rows)
 
     def _sample_dclick(self, idx):
-        if self.sm.EDITABLE.get(self.sp.mapToSource(idx).column()) is None:
+        src_col = self.sp.mapToSource(idx).column()
+        if src_col not in SamplesModel.EDITABLE and src_col != SamplesModel.COL_REVIEWED:
             self._open_plot([self.sm.rows[self.sp.mapToSource(idx).row()]])
 
     def _genotype_dclick(self, idx):
@@ -638,6 +1112,35 @@ class MainWindow(QMainWindow):
         dlg.changed.connect(self.an.reload_library)
         dlg.exec()
         self.an.reload_library()
+        self._update_project_panels_btn()
+
+    # ---------------------------------------------- Export & Print Studio
+    def open_export_studio(
+        self,
+        initial_tab: int = 2,
+        sample_rows: Optional[List[dict]] = None,
+        marker: str = "",
+        x_range=None,
+        visible_dyes=None,
+        panes_per_page: int = 4,
+    ):
+        if not self._need_project():
+            return
+        rows = sample_rows if sample_rows is not None else (self._selected_sample_rows() or self.sm.rows)
+        dlg = ExportStudioDialog(
+            self.ar,
+            self.an,
+            self.pid,
+            sample_rows=rows,
+            initial_tab=initial_tab,
+            initial_marker=marker,
+            initial_x_range=x_range,
+            initial_dyes=visible_dyes,
+            initial_panes=panes_per_page,
+            parent=self,
+        )
+        dlg.tbl_ploidy_sb.setValue(self._current_ploidy_cols())
+        dlg.exec()
 
     # ------------------------------------------------------ import/export
     def bulk_import(self):
@@ -708,7 +1211,7 @@ class MainWindow(QMainWindow):
             d.update(json.loads(r["call_json"]))
             d["panel"] = r["panel"]
             rows.append(d)
-        n = write_genotype_table(rows, f, (2, 4, 6)[self.n_alleles.currentIndex()])
+        n = write_genotype_table(rows, f, self._current_ploidy_cols())
         self.statusBar().showMessage(f"Exported {n:,} genotype rows to {f}", 10000)
 
     def export_fsa(self):
@@ -728,7 +1231,7 @@ class MainWindow(QMainWindow):
             self,
             "Sample Files Exported",
             f"{n} unmodified sample file(s) copied.\n\n"
-            "Original ABIF files are never modified and remain compatible with any ABIF-compliant software.",
+            "Original trace files are never modified and remain compatible with any ABIF-compliant software.",
         )
 
     def change_archive(self):
@@ -741,7 +1244,9 @@ class MainWindow(QMainWindow):
         )
         if f:
             QSettings().setValue("archive_path", f)
-            QMessageBox.information(self, "Archive Location Updated", "Restart FragmentMapper to open the selected archive.")
+            QMessageBox.information(
+                self, "Archive Location Updated", "Restart FragmentMapper to open the selected archive."
+            )
 
     # ----------------------------------------------------- browser/audit
     def archive_browser(self):
@@ -752,10 +1257,10 @@ class MainWindow(QMainWindow):
         dlg.setWindowTitle("Audit Trail — Manual Scoring History")
         dlg.resize(960, 520)
         lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setContentsMargins(12, 12, 12, 12)
         t = QTableWidget(0, 7)
         t.setAlternatingRowColors(True)
-        t.verticalHeader().setDefaultSectionSize(26)
+        t.verticalHeader().setDefaultSectionSize(25)
         t.verticalHeader().setVisible(False)
         t.horizontalHeader().setStretchLastSection(True)
         t.setHorizontalHeaderLabels(["Timestamp", "User", "Sample File", "Marker", "Action", "Before", "After"])
@@ -776,22 +1281,22 @@ class MainWindow(QMainWindow):
     def about(self):
         dlg = QDialog(self)
         dlg.setWindowTitle("About FragmentMapper")
-        dlg.setFixedWidth(480)
+        dlg.setFixedWidth(460)
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(24, 24, 24, 20)
         lay.setSpacing(12)
 
         top = QHBoxLayout()
         ic_lbl = QLabel()
-        pm = app_pixmap(72)
+        pm = app_pixmap(64)
         pm.setDevicePixelRatio(2)
         ic_lbl.setPixmap(pm)
-        ic_lbl.setFixedSize(72, 72)
+        ic_lbl.setFixedSize(64, 64)
         top.addWidget(ic_lbl)
 
         title_lbl = QLabel(
-            f"<div style='font-size:18px; font-weight:700; color:#0F172A;'>FragmentMapper {__version__}</div>"
-            "<div style='color:#475569; margin-top:4px;'>Open-source capillary-electrophoresis fragment analysis "
+            f"<div style='font-size:17px; font-weight:700; color:#1D1D1F;'>FragmentMapper {__version__}</div>"
+            "<div style='color:#515154; margin-top:3px;'>Capillary-electrophoresis fragment analysis "
             "and microsatellite genotyping for macOS, Windows, and Linux.</div>"
         )
         title_lbl.setWordWrap(True)
@@ -799,10 +1304,10 @@ class MainWindow(QMainWindow):
         lay.addLayout(top)
 
         body = QLabel(
-            "• Reads ABIF (<code>.fsa</code>, <code>.hid</code>) trace files strictly read-only.<br>"
+            "• Reads <code>.fsa</code> / <code>.hid</code> trace files strictly read-only.<br>"
             "• Calibration: Local Southern (Elder &amp; Southern, 1983), cubic spline, and polynomial fits.<br>"
             "• High-capacity SQLite archive indexing tens to hundreds of thousands of historical traces.<br><br>"
-            "<span style='color:#64748B; font-size:11px;'>Independent open-source software project, not affiliated "
+            "<span style='color:#6E6E73; font-size:11px;'>Independent open-source software project, not affiliated "
             "with or endorsed by any commercial instrument or software vendor.</span>"
         )
         body.setWordWrap(True)
@@ -826,108 +1331,3 @@ class MainWindow(QMainWindow):
         w.failed.connect(lambda tb: (dlg.close(), QMessageBox.critical(self, "Error", tb[-2000:])))
         w.start()
         self._worker = w
-
-
-class ArchiveBrowser(QDialog):
-    def __init__(self, main: MainWindow):
-        super().__init__(main)
-        self.main = main
-        self.ar = main.ar
-        self.setWindowTitle("Archive Browser — Historical Sample Search")
-        self.resize(1180, 660)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(10)
-
-        f = QHBoxLayout()
-        self.text = QLineEdit()
-        self.text.setPlaceholderText("Sample / file / run / plate contains...")
-        self.d_from = QLineEdit()
-        self.d_from.setPlaceholderText("From YYYY-MM-DD")
-        self.d_from.setMaximumWidth(145)
-        self.d_to = QLineEdit()
-        self.d_to.setPlaceholderText("To YYYY-MM-DD")
-        self.d_to.setMaximumWidth(145)
-        self.marker = QLineEdit()
-        self.marker.setPlaceholderText("Marker")
-        self.marker.setMaximumWidth(130)
-        self.allele = QLineEdit()
-        self.allele.setPlaceholderText("Allele")
-        self.allele.setMaximumWidth(110)
-        b = QPushButton("Search")
-        b.setObjectName("PrimaryButton")
-        b.setDefault(True)
-        b.clicked.connect(self.search)
-        for w in (self.text, self.d_from, self.d_to, self.marker, self.allele, b):
-            f.addWidget(w)
-        lay.addLayout(f)
-
-        self.t = QTableWidget(0, 8)
-        self.t.setAlternatingRowColors(True)
-        self.t.verticalHeader().setDefaultSectionSize(26)
-        self.t.verticalHeader().setVisible(False)
-        self.t.horizontalHeader().setStretchLastSection(True)
-        self.t.setHorizontalHeaderLabels(
-            ["Sample File", "Sample Name", "Run Date", "Run", "Plate", "Well", "Instrument", "Location"]
-        )
-        self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.t.setSortingEnabled(True)
-        lay.addWidget(self.t, 1)
-
-        bl = QHBoxLayout()
-        self.count = QLabel()
-        self.count.setStyleSheet("color: #475569;")
-        bl.addWidget(self.count)
-        bl.addStretch()
-        b_imp = QPushButton("Import Folder into Archive...")
-        b_imp.clicked.connect(self.main.bulk_import)
-        bl.addWidget(b_imp)
-        b_add = QPushButton("Add Selected to Current Project")
-        b_add.setObjectName("PrimaryButton")
-        b_add.clicked.connect(self.add)
-        bl.addWidget(b_add)
-        lay.addLayout(bl)
-        self.search()
-
-    def search(self):
-        rows = self.ar.search_samples(
-            self.text.text().strip(),
-            self.d_from.text().strip(),
-            self.d_to.text().strip(),
-            self.marker.text().strip(),
-            self.allele.text().strip(),
-        )
-        self.t.setSortingEnabled(False)
-        self.t.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            vals = [
-                r["file_name"],
-                r["sample_name"],
-                (r["run_start"] or "").replace("T", " "),
-                r["run_name"],
-                r["container"],
-                r["well"],
-                r["instrument"],
-                r["path"],
-            ]
-            for c, v in enumerate(vals):
-                it = QTableWidgetItem(str(v or ""))
-                it.setData(Qt.UserRole, r["id"])
-                self.t.setItem(i, c, it)
-        self.t.setSortingEnabled(True)
-        self.t.resizeColumnsToContents()
-        self.count.setText(
-            f"{len(rows):,} hit(s) of {self.ar.count_samples():,} archived sample files"
-            + (" (limited to 5,000)" if len(rows) >= 5000 else "")
-        )
-
-    def add(self):
-        if not self.main._need_project():
-            return
-        ids = sorted({self.t.item(i.row(), 0).data(Qt.UserRole) for i in self.t.selectionModel().selectedRows()})
-        panel, std, method = self.main._defaults()
-        n = self.ar.add_to_project(self.main.pid, ids, panel, std, method)
-        self.main.sm.load(self.main.pid)
-        self.main.refresh_projects()
-        QMessageBox.information(self, "Samples Added", f"{n} sample(s) added to the project.")

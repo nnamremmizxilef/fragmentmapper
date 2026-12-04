@@ -26,6 +26,8 @@ if ! "$PYTHON_BIN" -c "import PyInstaller" >/dev/null 2>&1; then
 fi
 
 echo "==> Building FragmentMapper.app bundle..."
+export PYINSTALLER_CONFIG_DIR="$PWD/build/.pyinstaller_cache"
+mkdir -p "$PYINSTALLER_CONFIG_DIR"
 "$PYTHON_BIN" -m PyInstaller packaging/fragmentmapper.spec --noconfirm --clean
 
 echo "==> Packaging macOS .dmg installer..."

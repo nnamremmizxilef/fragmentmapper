@@ -1,24 +1,49 @@
-"""Table models for the Samples and Genotypes tabs."""
+"""Table models, instant-popup delegates, and multi-level sort/filter proxies."""
 from __future__ import annotations
 
 import json
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QModelIndex,
+    QSortFilterProxyModel,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import QComboBox, QStyledItemDelegate
+from PySide6.QtWidgets import QAbstractItemDelegate, QApplication, QComboBox, QStyledItemDelegate, QTableView
 
 from ..core.analysis import quality_class
 from ..core.archive import SAMPLE_TYPES, Archive
 from .common import dye_qcolor, status_icon
 
-MISMATCH_BG = QColor("#FEE2E2")
-EDITED_BG = QColor("#EFF6FF")
+MISMATCH_BG = QColor("#FCEEEE")
+EDITED_BG = QColor("#EEF4FC")
+REVIEWED_BG = QColor("#F1F8F4")
+
+
+def _compare_values(va, vb) -> int:
+    if va == vb:
+        return 0
+    if va is None:
+        return -1
+    if vb is None:
+        return 1
+    try:
+        return -1 if va < vb else 1
+    except TypeError:
+        sa, sb = str(va).lower(), str(vb).lower()
+        if sa == sb:
+            return 0
+        return -1 if sa < sb else 1
 
 
 class SamplesModel(QAbstractTableModel):
     COLS = [
         "Status",
+        "Reviewed",
         "Sample File",
         "Sample Name",
         "Sample Type",
@@ -33,6 +58,7 @@ class SamplesModel(QAbstractTableModel):
     ]
     KEYS = [
         None,
+        "reviewed",
         "file_name",
         "sample_name",
         "sample_type",
@@ -45,7 +71,21 @@ class SamplesModel(QAbstractTableModel):
         "run_start",
         "instrument",
     ]
-    EDITABLE = {3: "sample_type", 4: "panel", 5: "size_standard", 6: "method"}
+    COL_REVIEWED = 1
+    COL_SAMPLE_TYPE = 4
+    COL_PANEL = 5
+    COL_STD = 6
+    COL_METHOD = 7
+    COL_SQ = 8
+    COL_WELL = 10
+    COL_RUN_DATE = 11
+
+    EDITABLE = {
+        COL_SAMPLE_TYPE: "sample_type",
+        COL_PANEL: "panel",
+        COL_STD: "size_standard",
+        COL_METHOD: "method",
+    }
     edited = Signal()
 
     def __init__(self, archive: Archive):
@@ -64,6 +104,7 @@ class SamplesModel(QAbstractTableModel):
                 sz = json.loads(d["sizing_json"]) if d.get("sizing_json") else None
                 d["sq"] = sz["sq"] if sz else None
                 d["manual"] = bool(sz and sz.get("manual"))
+                d["reviewed"] = int(bool(d.get("reviewed")))
                 self.rows.append(d)
         self.endResetModel()
 
@@ -79,50 +120,98 @@ class SamplesModel(QAbstractTableModel):
         return None
 
     def flags(self, idx):
+        if not idx.isValid():
+            return Qt.NoItemFlags
         f = Qt.ItemIsEnabled | Qt.ItemIsSelectable
-        if idx.column() in self.EDITABLE:
+        if idx.column() == self.COL_REVIEWED:
+            f |= Qt.ItemIsUserCheckable
+        elif idx.column() in self.EDITABLE:
             f |= Qt.ItemIsEditable
         return f
 
     def data(self, idx, role=Qt.DisplayRole):
+        if not idx.isValid():
+            return None
         r = self.rows[idx.row()]
         c = idx.column()
         if role == Qt.DecorationRole and c == 0:
             return status_icon(r["status"] or "new")
-        if role == Qt.TextAlignmentRole and c in (7, 9):
-            return int(Qt.AlignRight | Qt.AlignVCenter) if c == 7 else int(Qt.AlignCenter)
-        if role in (Qt.DisplayRole, Qt.EditRole):
+        if role == Qt.CheckStateRole and c == self.COL_REVIEWED:
+            return Qt.Checked if r.get("reviewed") else Qt.Unchecked
+        if role == Qt.TextAlignmentRole:
+            if c == self.COL_SQ:
+                return int(Qt.AlignRight | Qt.AlignVCenter)
+            if c in (self.COL_REVIEWED, self.COL_WELL):
+                return int(Qt.AlignCenter)
+        if role == Qt.BackgroundRole and r.get("reviewed"):
+            return QBrush(REVIEWED_BG)
+        if role == Qt.DisplayRole:
             if c == 0:
                 st = r["status"] or "new"
                 return st.capitalize() if st in ("pass", "check", "low", "new") else st
-            if c == 7:
+            if c == self.COL_REVIEWED:
+                return ""
+            if c == self.COL_SQ:
                 if r["sq"] is None:
                     return ""
                 return f"{r['sq']:.2f}" + (" (manual)" if r["manual"] else "")
             v = r.get(self.KEYS[c])
-            if c == 10 and v:
+            if c == self.COL_RUN_DATE and v:
                 return v.replace("T", " ")
             return v if v is not None else ""
+        if role == Qt.EditRole:
+            if c == self.COL_REVIEWED:
+                return "Reviewed" if r.get("reviewed") else ""
+            if c in (0, self.COL_SQ):
+                return self.data(idx, Qt.DisplayRole)
+            v = r.get(self.KEYS[c])
+            return v if v is not None else ""
         if role == Qt.UserRole:
-            if c == 7:
-                return r["sq"] if r["sq"] is not None else -1
+            if c == self.COL_REVIEWED:
+                return int(bool(r.get("reviewed")))
+            if c == self.COL_SQ:
+                return r["sq"] if r["sq"] is not None else -1.0
             return self.data(idx, Qt.DisplayRole)
-        if role == Qt.ToolTipRole and c == 0 and str(r["status"]).startswith("error"):
-            return r["status"]
+        if role == Qt.ToolTipRole:
+            if c == 0 and str(r["status"]).startswith("error"):
+                return r["status"]
+            if c == self.COL_REVIEWED:
+                return "Mark sample as reviewed/edited (synced with Samples Plot)"
         return None
 
     def setData(self, idx, value, role=Qt.EditRole):
-        if role != Qt.EditRole or idx.column() not in self.EDITABLE:
+        if not idx.isValid() or self.pid is None:
             return False
-        key = self.EDITABLE[idx.column()]
+        c = idx.column()
         r = self.rows[idx.row()]
-        if r.get(key) == value:
+
+        if c == self.COL_REVIEWED and role in (Qt.CheckStateRole, Qt.EditRole):
+            if role == Qt.CheckStateRole:
+                val_int = getattr(value, "value", value)
+                rev = 1 if val_int == int(Qt.Checked.value) else 0
+            else:
+                sval = str(value).strip().lower()
+                rev = 1 if sval in ("1", "true", "yes", "reviewed", "checked", "x", "✓") else 0
+            if int(bool(r.get("reviewed"))) == rev:
+                return False
+            r["reviewed"] = rev
+            self.ar.update_project_sample(self.pid, r["sample_id"], reviewed=rev)
+            self.dataChanged.emit(self.index(idx.row(), 0), self.index(idx.row(), self.columnCount() - 1))
+            self.edited.emit()
+            return True
+
+        if role != Qt.EditRole or c not in self.EDITABLE:
             return False
-        r[key] = value
-        fields = {key: value}
-        if key in ("size_standard",):
+        key = self.EDITABLE[c]
+        value_str = "" if value is None else str(value)
+        if (r.get(key) or "") == value_str:
+            return False
+        r[key] = value_str
+        fields = {key: value_str}
+        if key == "size_standard":
             fields["sizing_json"] = None
             r["sq"] = None
+            r["manual"] = False
         if key != "sample_type":
             fields["status"] = "new"
             r["status"] = "new"
@@ -131,22 +220,67 @@ class SamplesModel(QAbstractTableModel):
         self.edited.emit()
         return True
 
+    def set_reviewed_for_sid(self, sid: int, reviewed: bool):
+        rev = 1 if reviewed else 0
+        for row_i, r in enumerate(self.rows):
+            if r["sample_id"] == sid:
+                r["reviewed"] = rev
+                self.dataChanged.emit(self.index(row_i, 0), self.index(row_i, self.columnCount() - 1))
+                break
+
 
 class ComboDelegate(QStyledItemDelegate):
-    def __init__(self, items_fn, parent=None):
+    """Dropdown delegate that pops open immediately on double-click and propagates to multi-row selections."""
+
+    def __init__(self, items_fn, table_view: Optional[QTableView] = None, parent=None):
         super().__init__(parent)
         self.items_fn = items_fn
+        self.view = table_view
 
     def createEditor(self, parent, option, index):
         cb = QComboBox(parent)
         cb.addItems(self.items_fn())
+        cb.activated.connect(lambda _i, ed=cb: self._commit_and_close(ed))
+
+        def _popup():
+            try:
+                if cb.isVisible():
+                    cb.showPopup()
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(0, _popup)
         return cb
 
+    def _commit_and_close(self, editor: QComboBox):
+        self.commitData.emit(editor)
+        self.closeEditor.emit(editor, QAbstractItemDelegate.NoHint)
+
     def setEditorData(self, editor, index):
+        editor.blockSignals(True)
         editor.setCurrentText(index.data(Qt.EditRole) or "")
+        editor.blockSignals(False)
 
     def setModelData(self, editor, model, index):
-        model.setData(index, editor.currentText(), Qt.EditRole)
+        val = editor.currentText()
+        col = index.column()
+        if self.view is not None and self.view.selectionModel() is not None:
+            sel_idxs = self.view.selectionModel().selectedIndexes()
+            sel_proxy_rows = sorted({i.row() for i in sel_idxs})
+            if len(sel_proxy_rows) > 1 and index.row() in sel_proxy_rows:
+                if hasattr(model, "mapToSource") and model.sourceModel() is not None:
+                    src_model = model.sourceModel()
+                    src_targets = [
+                        (model.mapToSource(model.index(r, col)).row(), model.mapToSource(model.index(r, col)).column())
+                        for r in sel_proxy_rows
+                    ]
+                    for sr, sc in src_targets:
+                        src_model.setData(src_model.index(sr, sc), val, Qt.EditRole)
+                    return
+                for r in sel_proxy_rows:
+                    model.setData(model.index(r, col), val, Qt.EditRole)
+                return
+        model.setData(index, val, Qt.EditRole)
 
 
 def sample_type_items():
@@ -298,6 +432,10 @@ def _same(a: str, b: str) -> bool:
 
 
 class SortFilterProxy(QSortFilterProxyModel):
+    """Supports text search, Reviewed/Mismatch/Flagged filters, and multi-level sorting."""
+
+    multiSortChanged = Signal()
+
     def __init__(self):
         super().__init__()
         self.setSortRole(Qt.UserRole)
@@ -305,17 +443,89 @@ class SortFilterProxy(QSortFilterProxyModel):
         self.setFilterKeyColumn(-1)
         self.only_mismatch = False
         self.only_flagged = False
+        self.only_unreviewed = False
+        self.multi_sort_specs: List[Tuple[int, Qt.SortOrder]] = []
+        self._use_multi_specs = False
+        self._internal_sorting = False
 
-    def lessThan(self, a, b):
-        va, vb = a.data(Qt.UserRole), b.data(Qt.UserRole)
+    def set_multi_sort(self, specs: List[Tuple[int, Qt.SortOrder]]):
+        cleaned: List[Tuple[int, Qt.SortOrder]] = []
+        seen = set()
+        for col, order in specs:
+            if col >= 0 and col not in seen:
+                cleaned.append((int(col), order))
+                seen.add(int(col))
+        self.multi_sort_specs = cleaned
+        self._internal_sorting = True
         try:
-            return va < vb
-        except TypeError:
-            return str(va) < str(vb)
+            if not cleaned:
+                self._use_multi_specs = False
+                super().sort(-1, Qt.AscendingOrder)
+            else:
+                self._use_multi_specs = True
+                self.invalidate()
+                # Always pass AscendingOrder to Qt so Qt never inverts secondary sort orders
+                super().sort(0, Qt.AscendingOrder)
+        finally:
+            self._internal_sorting = False
+        self.multiSortChanged.emit()
+
+    def clear_multi_sort(self):
+        self.set_multi_sort([])
+
+    def sort(self, column: int, order: Qt.SortOrder = Qt.AscendingOrder):
+        if self._internal_sorting:
+            super().sort(column, order)
+            return
+        if column < 0:
+            self._use_multi_specs = False
+            self.multi_sort_specs = []
+            super().sort(column, order)
+            self.multiSortChanged.emit()
+            return
+
+        mods = QApplication.keyboardModifiers()
+        if mods & Qt.ShiftModifier and self.multi_sort_specs:
+            updated = []
+            found = False
+            for c, o in self.multi_sort_specs:
+                if c == column:
+                    updated.append((column, order))
+                    found = True
+                else:
+                    updated.append((c, o))
+            if not found:
+                updated.append((column, order))
+            self.set_multi_sort(updated)
+            return
+
+        self._use_multi_specs = False
+        self.multi_sort_specs = [(column, order)]
+        super().sort(column, order)
+        self.multiSortChanged.emit()
+
+    def lessThan(self, a: QModelIndex, b: QModelIndex) -> bool:
+        if self._use_multi_specs and self.multi_sort_specs:
+            src = self.sourceModel()
+            ra, rb = a.row(), b.row()
+            for col, order in self.multi_sort_specs:
+                va = src.index(ra, col).data(Qt.UserRole)
+                vb = src.index(rb, col).data(Qt.UserRole)
+                cmp = _compare_values(va, vb)
+                if cmp != 0:
+                    return (cmp < 0) if order == Qt.AscendingOrder else (cmp > 0)
+            return ra < rb
+
+        va, vb = a.data(Qt.UserRole), b.data(Qt.UserRole)
+        return _compare_values(va, vb) < 0
 
     def filterAcceptsRow(self, row, parent):
         m = self.sourceModel()
-        if isinstance(m, GenotypesModel):
+        if isinstance(m, SamplesModel):
+            r = m.rows[row]
+            if self.only_unreviewed and r.get("reviewed"):
+                return False
+        elif isinstance(m, GenotypesModel):
             r = m.rows[row]
             if self.only_mismatch and r["match"] != "Mismatch":
                 return False

@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional
 
 DYE_COLOURS = ["blue", "green", "yellow", "red", "orange", "purple"]
-# Publication-grade ggpubr dye palette (yellow channel displayed as crisp charcoal for contrast on white)
+# High-contrast capillary dye palette (yellow channel displayed as dark slate for legibility on white)
 DYE_HEX = {
     "blue": "#1D6FE8",
     "green": "#16A34A",

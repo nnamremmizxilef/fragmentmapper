@@ -1,4 +1,4 @@
-"""Shared GUI helpers: Retina/HiDPI vector icons, semantic badges, worker thread."""
+"""Shared GUI helpers: crisp monochrome SF-style icons, understated status dots, worker thread."""
 from __future__ import annotations
 
 import os
@@ -11,11 +11,12 @@ from ..core.panels import DYE_COLOURS, DYE_HEX
 
 RES_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "resources")
 STATUS_COLOURS = {
-    "pass": "#16A34A",
-    "check": "#D97706",
-    "low": "#DC2626",
-    "new": "#94A3B8",
+    "pass": "#248A3D",
+    "check": "#C98A00",
+    "low": "#C9342B",
+    "new": "#AEAEB2",
 }
+ICON_STROKE = "#3A3A3C"
 
 
 def dye_qcolor(i_or_name) -> QColor:
@@ -24,7 +25,7 @@ def dye_qcolor(i_or_name) -> QColor:
         if isinstance(i_or_name, int) and i_or_name < len(DYE_COLOURS)
         else i_or_name
     )
-    return QColor(DYE_HEX.get(str(name), "#475569"))
+    return QColor(DYE_HEX.get(str(name), "#3A3A3C"))
 
 
 def app_icon() -> QIcon:
@@ -40,7 +41,7 @@ def app_pixmap(size: int = 96) -> QPixmap:
     return _draw(lambda q, s: _peaks(q, s), size)
 
 
-def _draw(fn, size: int = 24) -> QPixmap:
+def _draw(fn, size: int = 20) -> QPixmap:
     scale = 2
     pm = QPixmap(size * scale, size * scale)
     pm.setDevicePixelRatio(scale)
@@ -52,136 +53,118 @@ def _draw(fn, size: int = 24) -> QPixmap:
     return pm
 
 
+def _pen(colour: str = ICON_STROKE, width: float = 1.45) -> QPen:
+    pen = QPen(QColor(colour), width)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    return pen
+
+
 def _peaks(q: QPainter, s: float):
-    for colour, x0, h in (("#1D6FE8", 0.24, 0.56), ("#16A34A", 0.50, 0.76), ("#DC2626", 0.76, 0.46)):
-        path = QPainterPath()
-        path.moveTo(s * (x0 - 0.17), s * 0.86)
-        path.cubicTo(
-            s * (x0 - 0.06), s * 0.86,
-            s * (x0 - 0.05), s * (0.86 - h),
-            s * x0, s * (0.86 - h),
-        )
-        path.cubicTo(
-            s * (x0 + 0.05), s * (0.86 - h),
-            s * (x0 + 0.06), s * 0.86,
-            s * (x0 + 0.17), s * 0.86,
-        )
-        pen = QPen(QColor(colour), max(1.8, s / 12.0))
-        pen.setCapStyle(Qt.RoundCap)
-        q.setPen(pen)
-        q.drawPath(path)
+    path = QPainterPath()
+    path.moveTo(s * 0.10, s * 0.82)
+    path.lineTo(s * 0.22, s * 0.82)
+    path.cubicTo(s * 0.27, s * 0.82, s * 0.28, s * 0.34, s * 0.33, s * 0.34)
+    path.cubicTo(s * 0.38, s * 0.34, s * 0.39, s * 0.82, s * 0.44, s * 0.82)
+    path.cubicTo(s * 0.49, s * 0.82, s * 0.51, s * 0.16, s * 0.56, s * 0.16)
+    path.cubicTo(s * 0.61, s * 0.16, s * 0.63, s * 0.82, s * 0.68, s * 0.82)
+    path.cubicTo(s * 0.72, s * 0.82, s * 0.74, s * 0.48, s * 0.78, s * 0.48)
+    path.cubicTo(s * 0.82, s * 0.48, s * 0.84, s * 0.82, s * 0.90, s * 0.82)
+    q.setPen(_pen(ICON_STROKE, 1.45))
+    q.drawPath(path)
 
 
 def icon(kind: str) -> QIcon:
-    def play(q: QPainter, s: float):
-        q.setBrush(QColor("#FFFFFF"))
-        q.setPen(Qt.NoPen)
-        q.drawPolygon(
-            QPolygonF([QPointF(s * 0.28, s * 0.18), QPointF(s * 0.84, s * 0.50), QPointF(s * 0.28, s * 0.82)])
-        )
-
     def play_green(q: QPainter, s: float):
-        q.setBrush(QColor("#16A34A"))
+        q.setBrush(QColor("#248A3D"))
         q.setPen(Qt.NoPen)
         q.drawPolygon(
-            QPolygonF([QPointF(s * 0.24, s * 0.16), QPointF(s * 0.84, s * 0.50), QPointF(s * 0.24, s * 0.84)])
+            QPolygonF([QPointF(s * 0.26, s * 0.18), QPointF(s * 0.82, s * 0.50), QPointF(s * 0.26, s * 0.82)])
         )
 
     def plus(q: QPainter, s: float):
-        pen = QPen(QColor("#2563EB"), s / 9.0)
-        pen.setCapStyle(Qt.RoundCap)
-        q.setPen(pen)
-        q.drawLine(QPointF(s * 0.5, s * 0.2), QPointF(s * 0.5, s * 0.8))
-        q.drawLine(QPointF(s * 0.2, s * 0.5), QPointF(s * 0.8, s * 0.5))
+        q.setPen(_pen(ICON_STROKE, 1.55))
+        q.drawLine(QPointF(s * 0.50, s * 0.20), QPointF(s * 0.50, s * 0.80))
+        q.drawLine(QPointF(s * 0.20, s * 0.50), QPointF(s * 0.80, s * 0.50))
 
     def ruler(q: QPainter, s: float):
-        q.setBrush(QColor("#FFF7ED"))
-        pen = QPen(QColor("#EA580C"), s / 14.0)
-        q.setPen(pen)
-        q.drawRoundedRect(QRectF(s * 0.10, s * 0.32, s * 0.80, s * 0.36), 3.0, 3.0)
-        for i in range(1, 7):
-            x = s * (0.10 + 0.115 * i)
-            q.drawLine(QPointF(x, s * 0.32), QPointF(x, s * (0.46 if i % 2 else 0.54)))
+        q.setBrush(Qt.NoBrush)
+        q.setPen(_pen(ICON_STROKE, 1.35))
+        q.drawRoundedRect(QRectF(s * 0.10, s * 0.30, s * 0.80, s * 0.40), 2.5, 2.5)
+        for i in range(1, 6):
+            x = s * (0.10 + 0.133 * i)
+            q.drawLine(QPointF(x, s * 0.30), QPointF(x, s * (0.45 if i % 2 else 0.54)))
 
     def bins(q: QPainter, s: float):
-        q.setPen(Qt.NoPen)
-        q.setBrush(QColor("#2563EB"))
-        q.drawRoundedRect(QRectF(s * 0.08, s * 0.12, s * 0.84, s * 0.14), 2.0, 2.0)
-        q.setBrush(QColor("#94A3B8"))
-        for i in range(4):
-            q.drawRoundedRect(QRectF(s * (0.11 + 0.21 * i), s * 0.33, s * 0.13, s * 0.53), 2.0, 2.0)
+        q.setPen(_pen(ICON_STROKE, 1.3))
+        q.setBrush(Qt.NoBrush)
+        q.drawLine(QPointF(s * 0.12, s * 0.20), QPointF(s * 0.88, s * 0.20))
+        for i in range(3):
+            q.drawRoundedRect(QRectF(s * (0.14 + 0.27 * i), s * 0.34, s * 0.18, s * 0.50), 1.5, 1.5)
 
     def export_ic(q: QPainter, s: float):
-        pen = QPen(QColor("#334155"), s / 11.0)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        q.setPen(pen)
-        q.drawLine(QPointF(s * 0.50, s * 0.16), QPointF(s * 0.50, s * 0.64))
-        q.drawLine(QPointF(s * 0.32, s * 0.46), QPointF(s * 0.50, s * 0.64))
-        q.drawLine(QPointF(s * 0.68, s * 0.46), QPointF(s * 0.50, s * 0.64))
-        q.drawLine(QPointF(s * 0.20, s * 0.82), QPointF(s * 0.80, s * 0.82))
+        q.setPen(_pen(ICON_STROKE, 1.4))
+        q.setBrush(Qt.NoBrush)
+        q.drawRoundedRect(QRectF(s * 0.18, s * 0.42, s * 0.64, s * 0.42), 2.5, 2.5)
+        q.drawLine(QPointF(s * 0.50, s * 0.62), QPointF(s * 0.50, s * 0.15))
+        q.drawLine(QPointF(s * 0.34, s * 0.30), QPointF(s * 0.50, s * 0.15))
+        q.drawLine(QPointF(s * 0.66, s * 0.30), QPointF(s * 0.50, s * 0.15))
+
+    def doc_ic(q: QPainter, s: float):
+        q.setPen(_pen(ICON_STROKE, 1.35))
+        q.setBrush(Qt.NoBrush)
+        q.drawRoundedRect(QRectF(s * 0.20, s * 0.12, s * 0.60, s * 0.76), 2.5, 2.5)
+        for y in (0.34, 0.50, 0.66):
+            q.drawLine(QPointF(s * 0.32, s * y), QPointF(s * 0.68, s * y))
 
     def search(q: QPainter, s: float):
-        pen = QPen(QColor("#475569"), s / 11.0)
-        pen.setCapStyle(Qt.RoundCap)
-        q.setPen(pen)
+        q.setPen(_pen(ICON_STROKE, 1.45))
+        q.setBrush(Qt.NoBrush)
         q.drawEllipse(QRectF(s * 0.16, s * 0.16, s * 0.46, s * 0.46))
         q.drawLine(QPointF(s * 0.56, s * 0.56), QPointF(s * 0.84, s * 0.84))
 
+    def zoom_region(q: QPainter, s: float):
+        q.setPen(_pen(ICON_STROKE, 1.35))
+        q.setBrush(Qt.NoBrush)
+        q.drawLine(QPointF(s * 0.16, s * 0.22), QPointF(s * 0.16, s * 0.78))
+        q.drawLine(QPointF(s * 0.84, s * 0.22), QPointF(s * 0.84, s * 0.78))
+        q.drawLine(QPointF(s * 0.24, s * 0.50), QPointF(s * 0.76, s * 0.50))
+        q.drawLine(QPointF(s * 0.36, s * 0.38), QPointF(s * 0.24, s * 0.50))
+        q.drawLine(QPointF(s * 0.36, s * 0.62), QPointF(s * 0.24, s * 0.50))
+        q.drawLine(QPointF(s * 0.64, s * 0.38), QPointF(s * 0.76, s * 0.50))
+        q.drawLine(QPointF(s * 0.64, s * 0.62), QPointF(s * 0.76, s * 0.50))
+
     fns = {
         "analyse": play_green,
-        "analyse_white": play,
+        "analyse_white": play_green,
         "add": plus,
         "sizematch": ruler,
         "panels": bins,
         "plot": _peaks,
         "export": export_ic,
+        "report": doc_ic,
         "search": search,
+        "region": zoom_region,
     }
-    return QIcon(_draw(fns.get(kind, _peaks), 22))
+    return QIcon(_draw(fns.get(kind, _peaks), 18))
 
 
 def status_icon(status: str) -> QIcon:
+    """Minimal macOS-style semantic status indicator dot."""
     st = status if status in STATUS_COLOURS else ("low" if str(status).startswith("error") else "new")
 
     def f(q: QPainter, s: float):
         col = QColor(STATUS_COLOURS[st])
-        if st == "pass":
-            q.setPen(Qt.NoPen)
-            q.setBrush(col)
-            q.drawRoundedRect(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72), 3.5, 3.5)
-            pen = QPen(QColor("#FFFFFF"), 1.7)
-            pen.setCapStyle(Qt.RoundCap)
-            pen.setJoinStyle(Qt.RoundJoin)
-            q.setPen(pen)
-            q.drawLine(QPointF(s * 0.30, s * 0.52), QPointF(s * 0.45, s * 0.66))
-            q.drawLine(QPointF(s * 0.45, s * 0.66), QPointF(s * 0.71, s * 0.35))
-        elif st == "check":
-            q.setPen(Qt.NoPen)
-            q.setBrush(col)
-            q.drawPolygon(
-                QPolygonF([QPointF(s * 0.50, s * 0.12), QPointF(s * 0.88, s * 0.84), QPointF(s * 0.12, s * 0.84)])
-            )
-            pen = QPen(QColor("#FFFFFF"), 1.6)
-            pen.setCapStyle(Qt.RoundCap)
-            q.setPen(pen)
-            q.drawLine(QPointF(s * 0.50, s * 0.38), QPointF(s * 0.50, s * 0.60))
-            q.drawPoint(QPointF(s * 0.50, s * 0.73))
-        elif st == "low":
-            q.setPen(Qt.NoPen)
-            q.setBrush(col)
-            q.drawEllipse(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72))
-            pen = QPen(QColor("#FFFFFF"), 1.6)
-            pen.setCapStyle(Qt.RoundCap)
-            q.setPen(pen)
-            q.drawLine(QPointF(s * 0.35, s * 0.35), QPointF(s * 0.65, s * 0.65))
-            q.drawLine(QPointF(s * 0.65, s * 0.35), QPointF(s * 0.35, s * 0.65))
-        else:
+        if st == "new":
             q.setBrush(Qt.NoBrush)
-            q.setPen(QPen(col, 1.7))
-            q.drawEllipse(QRectF(s * 0.22, s * 0.22, s * 0.56, s * 0.56))
+            q.setPen(QPen(col, 1.4))
+            q.drawEllipse(QRectF(s * 0.26, s * 0.26, s * 0.48, s * 0.48))
+        else:
+            q.setPen(Qt.NoPen)
+            q.setBrush(col)
+            q.drawEllipse(QRectF(s * 0.24, s * 0.24, s * 0.52, s * 0.52))
 
-    return QIcon(_draw(f, 16))
+    return QIcon(_draw(f, 14))
 
 
 class Worker(QThread):

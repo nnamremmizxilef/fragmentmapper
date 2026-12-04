@@ -1,127 +1,142 @@
 <p align="center">
-  <img src="docs/images/app_icon.png" alt="FragmentMapper Icon" width="128" />
+  <img src="docs/images/app_icon.png" alt="FragmentMapper Icon" width="120" />
 </p>
 
 <h1 align="center">FragmentMapper</h1>
 
 <p align="center">
-  <b>Open-source capillary-electrophoresis fragment analysis &amp; microsatellite genotyping for macOS, Windows, and Linux</b><br/>
-  <i>Established desktop fragment-scoring workflow with a modern macOS interface and publication-ready <code>ggpubr</code> electropherograms — licence-free and offline-ready.</i>
+  <b>Capillary-electrophoresis fragment analysis &amp; microsatellite genotyping for macOS, Windows, and Linux</b><br/>
+  <i>Fast interactive trace scoring, internal size-standard calibration, multiplex panel management, searchable run archiving, and print-ready reporting — licence-free and offline.</i>
 </p>
 
 ---
 
-## Overview
+## What FragmentMapper Does
 
-**FragmentMapper** reads capillary-electrophoresis fluorescence trace files (`.fsa`, `.hid`) directly and provides a streamlined desktop workflow (**Samples** &rarr; **Analyze** &rarr; **Samples Plot** &rarr; **Genotypes** &rarr; **Export**) alongside a scalable local archive and command-line batch engine.
+**FragmentMapper** is a desktop application and command-line toolkit for scoring capillary-electrophoresis fluorescence traces (`.fsa` and `.hid` files), such as microsatellite (SSR / STR) and presence-absence (AFLP) runs.
 
-- **Read-only raw data integrity:** Original `.fsa` / `.hid` trace files are opened strictly read-only and are never altered on disk.
-- **High-capacity historical archive:** Indexes tens to hundreds of thousands of `.fsa` files in a single SQLite database without duplicating fluorescence trace arrays into memory.
-- **Historical reference comparison:** Imports previously curated tab-delimited genotype tables and automatically highlights discrepancies (`Mismatch`) alongside newly called alleles.
-- **Publication-ready figures:** `ggpubr`-styled stacked electropherograms and size-calibration diagnostics with one-click high-DPI **PNG** and **SVG** export.
-- **Scriptable CLI:** Includes `fragmentmapper-cli` (`python -m fragmentmapper.cli`) for reproducible batch analysis on workstations, Linux servers, or HPC clusters.
-
-> **Version status (`0.1.0`):** Functional first release verified on synthetic benchmark traces and public capillary-electrophoresis datasets. Before routine production scoring on new marker sets, follow the [Validation Protocol](#validation-before-production-use) below.
+- **Non-destructive raw data handling:** Original `.fsa` and `.hid` trace files are opened strictly **read-only** and are never modified on disk.
+- **Fast interactive electropherograms:** Inspect stacked multi-dye traces or split channels into individual dye panes, pan and zoom smoothly across large sample sets, edit allele calls and bin/marker boundaries directly on the trace, and track your progress with synced **Reviewed** bookmarks.
+- **Reliable size-standard calibration:** Automatic dynamic-programming ladder matching with Local Southern, cubic spline, and polynomial calibration curves, backed by an interactive **Size Match Editor** for inspecting residuals and curating difficult traces.
+- **Unified Export & Print Studio:** Style multi-pane electropherograms, customize sample/file names, format Long or Wide (locus-matrix) genotype tables, and export or print complete multi-page **PDF / HTML Analysis Reports** directly.
+- **Scalable local archive:** Index tens to hundreds of thousands of `.fsa` files in a lightweight SQLite database and search across years of runs by sample, plate, run date, marker, allele range, or quality flag.
 
 ---
 
-## Installation & Quick Start
+## Installation & Launching
 
-FragmentMapper can be installed as a standalone desktop application (with its own application icon and zero external Python dependencies), launched directly via one-click scripts in this repository, or run from a Python environment.
+FragmentMapper can be installed as a standalone desktop application (bundling Python and all libraries inside the app), launched directly from this folder, or run from the command line.
 
-### 1. Standalone Desktop Installers (macOS & Windows)
+### Option A — Standalone Desktop Installers (macOS & Windows)
+
+| Platform | Installer File | Setup Instructions |
+| :--- | :--- | :--- |
+| **macOS** (Apple Silicon & Intel) | `FragmentMapper-0.1.0-macos-*.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
+| **Windows 10 / 11** | `FragmentMapper-0.1.0-Setup.exe` | 1. Double-click `FragmentMapper-0.1.0-Setup.exe` *(or extract `FragmentMapper-0.1.0-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
 
 > [!NOTE]
-> Compiled `.dmg` and `.exe` installers are large OS-specific binaries (`~90–120 MB`) and are therefore placed in `dist/` (git-ignored) or attached to **GitLab Releases / shared lab storage** rather than committed directly into Git source history. Because PyInstaller bundles native OS libraries, each installer is built once on its target operating system:
-> - **Build on macOS:** Run `bash packaging/build_macos.sh` &rarr; creates `dist/FragmentMapper.app` and `dist/FragmentMapper-0.1.0-macos-<arch>.dmg`.
-> - **Build on Windows:** Run `packaging\build_windows.bat` on any Windows 10/11 PC &rarr; creates `dist\FragmentMapper-0.1.0-Setup.exe` (with [Inno Setup](https://jrsoftware.org/isinfo.php)) or `dist\FragmentMapper-0.1.0-Windows-Portable.zip`.
+> Compiled `.dmg` and `.exe` installers (`~95–120 MB`) are generated into the git-ignored `dist/` folder or published via **GitLab Releases** rather than committed into Git history:
+> - **Build on macOS:** `bash packaging/build_macos.sh` &rarr; produces `dist/FragmentMapper.app` and `dist/FragmentMapper-0.1.0-macos-<arch>.dmg`.
+> - **Build on Windows:** `packaging\build_windows.bat` &rarr; produces `dist\FragmentMapper-0.1.0-Setup.exe` (or Portable `.zip`).
 
-Once distributed to lab workstations (via shared network drive or GitLab **Deploy &rarr; Releases**):
+### Option B — Direct Folder Launchers (From Cloned Repository)
 
-| Platform | Package | Installation Notes |
-| :--- | :--- | :--- |
-| **macOS** (Apple Silicon & Intel) | `FragmentMapper-0.1.0-macos-*.dmg` | 1. Open the `.dmg` image and drag **FragmentMapper** into **Applications**.<br>2. **First launch:** Because the bundle is not commercially notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; select **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if prompted, allow the app under **System Settings &rarr; Privacy & Security &rarr; Open Anyway**.)* Subsequent launches work normally from Applications or the Dock. |
-| **Windows 10 / 11** | `FragmentMapper-0.1.0-Setup.exe` | 1. Run `FragmentMapper-0.1.0-Setup.exe` *(or extract the `-Windows-Portable.zip` archive)*.<br>2. **First launch:** If Windows SmartScreen appears, select **More info** &rarr; **Run anyway**.<br>3. Complete the setup wizard to add Desktop and Start Menu shortcuts. |
+If Python 3.10+ (or `uv`) is installed on your computer, you can run FragmentMapper directly without building an installer:
 
-### 2. Direct Folder Launchers (No Installer Build Required)
-
-On any workstation with Python 3.10+ (or `uv`) installed, FragmentMapper can be launched directly from a cloned or downloaded copy of this repository:
-
-- **macOS:** Double-click **`Start_FragmentMapper_Mac.command`** *(first run automatically creates a local `.venv` environment and installs dependencies).*
+- **macOS:** Double-click **`Start_FragmentMapper_Mac.command`** *(automatically sets up `.venv` on first launch)*.
 - **Windows:** Double-click **`Start_FragmentMapper_Windows.bat`**.
-- **Terminal / Cross-platform:**
+- **Terminal (macOS / Linux / Windows):**
   ```bash
   pip install -r requirements.txt
   python -m fragmentmapper
   ```
 
-### 3. Built-in Demo Dataset (Offline Mock Data)
+### Try It Immediately with the Built-In Demo Dataset
 
-To explore every feature immediately without external `.fsa` files, click **Load Demo Project** in the left sidebar (or choose **File &rarr; Load Demo Project (Mock Data)**, `Ctrl+Shift+D` / `Cmd+Shift+D`). FragmentMapper synthesises and analyses **`Demo_Microsatellite_Run`** — an 8-locus, 4-dye microsatellite multiplex (`ForestSSR_Multiplex_v1`) across 8 `.fsa` trace files covering common scoring and quality-control cases:
+No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`Ctrl+Shift+D` / `Cmd+Shift+D`). FragmentMapper generates and scores **`Demo_Microsatellite_Run`** — 8 synthetic `.fsa` trace files across an 8-locus, 4-dye microsatellite panel (`ForestSSR_Multiplex_v1`) designed to demonstrate every real-world scenario:
 
-- **Wells `A01–A02`:** Clean diploid heterozygotes and homozygotes (`Pass`, `SQ 1.00`).
-- **Well `A03`:** Diploid sample paired with an intentional **Historical reference mismatch** (`Paab_03`) for testing concordance review.
-- **Well `A04`:** Novel **off-bin microvariant (`?`)** at `Fsyl_02` (`194.14 bp`) for testing interactive allele assignment and bin editing.
-- **Wells `A05–A06`:** Low-RFU / heterozygote imbalance (`LP`, `HB`) and detector saturation + spectral pull-up (`SP`) examples.
-- **Wells `A07–A08`:** `Positive Control` reference genotype and `Negative Control` water blank (`NC`).
-
----
-
-## Keyboard Shortcuts & Workflow Summary
-
-| Step / Operation | Location in FragmentMapper | Shortcut |
-| :--- | :--- | :--- |
-| Create a new project | Left Sidebar &rarr; **+ New Project** (*File &rarr; New Project...*) | `Ctrl+N` / `Cmd+N` |
-| Load offline mock demo project | Left Sidebar &rarr; **Load Demo Project** (*File &rarr; Load Demo Project (Mock Data)*) | `Ctrl+Shift+D` / `Cmd+Shift+D` |
-| Add `.fsa` / `.hid` trace files | Toolbar &rarr; **+ Add Samples** (or *File &rarr; Add Folder to Project...*) | `Ctrl+K` / `Cmd+K` |
-| Fill *Panel*, *Size Standard*, *Method* down rows | Select cells in **Samples** tab &rarr; **Fill Down** | `Ctrl+D` / `Cmd+D` |
-| Run size calibration & allele calling | Green **&#9654; Analyze** button in toolbar | `Ctrl+R` / `Cmd+R` |
-| Open stacked electropherograms | Toolbar &rarr; **Display Plots** (or **double-click** any sample / genotype row) | `Ctrl+L` / `Cmd+L` |
-| Inspect / edit size-standard calibration | Toolbar &rarr; **Size Match Editor** | `Ctrl+M` / `Cmd+M` |
-| Edit panels, allele bins, standards & methods | Toolbar &rarr; **Panel Manager** | `Ctrl+J` / `Cmd+J` |
-| Search across archived `.fsa` runs | Toolbar &rarr; **Archive Browser** | `Ctrl+F` / `Cmd+F` |
-| Step between markers in plot view | **Samples Plot** window | `←` / `→` |
-| Undo / Redo manual allele edits | **Samples Plot** or *Edit* menu | `Ctrl+Z` / `Ctrl+Y` |
-| Export genotypes table | Toolbar &rarr; **Export Genotypes Table** (tab-delimited `.txt`) | `Ctrl+E` / `Cmd+E` |
+- **`A01–A02`:** Clean diploid heterozygotes and homozygotes (`Pass`, `SQ 1.00`).
+- **`A03`:** Sample with an intentional **Historical reference mismatch** at `Paab_03` (`126/135` vs historical `126/138`).
+- **`A04`:** Novel **off-bin microvariant (`?`)** at `Fsyl_02` (`194.14 bp`) for practicing manual scoring or adding a new bin.
+- **`A05–A06`:** Low peak height / heterozygote imbalance (`LP`, `HB`) and detector saturation + spectral pull-up (`SP`).
+- **`A07–A08`:** `Positive Control` reference tree and `Negative Control` water blank (`NC`).
 
 ---
 
-## Interface & Scoring Guide
+## Step-by-Step Workflow in 5 Minutes
 
-### 1. Project Management & Sample Setup (`Samples` Tab)
+1. **Create a Project & Add Samples:** Click **+ New Project** in the left sidebar, then click **+ Add Samples** (`Ctrl+K`) to pick `.fsa`/`.hid` files — or *File &rarr; Add Folder to Project...* to add an entire plate folder at once.
+2. **Assign Panel, Size Standard & Analysis Method:**
+   - Select all rows (`Ctrl+A`), then either click **Set for Selected &#9662;** above the table or **double-click** any dropdown cell (`Panel`, `Size Standard`, `Analysis Method`, or `Sample Type`) — choosing an option applies it to **all selected samples** at once.
+   - Working on a shared computer with 20+ panels installed? Click **Project Panels...** to tick only the panels relevant to your project so dropdown menus stay short and tidy.
+3. **Run Automatic Scoring:** Click **&#9654; Analyze** (`Ctrl+R`). FragmentMapper subtracts baseline drift, matches the internal size standard (`SQ`), calibrates scan numbers into base pairs (`bp`), filters stutter and pull-up peaks, and calls alleles (`GQ`).
+4. **Inspect Calibration & Review Traces:**
+   - If any sample shows a yellow (`Check`) or red (`Low`) status dot, open **Size Match Editor** (`Ctrl+M`) to inspect its size-standard peaks.
+   - Click **Display Plots** (`Ctrl+L`) or double-click any sample/genotype row to inspect traces, adjust calls or bins by right-clicking, and press **&#10003; Mark Reviewed** (`Ctrl+Shift+R`) as you finish each sample.
+5. **Export Results or Print an Analysis Report:** Click **Export / Report...** (`Ctrl+P`) to export styled figures (`PNG`, `PDF`, `SVG`, `TIFF`, `JPEG`), Long or Wide genotype matrices (`.txt`, `.tsv`, `.csv`, `.html`), renamed `.fsa` copies, or a complete multi-page **PDF Analysis Report**.
+
+---
+
+## Detailed Guide to Every Window
+
+### 1. Project Sidebar & `Samples` Tab
 
 ![FragmentMapper Samples Tab](docs/images/01_samples_tab.png)
 
-1. **Projects Sidebar:** Create, rename, or switch between scoring projects, or load the built-in **Demo Project**. The **Archive** summary card tracks total indexed `.fsa` trace files and imported historical reference calls.
-2. **Add Samples (`Ctrl+K`):** Import individual `.fsa`/`.hid` files or scan run directories recursively. Duplicate files are identified automatically via SHA-1 hashes.
-3. **Analyze (`Ctrl+R`):** Runs rolling-ball baseline subtraction, size-standard peak matching, Local Southern (or spline/polynomial) calibration, stutter filtering, and bin assignment.
-4. **Editable Sample Settings & Fill Down (`Ctrl+D`):** Assign `Sample Type`, `Panel`, `Size Standard` (e.g. `Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_600_Orange`), and `Analysis Method` across selected rows.
-5. **Samples / Genotypes Views:** Toggle between sample-level sizing quality (`SQ`) and locus-level allele calls (`GQ`).
+1. **Projects Sidebar:** Switch between projects, create a new project, or load the offline demo dataset. The **Archive** summary at the bottom shows how many `.fsa` trace files and historical reference calls are indexed locally.
+2. **Analyze (`Ctrl+R`):** Runs size calibration and allele calling across the active project. Manual allele edits and manual size-standard calibrations are preserved automatically when re-analyzing (*Analysis &rarr; Re-analyze All* forces fresh automatic sizing if needed).
+3. **`Reviewed` Bookmark Column & `Unreviewed only` Filter:** Tick **Reviewed** in the table — or press **&#10003; Mark Reviewed** inside `Samples Plot` — to bookmark completed samples with a subtle green row tint. If you are interrupted mid-plate on a large dataset, tick **Unreviewed only** to pick up right where you left off.
+4. **Fast Table Editing, Filtering & Multi-Level Sorting:**
+   - **2-Click Dropdowns & Batch Assignment:** Double-clicking `Sample Type`, `Panel`, `Size Standard`, or `Analysis Method` opens the dropdown menu immediately; if multiple rows are selected, your choice updates **every selected sample**. You can also use **Set for Selected &#9662;** or right-click any selection.
+   - **Spreadsheet Copy & Paste (`Ctrl+C` / `Ctrl+V`) & Fill Down (`Ctrl+D`):** Copy any cell, row, or rectangular block of cells (`Ctrl+C` / `Cmd+C`) and paste (`Ctrl+V` / `Cmd+V`) across selected samples. Copying a single cell and pasting onto 50 selected rows fills all 50 rows cleanly.
+   - **Project Panels (`Project Panels...`):** Restricts the project's `Panel` dropdown to only the panels ticked for this project, avoiding long scrolling lists when dozens of panels are stored in the archive.
+   - **Multi-Sort (`Multi-Sort...` or `Shift+Click` headers):** Sort by up to three columns in priority order — for example `Sample Name` (Ascending) &rarr; `Panel` (Ascending) &rarr; `Well` (Ascending).
+5. **Export / Report Studio (`Ctrl+P`) & Allele Columns Selector:** Launch the unified export window, or choose how many allele columns (`1, 2, 3, 4, 6, or 8 alleles`) to display for haploid, diploid, or polyploid organisms.
 
 ---
 
-### 2. Interactive `ggpubr`-Styled Electropherograms (`Samples Plot`)
+### 2. Electropherogram Viewer & In-Plot Editor (`Samples Plot`)
 
 ![FragmentMapper Electropherogram Viewer](docs/images/02_electropherogram_plot.png)
 
-1. **Fluorescent Channel Toggles:** Show or hide individual dye channels (`B`, `G`, `Y`, `R`, `O`) with linked X-axis zoom across **1, 2, 4, 8, or 16 stacked sample panes**.
-2. **Marker Navigation (`←` / `→`):** Select a marker from the dropdown (automatically isolating its dye channel and size window) or step across markers with the **Left / Right arrow keys** (`Ctrl+0` resets to full range).
-3. **Marker Strips & Allele Bins:** Dye-accented marker range headers and vertical grey allele bin columns (lighter shading for virtual bins) span each trace.
-4. **Interactive Manual Curation (`Right-Click` & `Double-Click`):**
-   - **Right-click an allele call badge:** Delete the call, reassign it to any defined bin or custom microvariant label, set the locus to `No Call`, or restore the automatic call.
-   - **Double-click or right-click an uncalled peak:** Add an allele call directly on that peak.
-   - **Audit trail & Undo/Redo:** Manually edited calls are highlighted in soft blue, off-bin peaks display a red `?`, and every change supports full **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)** while recording user, timestamp, and before/after state in *Tools &rarr; Audit Trail*.
-5. **Page Navigation & Figure Export:** Step across sample pages (`PageUp` / `PageDown`) or click **Export Figure...** to save a 2400 px publication PNG or vector SVG.
+1. **Sample Visibility List:** Tick individual samples on or off in the plot without removing them from your project, filter by name, or click **All**, **None**, **Flagged** (only samples with quality warnings), or **Unreviewed** (only samples not yet reviewed).
+2. **Dye Channels & `Split Dyes` Mode:**
+   - Toggle individual dye channels (`B`, `G`, `Y`, `R`, `O`) on or off.
+   - Tick **`Split Dyes`** to automatically expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange) stacked in order — ideal for multiplexes where overlapping dyes would otherwise require toggling channels back and forth.
+3. **Marker Overlays & Direct In-Plot Bin / Marker Editing:**
+   - **`Bins`:** Shows shaded vertical allele bin corridors (dashed/lighter shading indicates virtual bins). In multi-dye overview zoom, overlapping bins from different dyes are hidden automatically until you zoom into a region (`<= 145 bp`) or view a single dye.
+   - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`).
+   - **`Edit Bins/Markers` Mode:** Activates draggable handles directly on the top trace so you can drag marker `min_bp` / `max_bp` edges or widen/narrow individual allele bins visually with the mouse.
+   - **Right-Click Binning & Marker Menu (Available Anytime):** No special mode is needed to add or edit bins — simply **right-click** inside any marker on the plot to choose **`Add Bin Here...`**, **`Edit Bin...`**, **`Widen Bin (+0.2 bp)`**, **`Narrow Bin (-0.2 bp)`**, **`Delete Bin`**, or **`Edit Marker Range (min–max bp)...`**. Saving updates the panel and immediately re-calls that marker across your project.
+4. **Zooming, Panning & Manual Allele Curation:**
+   - **Zoom:** Drag a rectangle (`Left-Drag` or `Shift+Left-Drag`) to zoom into any region, click **Genotyping Region** (`Ctrl+G`) to frame all active markers, select a single marker from the **Marker** dropdown (`←` / `→` steps between markers), or click **Full Trace** (`Ctrl+0`).
+   - **Pan Left / Right While Zoomed In:** Hold **`Alt + Left-Drag`** (Option+Drag on macOS, or middle-mouse drag) to slide a zoomed plot smoothly left or right, press **`Shift+←` / `Shift+→`**, or toggle **`Drag: Pan`** in the toolbar.
+   - **Edit Allele Calls:** **Right-click** any allele label to delete it, rename/assign it to a bin, clear the marker to `No Call`, add a comment, or restore the automatic call; **double-click** (or right-click) any uncalled peak to add an allele call. Every edit supports **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)** and is logged in *Tools &rarr; Audit Trail*.
+5. **Review Bookmark (`✓ Mark Reviewed`) & `Export Plots...`:** Bookmark the active sample as reviewed (`Ctrl+Shift+R`, immediately synced with the `Samples` table) or open the plot styling & export studio (`Ctrl+P`).
 
 ---
 
-### 3. Genotype Review & Historical Reference Comparison (`Genotypes` Tab)
+### 3. `Genotypes` Tab, Quality Scores & Flags Explained
 
 ![FragmentMapper Genotypes Tab](docs/images/03_genotypes_tab.png)
 
-1. **Real-Time Filter Bar:** Filter genotypes across large projects by sample name, file name, marker, allele, dye, or quality flag.
-2. **Quality & Concordance Toggles:** Filter to **Flagged only (GQ < Pass)** to focus review on uncertain calls (`OB` off-bin, `HB` heterozygote imbalance, `LP` low peak, `XP` extra peaks, `SP` saturation, `PU` pull-up), or **Mismatches vs. Historical** when comparing against archived datasets.
-3. **Historical Concordance Highlighting:** Imported reference tables populate the `Historical` and `Match` columns automatically, highlighting discrepancies in soft red (`Mismatch`) and manual edits in soft blue (`Manual`). Double-clicking any row opens the corresponding trace zoomed to that locus.
+1. **Instant Search Filter:** Filter across thousands of locus calls by sample file, sample name, panel, marker, allele, dye, or flag.
+2. **Quality, Historical Mismatch & Multi-Sort Controls:** Focus exclusively on **Flagged only (GQ < Pass)** calls, **Mismatches vs. Historical** reference genotypes, or sort by multiple columns (e.g. `Marker` &rarr; `Sample Name`).
+3. **Color-Coded Review Cues:** Rows that differ from imported historical genotypes are highlighted in soft red (`Mismatch`), while manually curated calls are highlighted in soft blue (`Manual`). Double-clicking any row opens `Samples Plot` zoomed directly to that sample and marker.
+
+#### Plain-Language Guide to Quality Scores & Flags
+
+| Metric / Code | Meaning | How to Interpret & Act |
+| :--- | :--- | :--- |
+| **`SQ`** *(Sizing Quality, `0.00–1.00`)* | Measures how completely and smoothly the internal size standard matched expected fragment lengths (`Pass >= 0.75`, `Check 0.25–0.74`, `Low < 0.25`). | If `SQ < 0.75`, open **Size Match Editor (`Ctrl+M`)** to check for a missing peak, primer spike, or capillary drop-out. |
+| **`GQ`** *(Genotype Quality, `0.00–1.00`)* | Confidence score of a marker's allele call, starting at `1.00` (scaled by `SQ`) and penalised when quality flags below are triggered. | Sort or filter by **Flagged only (`GQ < Pass`)** to inspect uncertain calls first while leaving clean `Pass` calls untouched. |
+| **`OB`** *(Off-Bin — shown as `?`)* | A called peak fell inside the marker range (`min_bp..max_bp`) but outside every defined allele bin. | Double-click the row to inspect the peak: either assign it to a nearby bin, right-click &rarr; **Add Bin Here...** if it is a genuine novel allele, or delete it if it is noise. |
+| **`LP`** *(Low Peak)* | At least one called allele is above the detection threshold (`min_rfu`) but below `2× min_rfu`. | Verify that the peak has clean morphology above baseline noise, or re-amplify if signal is weak across markers. |
+| **`HB`** *(Heterozygote Imbalance)* | The shorter-height allele in a heterozygote is below the method's `min_het_ratio` (default `< 30%` of the taller allele's height). | Check whether the minor peak is true allelic dropout/imbalance or an elevated stutter peak. |
+| **`XP`** *(Extra Peaks)* | More candidate peaks exceeded the threshold than allowed by the method's `ploidy` (e.g. >2 peaks in a diploid method). | Inspect for sample contamination, DNA mixture, uncompensated pull-up, or polyploidy. |
+| **`SP`** *(Saturated Peak)* | Detector saturation / off-scale fluorescence plateau detected near the peak apex. | Peak apex position and height ratio can shift slightly under saturation; check for pull-up in other channels or dilute the PCR product if needed. |
+| **`PU`** *(Spectral Pull-Up)* | Peak aligns within `±1` scan of a much taller peak in another dye channel (spectral bleed-through). | Usually an optical bleed-through artefact from an overloaded dye channel rather than a true allele. |
+| **`NC`** *(No Call)* | No valid allele peak met the calling criteria in this marker's window (expected in `Negative Control` blanks). | Confirm blank controls show `NC`; for real samples, check whether amplification failed or the allele shifted outside `min_bp..max_bp`. |
 
 ---
 
@@ -129,55 +144,103 @@ To explore every feature immediately without external `.fsa` files, click **Load
 
 ![FragmentMapper Size Match Editor](docs/images/04_size_match_editor.png)
 
-1. **Calibration Summary:** Reports matched standard peaks, sizing quality (`SQ`), and any unmatched ladder fragments.
-2. **Interactive Standard Trace:** Displays the preprocessed size-standard channel with detected candidate peaks (grey circles) and assigned ladder sizes (green triangles). **Right-click any peak** to manually assign or remove a fragment length when primer peaks or artefacts affect automatic matching.
-3. **4th-Order Polynomial Residual Plot:** Plots per-fragment residuals against a shaded **`±0.5 nt` tolerance band** so shifted fragments (such as the `250 nt` fragment in 500-nt ladders) are immediately apparent.
+1. **Sample Selection Sidebar:** Filter samples by name or **Only Low / Check SQ**, and tick or untick samples in bulk (**All**, **None**, **Low SQ**) for batch re-matching (**Auto-Match Checked**).
+2. **Explicit Scale Window & Box-Selection Zoom (`"Kasten"`):**
+   - Limit the visible window precisely using the **`Scan Window`** (`min – max`) and **`Max RFU`** spinboxes, click **`Reset Zoom`** to snap back to the calibrated ladder region, or click **`Full Trace`** to view scan `0` to end.
+   - Hold **`Shift + Left-Drag`** or **`Alt + Left-Drag`** anywhere on the trace to draw a translucent blue **Zoom Box** and zoom straight into that window on release; plain mouse drag pans smoothly.
+3. **Coloured Peak-Area Highlight & Assignment:** Clicking or right-clicking any candidate peak fills the **entire area under that peak in blue** and displays its scan number and RFU height in the top bar — so you always see unmistakably which peak you are assigning or removing via **Right-Click** or **Assign Size &#9662;**.
+4. **Residuals & Calibration Curve Toggle:** Switch the lower plot between **4th-Order Residuals (nt)** (with a green `±0.5 nt` quality band) and the full **Calibration Curve** (`Scan` &rarr; `nt`).
+5. **Interactive `Standard Fragments` Table:** Lists every expected fragment size in the standard along with its matched scan, RFU height, and residual. Untick any size (such as a shifted fragment) to exclude it immediately, or click a row to highlight and center that peak on the trace.
 
 ---
 
-### 5. Marker Panels, Allele Bins & Analysis Methods (`Panel Manager`)
+### 5. Panel, Size Standard & Analysis Method Manager (`Panel Manager`)
 
 ![FragmentMapper Panel Manager](docs/images/05_panel_manager.png)
 
-1. **Import / Export Panel & Bin Definitions:** Reads and writes standard tab-delimited `*_Panels.txt` and `*_Bins.txt` files.
-2. **Kit & Panel Tree:** Groups multiplex panels cleanly by kit or project series.
-3. **Inline Marker Editing:** Edit dye assignments, bp ranges, repeat unit lengths, stutter ratios, and control alleles directly in the table.
-4. **Bin Editing, Global Bin Shifting & Auto-Binning:** Add or remove bins, apply a constant bp offset (**Shift Bins...**) to account for run/polymer shifts, or empirically cluster bins (**Auto-Bin from Current Project...**) from project peak sizes. Dedicated tabs also configure custom **Size Standards** and **Analysis Methods** (per-dye RFU thresholds, ploidy `1–8`, smoothing, baseline window, stutter, and pull-up ratios).
+1. **Visual Multiplex Layout Map:** Displays every marker bar organized by dye channel along a base-pair axis, automatically warning in red if two markers in the same dye channel overlap in size range.
+2. **Kit & Panel Organiser:** Group panels by kit, import or export standard tab-delimited `*_Panels.txt` and `*_Bins.txt` files, or create, duplicate, and delete panels.
+3. **Inline Marker Editor:** Double-click to edit marker names, dye channels (via colour dropdown), `Min (bp)` / `Max (bp)` boundaries, repeat unit (`2` dinucleotide, `3` trinucleotide, `4` tetranucleotide, etc.), stutter filter ratio, and positive-control alleles.
+4. **Rapid Bin Creation & Calibration Tools:**
+   - **Generate Regular Bins...:** Automatically populate an evenly spaced allele ladder (e.g. `110` to `150 bp` in steps of `2 bp` with `±0.5 bp` width) in one step.
+   - **Shift Bins...:** Shift all bins in a marker by a constant `±bp` offset when switching instruments, polymers, or dye labels.
+   - **Auto-Bin from Project...:** Cluster observed peak sizes across all calibrated samples in the open project into empirical allele bins.
+
+#### Built-In Analysis Methods (*Tools &rarr; Analysis Methods...*)
+
+FragmentMapper ships with 5 ready-to-use analysis methods (and lets you create or duplicate custom ones):
+
+| Method Name | Ploidy | Min RFU | Typical Use Case |
+| :--- | :---: | :---: | :--- |
+| **`Microsatellite Default`** | `2` | `100` | Standard diploid SSR / STR genotyping with Local Southern sizing and balanced stutter/pull-up filtering. |
+| **`Polyploid Microsatellite (4n)`** | `4` | `80` | Tetraploid plants, crops, or salmonids (`ploidy = 4`, relaxed `0.15` peak-height ratio for dosage differences). |
+| **`High Sensitivity (Low Input)`** | `2` | `40` | Non-invasive, ancient, forensic, or herbarium DNA with low fluorescence signal (`min_rfu = 40`, heavy smoothing). |
+| **`Strict Reference QC`** | `2` | `200` | Reference panels, allelic ladders, and positive-control validation (`min_rfu = 200`, `sq_pass = 0.85`). |
+| **`Dominant / AFLP (Presence-Absence)`** | `8` | `75` | Multi-band dominant markers (AFLP, ISSR, RAPD) scoring up to 8 binned fragments per window without stutter removal. |
+
+> **About Ploidy & Allele Columns (`1–8`):** Each Analysis Method sets the maximum number of alleles called per marker (`ploidy = 1..8`), while the **Allele columns** selector in the top-right toolbar (`1, 2, 3, 4, 6, 8 alleles`) controls how many `Allele / Size / Height` columns are displayed in the `Genotypes` tab and quick table exports.
 
 ---
 
-## Archiving & Importing Existing Lab Data
+### 6. Unified Export & Print Studio (`Export / Report...`)
 
-```mermaid
-flowchart LR
-    INST["Capillary Genetic Analyzer<br/>(.fsa / .hid raw trace files)"] -->|"Read-only import<br/>(never modified)"| FM["FragmentMapper<br/>Desktop Application + SQLite Archive"]
-    HIST["Existing Lab Panels, Bins<br/>&amp; Curated Genotype Tables"] -->|"Import *_Panels.txt,<br/>*_Bins.txt &amp; Genotypes .txt"| FM
-    FM -->|"Export unmodified .fsa,<br/>*_Panels.txt, *_Bins.txt,<br/>Genotypes .txt"| DOWN["External Trace Tools /<br/>R &amp; Population Genetics Pipelines"]
-```
+![FragmentMapper Export Studio](docs/images/06_export_studio.png)
 
-### Recommended Archive Setup
+Open via **Export / Report...** (`Ctrl+P`) in the main toolbar or **Export Plots...** inside `Samples Plot`:
 
-1. **Bulk-index historical `.fsa` directories:** Use *File &rarr; Import Folder into Archive (Bulk)...* to index existing `.fsa` / `.hid` folders (~1.5 ms per file on local SSD; fluorescence arrays remain on disk and are decoded on demand). Query across all archived runs anytime via *Tools &rarr; Archive Browser (`Ctrl+F`)*.
-2. **Import existing Panels & Bin Sets:** Export your laboratory's marker panels and bin sets as tab-delimited text (`*_Panels.txt` and `*_Bins.txt`) and load them via *Tools &rarr; Panel Manager &rarr; Import Panels + Bins (.txt)...*.
-3. **Import Historical Curated Genotypes:** Import previously scored tab-delimited genotype tables (containing `Sample File` or `Sample Name`, `Marker`, and `Allele 1..n` columns) via *File &rarr; Import Historical Genotypes Table...* to retain historical calls alongside raw traces.
+1. **Three Integrated Workflows:**
+   - **`Plots` Tab:** Choose page size (A4 Portrait/Landscape, Presentation 16:9, Journal Single/Double Column), panes per page (`1–12`), `1` or `2` columns, X-axis region (`Genotyping Region`, `Full Trace`, `Custom bp`, or single `Marker`), Y-axis scaling (`Auto-scale per sample` or `Uniform RFU across page`), colour palette (*Standard Capillary*, *Okabe-Ito Colorblind-Safe*, *Monochrome*, or custom per-dye colour swatches), stroke/font sizes, and overlays (`Bins`, `Marker Bars`, `Marker bp`, `Split Dyes`, `Grid`). Export to **PNG, multi-page vector PDF, editable SVG, publication TIFF, or JPEG** at **150, 300, 600, or 1200 DPI**.
+   - **`Table & Files` Tab:** Rename sample display labels or export clean renamed `.fsa` file copies (with prefix and find/replace tools), and export genotype tables in either **Long Format** (*1 row per Sample × Marker*) or **Wide Matrix Format** (*1 row per Sample × Marker columns*, ready for R/`adegenet`/`poppr`/Structure/GenAlEx) with configurable missing-data codes (`blank`, `0`, `-9`, `NA`) in **TSV/TXT, CSV, or styled HTML**.
+   - **`Analysis Report` Tab:** Generate or print a complete, self-contained **multi-page PDF or HTML Analysis Document** combining project summary metrics, analysis method & marker/bin specifications, sample sizing quality (`SQ`) inventory, formatted genotype table, manual scoring audit trail, and styled electropherogram pages.
+2. **Live Preview & Direct Printing:** Preview every page live on the right before saving, or send plots and full reports directly to any system printer via **Print Preview...** and **Print Directly...**.
 
-### File Format Support
+---
 
-| Data Type | File Format | Support in FragmentMapper |
+## Multi-Faceted Archive Browser (`Tools` &rarr; `Archive Browser`)
+
+FragmentMapper indexes `.fsa` metadata and genotype calls in SQLite without copying bulky trace arrays into RAM, allowing instant search across tens or hundreds of thousands of runs (`Ctrl+F`):
+
+- **Multi-keyword search** across sample names, file names, run names, plate/container IDs, wells, and notes.
+- **Run date presets** (*Any Date*, *Last 7 Days*, *Last 30 Days*, *Last Year*, or custom `YYYY-MM-DD` range).
+- **Facet dropdowns** for **Run Name**, **Plate / Container**, **Instrument**, and **Project Membership** (including *Unassigned — in 0 projects*).
+- **Genotype-level search** by **Marker**, **Exact Allele or Numeric Allele Range** (e.g. `194` or `110-130`), and **Call Quality** (*Flagged*, *Off-Bin `?`*, or *Manually Edited*).
+- **One-click actions:** Add selected results to the current project, create a **New Project from Selected**, or export matching metadata to CSV.
+
+---
+
+## Keyboard & Mouse Reference
+
+| Window | Action | Shortcut / Gesture |
 | :--- | :--- | :--- |
-| Raw electropherograms | `.fsa`, `.hid` | **Full (read-only)** — *File &rarr; Export Sample Files* copies byte-identical originals back out. |
-| Marker panels & allele bins | `*_Panels.txt`, `*_Bins.txt` | **Supported** — imports & exports standard tab-delimited panel and bin definitions. |
-| Genotype results tables | Tab-delimited `.txt` / `.tsv` | **Full** — imports flexible column layouts and exports `Allele / Size / Height / Peak Area` tables. |
-| Proprietary binary project files | `.ser` (Java-serialised) | **Not supported** — curated calls are exchanged via open tab-delimited tables. |
+| **Main Window** | New Project / Load Demo Project | `Ctrl+N` / `Ctrl+Shift+D` *(macOS: `Cmd`)* |
+| **Main Window** | Add Sample `.fsa` Files | `Ctrl+K` |
+| **Main Window** | Copy / Paste Selected Table Cells | `Ctrl+C` / `Ctrl+V` |
+| **Main Window** | Fill Top Cell Value Down Selected Rows | `Ctrl+D` |
+| **Main Window** | Double-Click Dropdown Cell (`Panel`, `Std`, `Method`, `Type`) | Opens list immediately & applies to all selected rows |
+| **Main Window** | Multi-Column Header Sort | `Shift + Left-Click` column headers *(or click `Multi-Sort...`)* |
+| **Main Window** | Run Analysis (`Analyze`) | `Ctrl+R` |
+| **Main Window** | Open `Samples Plot` / `Size Match Editor` / `Panel Manager` | `Ctrl+L` / `Ctrl+M` / `Ctrl+J` |
+| **Main Window** | Open `Archive Browser` / `Export & Print Studio` | `Ctrl+F` / `Ctrl+P` |
+| **Samples Plot** | Box-Zoom into Region | `Left-Drag` or `Shift + Left-Drag` |
+| **Samples Plot** | **Pan Left / Right While Zoomed In** | **`Alt + Left-Drag`** *(or Middle-Drag, or `Shift+←` / `Shift+→`)* |
+| **Samples Plot** | Step Previous / Next Marker | `←` / `→` |
+| **Samples Plot** | Zoom to Genotyping Region / Full Trace | `Ctrl+G` / `Ctrl+0` |
+| **Samples Plot** | Previous / Next Page of Samples | `PageUp` / `PageDown` |
+| **Samples Plot** | Mark Active Sample as **Reviewed** | `Ctrl+Shift+R` |
+| **Samples Plot** | Edit Allele Call, Add/Edit Bin, or Resize Marker | `Right-Click` on peak, bin, or marker |
+| **Samples Plot** | Undo / Redo Manual Allele Edit | `Ctrl+Z` / `Ctrl+Y` |
+| **Size Match Editor** | **Draw Zoom Box (`"Kasten"`) & Zoom on Release** | **`Shift + Left-Drag`** or **`Alt + Left-Drag`** |
+| **Size Match Editor** | Pan Across Trace | `Left-Drag` |
+| **Size Match Editor** | Highlight Peak (Blue Fill) & Assign Fragment Size | `Left-Click` + **Assign Size &#9662;**, or `Right-Click` peak |
 
 ---
 
-## Command-Line Interface & Packaging
+## Command-Line Interface (`fragmentmapper.cli`)
 
-### Headless Batch Analysis (`fragmentmapper.cli`)
+For automated server pipelines, reproducible scripts, or bulk archive indexing:
 
 ```bash
-# 1. Score a folder of .fsa files and write a tab-delimited genotype table
+# 1. Score .fsa files headlessly and export a tab-delimited genotype table
 python -m fragmentmapper.cli analyse \
     --panels Kit_Panels.txt \
     --bins Kit_Bins.txt \
@@ -186,74 +249,43 @@ python -m fragmentmapper.cli analyse \
     -o genotypes.txt \
     run01/*.fsa
 
-# 2. Inspect internal size-standard matching quality across a run
-python -m fragmentmapper.cli sizing --std Standard_600_Orange run01/*.fsa
+# 2. Check internal size-standard matching quality across a folder of .fsa files
+python -m fragmentmapper.cli sizing --std "Standard_500(-250)_Orange" run01/*.fsa
 
-# 3. Bulk-index historical .fsa directories into a SQLite archive
-python -m fragmentmapper.cli index --archive lab_archive.sqlite /Volumes/LabArchive/SSR_Runs
+# 3. Bulk-index historical .fsa folders into an archive database
+python -m fragmentmapper.cli index --archive lab_archive.sqlite /Volumes/Archive/SSR_Runs
 
-# 4. Generate an offline demo archive + synthetic .fsa trace files
+# 4. Create an offline demo archive with synthetic .fsa traces
 python -m fragmentmapper.cli demo --archive demo.sqlite
 ```
 
-### Building Standalone Installers & Running Tests
-
-- **macOS (`.app` + `.dmg`):** `bash packaging/build_macos.sh`
-- **Windows (`Setup.exe` or Portable `.zip`):** `packaging\build_windows.bat`
-- **GitLab CI/CD (`.gitlab-ci.yml`):** Runs `pytest` automatically on every push and provides `package-linux`, `package-macos`, and `package-windows` jobs on `v*` tags or manual triggers.
-- **Test suite & screenshot generation:**
-  ```bash
-  python -m pytest -v tests
-  python packaging/generate_screenshots.py
-  ```
-
 ---
 
-## Algorithms, Data Storage & Validation
+## Algorithms, Data Compatibility & Validation
 
-### Analytical Basis & Literature References
+### Supported File Formats
 
-- **Trace File Decoding:** Reads binary directory entries (`DATA1–DATA4`, `DATA105–DATA106`, run metadata, and off-scale scan tags) from standard `.fsa` / `.hid` trace files.
-- **Size Calibration:** Defaults to **Local Southern** — reciprocal size–mobility curves fitted locally through neighbouring triplets of standards and averaged across adjacent intervals (Southern, 1979; Elder & Southern, 1983). Global 2nd/3rd-order polynomials and interpolating cubic splines are also available.
-- **Size Standard Definitions:** Includes 500-nt and 600-nt single-stranded ladder presets (`Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_500_Red`, `Standard_500(-250)_Red`, `Standard_600_Orange`), plus full custom ladder creation in *Tools &rarr; Size Standards*.
-- **Configurable Heuristics:** Dynamic-programming ladder matching with iterative cubic outlier refinement, `SQ` / `GQ` quality metrics (`0–1` scale), stutter filtering, spectral pull-up detection, and single-linkage auto-binning are open-source rules configurable under *Tools &rarr; Analysis Methods*.
+| Data Type | Format | Support |
+| :--- | :--- | :--- |
+| Raw fluorescence traces | `.fsa`, `.hid` (ABIF binary) | **Read-only import** + lossless original/renamed file export. |
+| Marker panels & allele bins | Tab-delimited `*_Panels.txt`, `*_Bins.txt` | **Full import & export** via *Tools &rarr; Panel Manager*. |
+| Genotype tables | `.txt`, `.tsv`, `.csv`, `.html` | **Long & Wide formats** + historical reference table import. |
+| Analysis reports & figures | `.pdf`, `.svg`, `.png`, `.tiff`, `.jpg`, `.html` | **Vector & high-DPI raster** export + direct OS printing. |
+
+### Calibration Literature & Built-In Size Standards
+
+- **Size Calibration:** Defaults to **Local Southern** — fitting exact reciprocal mobility curves through neighbouring triplets of standard fragments and averaging adjacent intervals (Southern, 1979; Elder & Southern, 1983). Cubic spline and global 2nd/3rd-order polynomial calibration are also selectable.
+- **Built-In Size Standards:** `Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_500_Red`, `Standard_500(-250)_Red`, and `Standard_600_Orange`, with robust endpoint slope prediction for closely spaced terminal fragments (such as `490` / `500 nt`), plus full custom standard creation under *Tools &rarr; Size Standards*.
 
 1. Southern EM (1979). Measurement of DNA length by gel electrophoresis. *Analytical Biochemistry*, 100(2), 319–323.
 2. Elder JK, Southern EM (1983). Measurement of DNA length by gel electrophoresis II: comparison of methods for relating mobility to fragment length. *Analytical Biochemistry*, 128(1), 227–231. doi:10.1016/0003-2697(83)90369-X
 3. Covarrubias-Pazaran G, Diaz-Garcia L, Schlautman B, Salazar W, Zalapa J (2016). Fragman: an R package for fragment analysis. *BMC Genetics*, 17, 62. doi:10.1186/s12863-016-0365-6
 
-### Validation Before Production Use
+### Recommended Validation Before Routine Production Use
 
-1. Select **&ge; 100 `.fsa` samples** previously curated across multiple plates and marker panels in your laboratory.
-2. Import the `.fsa` files, your `*_Panels.txt` / `*_Bins.txt` definitions, and your curated reference genotypes table.
-3. Run **Analyze**, open the **Genotypes** tab, and enable **Mismatches vs. Historical** to evaluate per-locus concordance and apply any systematic bin offsets (**Shift Bins...**) if required.
-
-### Archive Storage Note
-
-By default, FragmentMapper stores its index at `~/FragmentMapper/archive.sqlite` (configurable under *File &rarr; Change Archive Location...* or via `FRAGMENTMAPPER_ARCHIVE`). SQLite's rollback journal (`DELETE` mode) is enabled so an archive file can reside on a network share for **single-user-at-a-time** access; for concurrent multi-workstation editing, maintain per-project or per-workstation `.sqlite` archives (and exchange tab-delimited genotype tables) until a central PostgreSQL backend is added.
-
----
-
-## Repository Structure
-
-```text
-fragmentmapper/
-├── fragmentmapper/              # Main Python package
-│   ├── __main__.py              # Desktop GUI entry point (`python -m fragmentmapper`)
-│   ├── cli.py                   # Headless CLI (`python -m fragmentmapper.cli`)
-│   ├── core/                    # GUI-independent trace reader, sizing, allele caller, mock generator, SQLite archive
-│   ├── gui/                     # PySide6 + PyQtGraph macOS/ggpubr desktop interface
-│   └── resources/               # Bundled runtime app icon
-├── packaging/                   # PyInstaller spec, macOS .dmg & Windows Setup.exe builders, icon & screenshot scripts
-├── docs/images/                 # High-DPI annotated documentation screenshots & app icon
-├── icon/                        # Original high-resolution FragmentMapper artwork
-├── tests/                       # Self-contained core & headless GUI pytest suite
-├── Start_FragmentMapper_Mac.command
-├── Start_FragmentMapper_Windows.bat
-├── .gitlab-ci.yml               # GitLab CI/CD test & multi-OS installer pipeline
-├── pyproject.toml
-└── requirements.txt
-```
+When migrating an existing marker set into FragmentMapper:
+1. Import **&ge; 100 previously scored `.fsa` files**, your `*_Panels.txt` and `*_Bins.txt` files, and your historical genotypes table (*File &rarr; Import Historical Genotypes Table...*).
+2. Click **Analyze**, switch to the **Genotypes** tab, and tick **Mismatches vs. Historical** to verify concordance across loci and apply any systematic polymer/instrument bin offset (**Shift Bins...**) if needed.
 
 ---
 

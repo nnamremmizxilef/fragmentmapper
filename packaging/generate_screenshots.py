@@ -1,8 +1,4 @@
-"""Render high-DPI annotated screenshots of FragmentMapper for README.md.
-
-Uses FragmentMapper's self-contained synthetic ForestSSR dataset (`mockdata.py`)
-so screenshots run 100% offline and contain zero third-party commercial kit names.
-"""
+"""Render high-DPI product screenshots of FragmentMapper for README.md."""
 from __future__ import annotations
 
 import os
@@ -20,16 +16,17 @@ sys.path.insert(0, ROOT)
 from fragmentmapper.core.archive import Archive
 from fragmentmapper.core.mockdata import DEMO_PANEL_NAME, load_demo_project
 from fragmentmapper.core.panels import Bin, Marker, Panel
+from fragmentmapper.gui.export_studio import ExportStudioDialog
 from fragmentmapper.gui.library import LibraryManager
 from fragmentmapper.gui.main_window import MainWindow
 from fragmentmapper.gui.plotwindow import PlotWindow
 from fragmentmapper.gui.sizematch import SizeMatchEditor
-from fragmentmapper.gui.theme import apply_macos_pubr_theme
+from fragmentmapper.gui.theme import apply_desktop_theme
 
 OUT_DIR = os.path.join(ROOT, "docs", "images")
 
 
-def _badge_font(size: int = 14):
+def _badge_font(size: int = 13):
     for cand in (
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
@@ -44,7 +41,7 @@ def _badge_font(size: int = 14):
 
 
 def grab_annotated(widget: QWidget, out_path: str, callouts=()):
-    """Grab QWidget screenshot and overlay crisp numbered callout badges [(num, x, y), ...]."""
+    """Grab QWidget screenshot and overlay minimal graphite numbered callout badges."""
     QApplication.processEvents()
     pm = widget.grab()
     tmp = out_path + ".raw.png"
@@ -55,11 +52,11 @@ def grab_annotated(widget: QWidget, out_path: str, callouts=()):
     if callouts:
         overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(overlay)
-        r = 13
-        fnt = _badge_font(14)
+        r = 12
+        fnt = _badge_font(13)
         for num, x, y in callouts:
-            d.ellipse([x - r - 3, y - r - 3, x + r + 3, y + r + 3], fill=(255, 255, 255, 240))
-            d.ellipse([x - r, y - r, x + r, y + r], fill=(37, 99, 235, 255))
+            d.ellipse([x - r - 2, y - r - 2, x + r + 2, y + r + 2], fill=(255, 255, 255, 240))
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(44, 44, 46, 255))
             txt = str(num)
             bb = d.textbbox((0, 0), txt, font=fnt)
             tw, th = bb[2] - bb[0], bb[3] - bb[1]
@@ -76,17 +73,25 @@ def main():
         db_path = os.path.join(tmpdir, "FragmentMapper_Archive.sqlite")
         ar = Archive(db_path)
 
-        # Add a couple of additional forest/ecology panels in the library tree for realism
         for extra_name, extra_kit in (
-            ("Beech_SSR_PanelA", "WSL_Forest_Genetics"),
-            ("Spruce_Multiplex_B", "WSL_Forest_Genetics"),
+            ("Beech_SSR_PanelA", "Forest_Genetics"),
+            ("Spruce_Multiplex_B", "Forest_Genetics"),
             ("Alpine_Flora_SSR1", "Ecology_Panels"),
         ):
             ep = Panel(
                 name=extra_name,
                 kit=extra_kit,
                 markers=[
-                    Marker("Locus_01", "blue", 100.0, 160.0, 2, 0.10, "112,118", bins=[Bin("112", 112.0), Bin("118", 118.0)])
+                    Marker(
+                        "Locus_01",
+                        "blue",
+                        100.0,
+                        160.0,
+                        2,
+                        0.10,
+                        "112,118",
+                        bins=[Bin("112", 112.0), Bin("118", 118.0)],
+                    )
                 ],
             )
             ar.save_panel(ep)
@@ -96,9 +101,13 @@ def main():
         info = load_demo_project(ar)
         pid = info["project_id"]
 
-        # Illustrate one manual allele verification with comment on A01 Fsyl_02
         samples = ar.project_samples(pid)
         a01_sid = samples[0]["sample_id"]
+        a02_sid = samples[1]["sample_id"]
+        ar.update_project_sample(pid, a01_sid, reviewed=1)
+        ar.update_project_sample(pid, a02_sid, reviewed=1)
+        ar.set_project_allowed_panels(pid, [DEMO_PANEL_NAME, "Beech_SSR_PanelA"])
+
         mc = ar.get_call(pid, a01_sid, "Fsyl_02")
         if mc and mc.alleles:
             mc.alleles[0].edited = True
@@ -106,11 +115,11 @@ def main():
             ar.edit_call(pid, a01_sid, DEMO_PANEL_NAME, mc, "verify allele")
 
         app = QApplication.instance() or QApplication(sys.argv[:1])
-        apply_macos_pubr_theme(app)
+        apply_desktop_theme(app)
 
         # 1. Main Window — Samples tab
         win = MainWindow(ar)
-        win.resize(1440, 690)
+        win.resize(1480, 640)
         win.open_project(pid)
         win.show()
         QApplication.processEvents()
@@ -119,71 +128,76 @@ def main():
             win,
             os.path.join(OUT_DIR, "01_samples_tab.png"),
             callouts=[
-                (1, 202, 232),   # Left Projects sidebar + Load Demo Project
-                (2, 118, 42),    # Add Samples toolbar button
-                (3, 224, 42),    # Green Analyze button
-                (4, 1085, 290),  # Editable Panel & Size Standard columns + Fill Down
-                (5, 396, 152),   # Genotypes tab switch
+                (1, 195, 195),   # Projects sidebar + Load Demo
+                (2, 196, 38),    # Analyze button
+                (3, 412, 222),   # Reviewed checkbox column
+                (4, 1085, 138),  # Set for Selected, Project Panels filter & Multi-Sort
+                (5, 1090, 42),   # Export / Report Studio button
             ],
         )
 
-        # 2. Electropherogram Viewer (ggpubr style, stacked 4 samples, zoomed on Fsyl_02 showing clean + off-bin '?')
-        pw = PlotWindow(ar, win.an, pid, win.sm.rows[:4], win.undo, marker="Fsyl_02")
-        pw.resize(1620, 820)
-        pw.label_cb.setCurrentIndex(1)  # Allele + size
+        # 2. Samples Plot (checkable samples, Split Dyes, Marker bp, Edit Bins/Markers, Mark Reviewed)
+        pw = PlotWindow(ar, win.an, pid, win.sm.rows, win.undo, marker="Fsyl_02")
+        pw.resize(1520, 820)
+        pw.label_cb.setCurrentIndex(1)
+        pw.marker_bp_chk.setChecked(True)
         pw.show()
         QApplication.processEvents()
         grab_annotated(
             pw,
             os.path.join(OUT_DIR, "02_electropherogram_plot.png"),
             callouts=[
-                (1, 232, 20),    # Dye channel pills
-                (2, 515, 20),    # Marker selector
-                (3, 815, 116),   # Marker header strip & allele bins
-                (4, 710, 165),   # Allele call badge above peak
-                (5, 1480, 20),   # Navigation & Export Figure controls
+                (1, 205, 152),   # Sample checkboxes & All/None/Flagged/Unrev filter
+                (2, 248, 18),    # Channel toggles & Split Dyes
+                (3, 215, 52),    # Marker bp & Edit Bins/Markers mode
+                (4, 835, 148),   # Marker header bar (with min-max bp) & allele bins
+                (5, 1175, 52),   # Mark Reviewed & Export Plots Studio
             ],
         )
         pw.close()
 
-        # 3. Main Window — Genotypes tab (showing Historical, Match, Edited, and Flagged rows)
-        win.resize(1760, 690)
+        # 3. Main Window — Genotypes tab
+        win.resize(1680, 640)
         win.tabs.setCurrentIndex(1)
         win.g_filter.setText("Paab_03")
         win.refresh_genotypes()
-        win.gv.setColumnWidth(1, 210)
-        win.gv.setColumnWidth(2, 145)
+        win.gv.setColumnWidth(1, 205)
+        win.gv.setColumnWidth(2, 140)
         QApplication.processEvents()
         grab_annotated(
             win,
             os.path.join(OUT_DIR, "03_genotypes_tab.png"),
             callouts=[
-                (1, 610, 206),   # Instant filter bar
-                (2, 1450, 186),  # Flagged & Historical mismatch toggles
-                (3, 1410, 322),  # Historical reference comparison & Mismatch highlight
+                (1, 560, 138),   # Real-time filter bar
+                (2, 1320, 138),  # Flagged, Historical mismatch & Multi-Sort controls
+                (3, 1360, 255),  # Historical concordance & Mismatch highlight
             ],
         )
 
-        # 4. Size Match Editor (showing 500-nt Orange ladder + anomalous unlabelled 250 nt peak + ±0.5 nt band)
+        # 4. Size Match Editor (500 nt matched + coloured peak fill + Scale Window & Reset Zoom)
         sm = SizeMatchEditor(ar, win.an, pid, win.sm.rows)
-        sm.resize(1260, 720)
+        sm.resize(1420, 760)
         sm.list.setCurrentRow(0)
+        if sm.cur and sm.cur["scans"]:
+            sm.select_peak(sm.cur["scans"][-1])  # Highlight 500 nt peak with blue fill
         sm.show()
         QApplication.processEvents()
         grab_annotated(
             sm,
             os.path.join(OUT_DIR, "04_size_match_editor.png"),
             callouts=[
-                (1, 795, 32),    # SQ 1.00 calibration summary
-                (2, 835, 185),   # Matched ladder peaks (emerald triangles + fragment sizes)
-                (3, 835, 545),   # 4th-order polynomial residual curve inside ±0.5 nt green band
+                (1, 215, 130),   # Checkable/deselectable sample list + Low SQ filter
+                (2, 610, 66),    # Explicit Scan/RFU window limits & Reset Zoom
+                (3, 1380, 260),  # Coloured filled selected peak (500 nt)
+                (4, 680, 540),   # Residuals / Calibration Curve panel
+                (5, 1620, 240),  # Interactive Standard Fragments table
             ],
         )
         sm.close()
 
-        # 5. Panel & Method Manager (selecting ForestSSR_Multiplex_v1!)
+        # 5. Panel & Method Manager (showing Visual Multiplex Layout Map!)
         lm = LibraryManager(ar, lambda: pid, tab=0)
-        lm.resize(1180, 720)
+        lm.resize(1220, 750)
         lm.pm._fill_tree(DEMO_PANEL_NAME)
         lm.show()
         QApplication.processEvents()
@@ -191,13 +205,30 @@ def main():
             lm,
             os.path.join(OUT_DIR, "05_panel_manager.png"),
             callouts=[
-                (1, 240, 64),    # Import Panels + Bins (.txt)
-                (2, 205, 250),   # Kit / Panel tree (ForestSSR_Multiplex_v1)
-                (3, 730, 215),   # Editable multi-dye Markers table
-                (4, 835, 635),   # Shift Bins & Auto-Bin actions
+                (1, 610, 135),   # Visual multiplex layout bar
+                (2, 195, 315),   # Kit / Panel tree
+                (3, 730, 310),   # Editable multi-dye Markers table
+                (4, 520, 665),   # Generate Regular Bins, Shift Bins & Auto-Bin
             ],
         )
         lm.close()
+
+        # 6. Export & Print Studio (live styled plot preview + format/DPI/colour controls + Report tab)
+        es = ExportStudioDialog(ar, win.an, pid, sample_rows=win.sm.rows[:4], initial_tab=0)
+        es.resize(1380, 790)
+        es.show()
+        QApplication.processEvents()
+        grab_annotated(
+            es,
+            os.path.join(OUT_DIR, "06_export_studio.png"),
+            callouts=[
+                (1, 240, 32),    # Plots / Table & Files / Analysis Report tabs
+                (2, 260, 345),   # Channel colour swatches, Split Dyes & overlay styling
+                (3, 260, 625),   # PNG / PDF / SVG / TIFF & DPI export controls
+                (4, 930, 360),   # Live multi-pane vector preview & Direct Print
+            ],
+        )
+        es.close()
         win.close()
     print(f"Screenshots written to {OUT_DIR}")
 

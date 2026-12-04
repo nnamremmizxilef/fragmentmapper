@@ -174,15 +174,20 @@ def sizing_quality(scans: np.ndarray, sizes: np.ndarray, ladder: Sequence[float]
 
 
 def refine_match(xm: np.ndarray, sm: np.ndarray, peaks_x: np.ndarray, ladder: Sequence[float],
-                 tol_nt: float = 2.5, outlier_nt: float = 3.0, n_iter: int = 4):
-    """Robust refinement of a ladder match."""
+                 tol_nt: float = 3.2, outlier_nt: float = 3.8, n_iter: int = 5):
+    """Robust refinement of a ladder match.
+
+    Uses iterative polynomial outlier rejection and local-slope endpoint
+    prediction so terminal closely-spaced fragments (e.g. 490/500 nt with
+    end-of-capillary compression) are captured reliably.
+    """
     lad = np.asarray(sorted(ladder), float)
     px = np.sort(np.asarray(peaks_x, float))
     xm, sm = np.asarray(xm, float), np.asarray(sm, float)
     for _ in range(n_iter):
         if len(xm) < 5:
             break
-        deg = 3 if len(xm) >= 7 else 2
+        deg = 4 if len(xm) >= 9 else (3 if len(xm) >= 7 else 2)
         for _o in range(3):
             fwd = np.polyfit(xm, sm, deg)
             res = np.abs(np.polyval(fwd, xm) - sm)
@@ -191,26 +196,43 @@ def refine_match(xm: np.ndarray, sm: np.ndarray, peaks_x: np.ndarray, ladder: Se
             keep = res < res.max()
             xm, sm = xm[keep], sm[keep]
         inv = np.polyfit(sm, xm, deg)
+        # Local linear endpoint models (first 4 and last 4 matched points) avoid cubic run-off at 35/50 and 490/500
+        k_end = min(4, len(xm))
+        inv_low = np.polyfit(sm[:k_end], xm[:k_end], 1)
+        inv_high = np.polyfit(sm[-k_end:], xm[-k_end:], 1)
+
         lo = np.searchsorted(lad, sm.min()) - 1
         hi = np.searchsorted(lad, sm.max()) + 1
         targets = lad[max(lo, 0) : min(hi + 1, len(lad))]
         new_x, new_s = [], []
-        for size in targets:
-            pred = np.polyval(inv, size)
-            rate = abs(np.polyval(np.polyder(inv), size))
-            j = np.searchsorted(px, pred)
+        for idx_t, size in enumerate(targets):
+            if size < sm.min():
+                pred = float(np.polyval(inv_low, size))
+                rate = abs(float(inv_low[0]))
+            elif size > sm.max():
+                pred = float(np.polyval(inv_high, size))
+                rate = abs(float(inv_high[0]))
+            else:
+                pred = float(np.polyval(inv, size))
+                rate = abs(float(np.polyval(np.polyder(inv), size)))
+            rate = max(rate, 1.0)
+
+            # Allow slightly wider window on terminal/tightly-spaced steps (e.g. 490 -> 500 nt)
+            eff_tol = tol_nt * (1.35 if (size >= lad[-1] or size <= lad[0]) else 1.0)
+            j = int(np.searchsorted(px, pred))
             best = None
-            for jj in (j - 1, j):
-                if 0 <= jj < len(px) and abs(px[jj] - pred) <= tol_nt * rate:
+            min_scan = (new_x[-1] + max(3.0, 0.35 * (size - new_s[-1]) * rate)) if new_x else -1e9
+            for jj in (j - 2, j - 1, j, j + 1):
+                if 0 <= jj < len(px) and px[jj] >= min_scan and abs(px[jj] - pred) <= eff_tol * rate:
                     if best is None or abs(px[jj] - pred) < abs(best - pred):
-                        best = px[jj]
-            if best is not None and (not new_x or best > new_x[-1]):
+                        best = float(px[jj])
+            if best is not None:
                 new_x.append(best)
-                new_s.append(size)
-        new_x, new_s = np.asarray(new_x), np.asarray(new_s)
-        if len(new_x) == len(xm) and np.array_equal(new_x, xm) and np.array_equal(new_s, sm):
+                new_s.append(float(size))
+        new_x_arr, new_s_arr = np.asarray(new_x), np.asarray(new_s)
+        if len(new_x_arr) == len(xm) and np.array_equal(new_x_arr, xm) and np.array_equal(new_s_arr, sm):
             break
-        xm, sm = new_x, new_s
+        xm, sm = new_x_arr, new_s_arr
     return xm, sm
 
 
@@ -242,7 +264,7 @@ def _candidate_peaks(traces: np.ndarray, std_channel: int, min_height: float, ma
 
 
 def match_ladder(cand: np.ndarray, sizes: Sequence[float], max_end_skip: int = 4,
-                 skip_penalty: float = 4.0, sigma: float = 0.06):
+                 skip_penalty: float = 7.5, sigma: float = 0.085):
     """Dynamic programming assignment of ladder sizes to candidate scans."""
     x = np.asarray(cand, float)
     s = np.asarray(sizes, float)

@@ -188,7 +188,7 @@ def _synthesise_sample_traces(
     scan_shift: float = 0.0,
     pullup_peak: Optional[Tuple[int, float, float]] = None,
 ) -> Tuple[np.ndarray, List[int]]:
-    """Synthesise a 5-channel (Blue, Green, Yellow, Red, Orange/LIZ) trace array."""
+    """Synthesise a 5-channel (Blue, Green, Yellow, Red, Orange) trace array."""
     n_scans = 8400
     traces = np.zeros((5, n_scans), dtype=np.float64)
     x = np.arange(n_scans, dtype=np.float64)

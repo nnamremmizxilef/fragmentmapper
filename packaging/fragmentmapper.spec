@@ -15,9 +15,8 @@ a = Analysis(
         "scipy.signal",
         "scipy.ndimage",
         "scipy.interpolate",
-        "pyqtgraph.exporters",
-        "pyqtgraph.exporters.ImageExporter",
-        "pyqtgraph.exporters.SVGExporter",
+        "PySide6.QtPrintSupport",
+        "PySide6.QtSvg",
     ],
     excludes=[
         "tkinter",

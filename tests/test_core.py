@@ -24,6 +24,7 @@ from fragmentmapper.core.tables import read_genotype_table, write_genotype_table
 
 D = os.environ.get("FM_TESTDATA", os.path.join(os.path.dirname(__file__), "data"))
 STD500 = BUILTIN_SIZE_STANDARDS["Standard_500_Orange"]
+STD500_NO250 = BUILTIN_SIZE_STANDARDS["Standard_500(-250)_Orange"]
 
 
 def test_southern_exact_through_points():
@@ -41,6 +42,31 @@ def test_calibrator_methods_reproduce_standards():
         assert np.allclose(Calibrator(x, s, meth).size(x), s, atol=1e-6)
     y = Calibrator(x, s).size(np.arange(2774, 7731))
     assert np.all(np.diff(y) > 0)
+
+
+def test_standard_500_minus_250_matches_500_peak_under_end_compression():
+    """Verify Standard_500(-250)_Orange reliably matches the terminal 500 nt peak
+    even when capillary end-compression shrinks the 490->500 scan spacing by ~16%."""
+    sizes = np.array(STD500_NO250, dtype=float)
+    # Realistic scan positions with terminal compression between 490 and 500
+    scans = np.array(
+        [2220, 2430, 2774, 3109, 3622, 3749, 3869, 4369, 5554, 5991, 6114, 6682, 7213, 7636, 7724],
+        dtype=float,
+    )
+    n_scans = 8400
+    grid = np.arange(n_scans, dtype=float)
+    orange = np.zeros(n_scans, dtype=np.float32)
+    for sc in scans:
+        orange += (850.0 * np.exp(-0.5 * ((grid - sc) / 3.4) ** 2)).astype(np.float32)
+    traces = np.zeros((5, n_scans), dtype=np.float32)
+    traces[4] = orange
+
+    res = size_sample(traces, 4, STD500_NO250)
+    matched_sizes = res.ladder_sizes.astype(int).tolist()
+    assert 500 in matched_sizes
+    assert len(matched_sizes) == len(STD500_NO250)
+    assert abs(res.ladder_scans[-1] - 7724) <= 1
+    assert res.sq >= 0.85
 
 
 def test_panels_roundtrip(tmp_path):
@@ -89,9 +115,19 @@ def test_mock_demo_project_and_edit_audit(tmp_path):
     assert any("SP" in f for f in flags_all)
     assert any("NC" in f for f in flags_all)
 
-    # Manual edit survives re-analysis and appends to audit trail
+    # Project panel filter & sample reviewed persistence
     pid = info["project_id"]
     sid = samples[0]["sample_id"]
+    assert ar.project_allowed_panels(pid) == []
+    ar.set_project_allowed_panels(pid, [DEMO_PANEL_NAME])
+    assert ar.project_allowed_panels(pid) == [DEMO_PANEL_NAME]
+    ar.set_project_allowed_panels(pid, [])
+
+    ar.update_project_sample(pid, sid, reviewed=1)
+    assert ar.project_samples(pid)[0]["reviewed"] == 1
+    ar.update_project_sample(pid, sid, reviewed=0)
+
+    # Manual edit survives re-analysis and appends to audit trail
     c = ar.get_call(pid, sid, "Fsyl_01")
     c.alleles = c.alleles[:1]
     c.alleles[0].allele = "112"
@@ -112,6 +148,20 @@ def test_mock_demo_project_and_edit_audit(tmp_path):
     # Historical reference comparison
     hist_a03 = ar.historical_for("Demo_A03_Spruce_003.fsa")
     assert hist_a03["Paab_03"] == "126/138"
+
+    # Built-in analysis methods seeded
+    methods = ar.methods()
+    assert len(methods) >= 5
+    assert "Polyploid Microsatellite (4n)" in methods
+    assert "Dominant / AFLP (Presence-Absence)" in methods
+
+    # Multi-faceted archive search (multi-token, allele range, call filter, facets)
+    facets = ar.archive_facets()
+    assert len(facets["runs"]) >= 1 and len(facets["markers"]) == 8
+    assert len(ar.search_samples(text="Beech A01")) == 1
+    assert len(ar.search_samples(marker="Fsyl_02", call_filter="offbin")) == 1
+    assert len(ar.search_samples(marker="Fsyl_01", allele="108-112")) >= 3
+    assert len(ar.search_samples(project_filter="unassigned")) == 0
 
     # Idempotent refresh
     info2 = load_demo_project(ar)
@@ -161,8 +211,14 @@ def test_external_fsa_ladder_matching(fname, expect):
     if not os.path.exists(fpath):
         pytest.skip(f"{fname} not present")
     tr = AbifFile(fpath).traces()
+    # Both Standard_500_Orange and Standard_500(-250)_Orange must match the 500 nt peak
     r = size_sample(tr, 4, STD500)
     got = dict(zip(r.ladder_sizes.astype(int).tolist(), r.ladder_scans.astype(int).tolist()))
     for k, v in expect.items():
         assert got[k] == v
     assert r.sq >= 0.75
+
+    r_no250 = size_sample(tr, 4, STD500_NO250)
+    got_no250 = dict(zip(r_no250.ladder_sizes.astype(int).tolist(), r_no250.ladder_scans.astype(int).tolist()))
+    assert got_no250[500] == expect[500]
+    assert r_no250.sq >= 0.75

@@ -21,7 +21,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 from .abif import ABIFError, AbifFile
-from .analysis import AnalysisMethod, MarkerCall
+from .analysis import AnalysisMethod, MarkerCall, builtin_methods
 from .panels import Panel
 from .sizing import BUILTIN_SIZE_STANDARDS, SizingResult
 
@@ -40,12 +40,14 @@ CREATE INDEX IF NOT EXISTS ix_samples_name ON samples(sample_name);
 CREATE INDEX IF NOT EXISTS ix_samples_file ON samples(file_name);
 CREATE INDEX IF NOT EXISTS ix_samples_run ON samples(run_start);
 CREATE TABLE IF NOT EXISTS projects (
-    id INTEGER PRIMARY KEY, name TEXT UNIQUE, created TEXT, modified TEXT, notes TEXT DEFAULT ''
+    id INTEGER PRIMARY KEY, name TEXT UNIQUE, created TEXT, modified TEXT,
+    notes TEXT DEFAULT '', allowed_panels TEXT DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS project_samples (
     project_id INTEGER, sample_id INTEGER, sample_type TEXT DEFAULT 'Sample',
     panel TEXT, size_standard TEXT, method TEXT, status TEXT DEFAULT 'new',
-    sizing_json TEXT, PRIMARY KEY (project_id, sample_id)
+    sizing_json TEXT, reviewed INTEGER DEFAULT 0,
+    PRIMARY KEY (project_id, sample_id)
 );
 CREATE TABLE IF NOT EXISTS calls (
     project_id INTEGER, sample_id INTEGER, marker TEXT, panel TEXT, dye TEXT,
@@ -108,7 +110,19 @@ class Archive:
         self.managed_dir = managed_dir
         self._local = threading.local()
         self.con.executescript(SCHEMA)
+        self._migrate_schema()
         self._seed_defaults()
+
+    def _migrate_schema(self):
+        """Ensure new columns exist on older archive SQLite files."""
+        p_cols = {r[1] for r in self.con.execute("PRAGMA table_info(projects)")}
+        if "allowed_panels" not in p_cols:
+            with self.con:
+                self.con.execute("ALTER TABLE projects ADD COLUMN allowed_panels TEXT DEFAULT '[]'")
+        ps_cols = {r[1] for r in self.con.execute("PRAGMA table_info(project_samples)")}
+        if "reviewed" not in ps_cols:
+            with self.con:
+                self.con.execute("ALTER TABLE project_samples ADD COLUMN reviewed INTEGER DEFAULT 0")
 
     @property
     def con(self) -> sqlite3.Connection:
@@ -127,8 +141,8 @@ class Archive:
                     "INSERT OR IGNORE INTO size_standards VALUES (?,?,?)",
                     (name, dye, json.dumps(sizes)),
                 )
-            m = AnalysisMethod()
-            self.con.execute("INSERT OR IGNORE INTO methods VALUES (?,?)", (m.name, m.to_json()))
+            for m in builtin_methods():
+                self.con.execute("INSERT OR IGNORE INTO methods VALUES (?,?)", (m.name, m.to_json()))
 
     # ------------------------------------------------------------ settings
     def setting(self, key: str, default=None):
@@ -215,6 +229,14 @@ class Archive:
     def traces(self, sid: int):
         return TRACES.get(self.sample(sid)["path"])
 
+    def archive_facets(self) -> dict:
+        """Distinct metadata values for populating Archive Browser filter dropdowns."""
+        runs = [r[0] for r in self.con.execute("SELECT DISTINCT run_name FROM samples WHERE run_name!='' ORDER BY run_name")]
+        plates = [r[0] for r in self.con.execute("SELECT DISTINCT container FROM samples WHERE container!='' ORDER BY container")]
+        insts = [r[0] for r in self.con.execute("SELECT DISTINCT instrument FROM samples WHERE instrument!='' ORDER BY instrument")]
+        markers = [r[0] for r in self.con.execute("SELECT DISTINCT marker FROM calls ORDER BY marker")]
+        return {"runs": runs, "plates": plates, "instruments": insts, "markers": markers}
+
     def search_samples(
         self,
         text: str = "",
@@ -223,20 +245,62 @@ class Archive:
         marker: str = "",
         allele: str = "",
         limit: int = 5000,
+        run_name: str = "",
+        container: str = "",
+        instrument: str = "",
+        project_filter: str = "any",
+        call_filter: str = "any",
     ) -> List[sqlite3.Row]:
-        q = "SELECT DISTINCT s.* FROM samples s"
+        q = (
+            "SELECT DISTINCT s.*, "
+            "(SELECT COUNT(*) FROM project_samples ps2 WHERE ps2.sample_id = s.id) AS n_projects "
+            "FROM samples s"
+        )
         cond, args = [], []
-        if marker or allele:
+        need_calls = bool(marker or allele or call_filter != "any")
+        if need_calls:
             q += " JOIN calls c ON c.sample_id = s.id"
             if marker:
                 cond.append("c.marker = ?")
                 args.append(marker)
             if allele:
-                cond.append("('/' || c.alleles || '/') LIKE ?")
-                args.append(f"%/{allele}/%")
-        if text:
-            cond.append("(s.sample_name LIKE ? OR s.file_name LIKE ? OR s.run_name LIKE ? OR s.container LIKE ?)")
-            args += [f"%{text}%"] * 4
+                if "-" in allele and all(p.strip().replace(".", "", 1).isdigit() for p in allele.split("-", 1)):
+                    lo_s, hi_s = allele.split("-", 1)
+                    lo_v, hi_v = float(lo_s), float(hi_s)
+                    # Match numeric allele tokens inside lo..hi inside SQLite via cast or post-filter
+                    cond.append("c.alleles != ''")
+                else:
+                    cond.append("('/' || c.alleles || '/') LIKE ?")
+                    args.append(f"%/{allele}/%")
+            if call_filter == "flagged":
+                cond.append("c.gq < 0.75")
+            elif call_filter == "offbin":
+                cond.append("(' ' || c.flags || ' ') LIKE '% OB %'")
+            elif call_filter == "edited":
+                cond.append("c.edited = 1")
+
+        if project_filter == "unassigned":
+            cond.append("NOT EXISTS (SELECT 1 FROM project_samples ps WHERE ps.sample_id = s.id)")
+        elif project_filter not in ("", "any") and str(project_filter).isdigit():
+            cond.append("EXISTS (SELECT 1 FROM project_samples ps WHERE ps.sample_id = s.id AND ps.project_id = ?)")
+            args.append(int(project_filter))
+
+        for tok in text.split():
+            cond.append(
+                "(s.sample_name LIKE ? OR s.file_name LIKE ? OR s.run_name LIKE ? "
+                "OR s.container LIKE ? OR s.well LIKE ? OR s.notes LIKE ?)"
+            )
+            args += [f"%{tok}%"] * 6
+
+        if run_name:
+            cond.append("s.run_name = ?")
+            args.append(run_name)
+        if container:
+            cond.append("s.container = ?")
+            args.append(container)
+        if instrument:
+            cond.append("s.instrument = ?")
+            args.append(instrument)
         if date_from:
             cond.append("s.run_start >= ?")
             args.append(date_from)
@@ -247,7 +311,25 @@ class Archive:
             q += " WHERE " + " AND ".join(cond)
         q += " ORDER BY s.run_start DESC, s.file_name LIMIT ?"
         args.append(limit)
-        return self.con.execute(q, args).fetchall()
+        rows = self.con.execute(q, args).fetchall()
+
+        # Optional post-filter if allele range `lo-hi` was requested
+        if allele and "-" in allele and all(p.strip().replace(".", "", 1).isdigit() for p in allele.split("-", 1)):
+            lo_v, hi_v = map(float, allele.split("-", 1))
+            valid_ids = set()
+            mq = "SELECT sample_id, alleles FROM calls" + (" WHERE marker=?" if marker else "")
+            margs = (marker,) if marker else ()
+            for cr in self.con.execute(mq, margs):
+                for tok in (cr["alleles"] or "").split("/"):
+                    try:
+                        val = float(tok)
+                        if lo_v <= val <= hi_v:
+                            valid_ids.add(cr["sample_id"])
+                            break
+                    except ValueError:
+                        pass
+            rows = [r for r in rows if r["id"] in valid_ids]
+        return rows
 
     def count_samples(self) -> int:
         return self.con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
@@ -280,6 +362,10 @@ class Archive:
                 (name, dye, json.dumps(sorted(sizes))),
             )
 
+    def delete_size_standard(self, name: str) -> None:
+        with self.con:
+            self.con.execute("DELETE FROM size_standards WHERE name=?", (name,))
+
     def methods(self) -> Dict[str, AnalysisMethod]:
         return {
             r["name"]: AnalysisMethod.from_json(r["json"])
@@ -289,6 +375,10 @@ class Archive:
     def save_method(self, m: AnalysisMethod) -> None:
         with self.con:
             self.con.execute("INSERT OR REPLACE INTO methods VALUES (?,?)", (m.name, m.to_json()))
+
+    def delete_method(self, name: str) -> None:
+        with self.con:
+            self.con.execute("DELETE FROM methods WHERE name=?", (name,))
 
     # ------------------------------------------------------------ projects
     def projects(self) -> List[sqlite3.Row]:
@@ -318,6 +408,24 @@ class Archive:
     def touch(self, pid: int) -> None:
         with self.con:
             self.con.execute("UPDATE projects SET modified=? WHERE id=?", (_now(), pid))
+
+    def project_allowed_panels(self, pid: Optional[int]) -> List[str]:
+        if pid is None:
+            return []
+        r = self.con.execute("SELECT allowed_panels FROM projects WHERE id=?", (pid,)).fetchone()
+        if not r or not r[0]:
+            return []
+        try:
+            return [str(x) for x in json.loads(r[0])]
+        except Exception:
+            return []
+
+    def set_project_allowed_panels(self, pid: int, panel_names: List[str]) -> None:
+        with self.con:
+            self.con.execute(
+                "UPDATE projects SET allowed_panels=?, modified=? WHERE id=?",
+                (json.dumps(sorted(set(panel_names))), _now(), pid),
+            )
 
     def add_to_project(
         self,
@@ -355,7 +463,7 @@ class Archive:
         ).fetchall()
 
     def update_project_sample(self, pid: int, sid: int, **fields) -> None:
-        allowed = {"sample_type", "panel", "size_standard", "method", "status", "sizing_json"}
+        allowed = {"sample_type", "panel", "size_standard", "method", "status", "sizing_json", "reviewed"}
         sets = {k: v for k, v in fields.items() if k in allowed}
         if not sets:
             return

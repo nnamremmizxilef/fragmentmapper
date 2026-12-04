@@ -1,17 +1,18 @@
-"""Panel Manager and library editors (marker panels, bins, size standards, analysis methods)."""
+"""Panel Manager and library editors: visual multiplex map, regular bin generator, standards, and methods."""
 from __future__ import annotations
 
 import json
 import os
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -39,6 +41,7 @@ from ..core.analysis import AnalysisMethod, auto_bins
 from ..core.archive import Archive
 from ..core.panels import (
     DYE_COLOURS,
+    DYE_HEX,
     Bin,
     Marker,
     Panel,
@@ -55,6 +58,109 @@ MARKER_COLS = ["Marker", "Dye", "Min (bp)", "Max (bp)", "Repeat", "Stutter Ratio
 BIN_COLS = ["Allele", "Size (bp)", "Left (-bp)", "Right (+bp)", "Virtual"]
 
 
+class _DyeDelegate(QStyledItemDelegate):
+    def createEditor(self, parent, _option, _index):
+        cb = QComboBox(parent)
+        cb.addItems(DYE_COLOURS)
+        return cb
+
+    def setEditorData(self, editor, index):
+        editor.setCurrentText(index.data(Qt.EditRole) or "blue")
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.currentText(), Qt.EditRole)
+
+
+class PanelVisualMap(QWidget):
+    """Visual multiplex layout bar showing marker bp ranges per dye channel and highlighting overlaps."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.panel: Optional[Panel] = None
+        self.setFixedHeight(96)
+
+    def set_panel(self, panel: Optional[Panel]):
+        self.panel = panel
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        p.fillRect(0, 0, w, h, QColor("#FFFFFF"))
+        p.setPen(QPen(QColor("#D2D2D7"), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 5, 5)
+
+        if not self.panel or not self.panel.markers:
+            p.setPen(QColor("#8E8E93"))
+            p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, "Select or create a panel to preview multiplex marker layout")
+            p.end()
+            return
+
+        dyes_used = []
+        for d in DYE_COLOURS:
+            if any(m.dye == d for m in self.panel.markers):
+                dyes_used.append(d)
+        if not dyes_used:
+            dyes_used = ["blue"]
+
+        lo_bp = max(0.0, min(m.min_bp for m in self.panel.markers) - 15.0)
+        hi_bp = max(lo_bp + 50.0, max(m.max_bp for m in self.panel.markers) + 15.0)
+
+        left_pad, right_pad, top_pad, bot_pad = 64.0, 16.0, 10.0, 20.0
+        usable_w = max(40.0, w - left_pad - right_pad)
+        usable_h = max(20.0, h - top_pad - bot_pad)
+        row_h = usable_h / len(dyes_used)
+
+        def x_of(bp):
+            return left_pad + (bp - lo_bp) / (hi_bp - lo_bp) * usable_w
+
+        # Axis ticks
+        f_small = QFont()
+        f_small.setPointSizeF(8.0)
+        p.setFont(f_small)
+        step = 50 if (hi_bp - lo_bp) <= 400 else 100
+        tick_bp = int(lo_bp // step) * step
+        while tick_bp <= hi_bp:
+            if tick_bp >= lo_bp:
+                tx = x_of(tick_bp)
+                p.setPen(QPen(QColor("#ECECEF"), 1))
+                p.drawLine(int(tx), int(top_pad), int(tx), int(h - bot_pad))
+                p.setPen(QColor("#6E6E73"))
+                p.drawText(QRectF(tx - 24, h - bot_pad + 2, 48, 16), Qt.AlignCenter, f"{tick_bp}")
+            tick_bp += step
+
+        # Dye lanes & marker blocks (flag same-dye overlaps in red)
+        f_lbl = QFont()
+        f_lbl.setPointSizeF(8.0)
+        f_lbl.setBold(True)
+        p.setFont(f_lbl)
+
+        for r_idx, dye in enumerate(dyes_used):
+            yc = top_pad + r_idx * row_h
+            col = QColor(DYE_HEX.get(dye, "#3A3A3C"))
+            p.setPen(col)
+            p.drawText(QRectF(8, yc, left_pad - 12, row_h), Qt.AlignRight | Qt.AlignVCenter, dye.capitalize())
+
+            lane_markers = [m for m in self.panel.markers if m.dye == dye]
+            for m in lane_markers:
+                overlaps = any(
+                    o is not m and not (o.max_bp < m.min_bp or o.min_bp > m.max_bp) for o in lane_markers
+                )
+                x0, x1 = x_of(m.min_bp), x_of(m.max_bp)
+                bw = max(6.0, x1 - x0)
+                rect = QRectF(x0, yc + 2, bw, max(10.0, row_h - 4))
+                fill = QColor("#C9342B" if overlaps else DYE_HEX.get(dye, "#3A3A3C"))
+                fill.setAlpha(45 if not overlaps else 75)
+                p.setBrush(fill)
+                p.setPen(QPen(QColor("#C9342B") if overlaps else col, 1.2))
+                p.drawRoundedRect(rect, 3, 3)
+                p.setPen(QColor("#1D1D1F"))
+                if bw >= 34:
+                    p.drawText(rect, Qt.AlignCenter, m.name)
+        p.end()
+
+
 class PanelManager(QWidget):
     changed = Signal()
 
@@ -66,8 +172,8 @@ class PanelManager(QWidget):
         self.cur: Optional[Panel] = None
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
 
         bl = QHBoxLayout()
         b_imp = QPushButton("Import Panels + Bins (.txt)...")
@@ -78,6 +184,7 @@ class PanelManager(QWidget):
         for text, fn in (
             ("Export Panels + Bins (.txt)...", self.export_kit),
             ("New Panel", self.new_panel),
+            ("Duplicate Panel", self.duplicate_panel),
             ("Delete Panel", self.delete_panel),
         ):
             b = QPushButton(text)
@@ -86,27 +193,31 @@ class PanelManager(QWidget):
         bl.addStretch()
         lay.addLayout(bl)
 
+        self.vmap = PanelVisualMap()
+        lay.addWidget(self.vmap)
+
         split = QSplitter(Qt.Horizontal)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Kit / Panel"])
-        self.tree.setMinimumWidth(220)
-        self.tree.setMaximumWidth(280)
+        self.tree.setMinimumWidth(215)
+        self.tree.setMaximumWidth(275)
         self.tree.currentItemChanged.connect(self._select_panel)
         split.addWidget(self.tree)
 
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(10, 0, 0, 0)
-        rl.setSpacing(8)
-        rl.addWidget(QLabel("<b>Markers</b> <span style='color:#64748B;'>(click any cell to edit)</span>"))
+        rl.setSpacing(6)
+        rl.addWidget(QLabel("<b>Markers</b> <span style='color:#6E6E73;'>(double-click any cell to edit)</span>"))
 
         self.mt = QTableWidget(0, len(MARKER_COLS))
         self.mt.setAlternatingRowColors(True)
-        self.mt.verticalHeader().setDefaultSectionSize(26)
+        self.mt.verticalHeader().setDefaultSectionSize(25)
         self.mt.verticalHeader().setVisible(False)
         self.mt.setHorizontalHeaderLabels(MARKER_COLS)
         self.mt.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.mt.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.mt.setItemDelegateForColumn(1, _DyeDelegate(self.mt))
         self.mt.currentCellChanged.connect(lambda r, *_: self._show_bins(r))
         self.mt.itemChanged.connect(self._marker_edited)
         rl.addWidget(self.mt, 2)
@@ -124,7 +235,7 @@ class PanelManager(QWidget):
 
         self.bt = QTableWidget(0, len(BIN_COLS))
         self.bt.setAlternatingRowColors(True)
-        self.bt.verticalHeader().setDefaultSectionSize(26)
+        self.bt.verticalHeader().setDefaultSectionSize(25)
         self.bt.verticalHeader().setVisible(False)
         self.bt.setHorizontalHeaderLabels(BIN_COLS)
         self.bt.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -134,9 +245,10 @@ class PanelManager(QWidget):
         bb = QHBoxLayout()
         for text, fn in (
             ("Add Bin", self.add_bin),
+            ("Generate Regular Bins...", self.generate_regular_bins),
             ("Delete Bin(s)", self.del_bins),
             ("Shift Bins...", self.shift_bins),
-            ("Auto-Bin from Current Project...", self.auto_bin),
+            ("Auto-Bin from Project...", self.auto_bin),
         ):
             b = QPushButton(text)
             b.clicked.connect(fn)
@@ -175,6 +287,7 @@ class PanelManager(QWidget):
     def _select_panel(self, it, _prev=None):
         name = it.data(0, Qt.UserRole) if it else None
         self.cur = self.panels.get(name) if name else None
+        self.vmap.set_panel(self.cur)
         self._show_markers()
 
     def _show_markers(self):
@@ -221,7 +334,7 @@ class PanelManager(QWidget):
         self.bt.setRowCount(0)
         m = self._marker(row)
         self.bin_label.setText(
-            f"<b>Allele Bins</b>" + (f" &mdash; <span style='color:#2563EB;'>{m.name}</span> ({len(m.bins)} bins)" if m else "")
+            f"<b>Allele Bins</b>" + (f" &mdash; <span style='color:#1D1D1F;'>{m.name}</span> ({len(m.bins)} bins)" if m else "")
         )
         if m:
             for b in m.bins:
@@ -238,6 +351,7 @@ class PanelManager(QWidget):
     def _save(self):
         if self.cur:
             self.ar.save_panel(self.cur)
+            self.vmap.set_panel(self.cur)
             self.changed.emit()
 
     def _marker_edited(self, it):
@@ -252,6 +366,9 @@ class PanelManager(QWidget):
                 if v.lower() not in DYE_COLOURS:
                     raise ValueError(f"Dye must be one of {DYE_COLOURS}")
                 m.dye = v.lower()
+                self._loading = True
+                it.setForeground(dye_qcolor(m.dye))
+                self._loading = False
             elif it.column() == 2:
                 m.min_bp = float(v)
             elif it.column() == 3:
@@ -358,6 +475,19 @@ class PanelManager(QWidget):
         self._fill_tree(p.name)
         self.changed.emit()
 
+    def duplicate_panel(self):
+        if not self.cur:
+            return
+        name, ok = QInputDialog.getText(self, "Duplicate Panel", "New panel name:", text=f"{self.cur.name}_Copy")
+        if not ok or not name.strip():
+            return
+        dup = Panel.from_json(self.cur.to_json())
+        dup.name = name.strip()
+        self.ar.save_panel(dup)
+        self.panels = self.ar.panels()
+        self._fill_tree(dup.name)
+        self.changed.emit()
+
     def delete_panel(self):
         if self.cur and QMessageBox.question(self, "Delete Panel", f"Delete panel {self.cur.name}?") == QMessageBox.Yes:
             self.ar.delete_panel(self.cur.name)
@@ -388,6 +518,62 @@ class PanelManager(QWidget):
             return
         size = (m.bins[-1].size + m.repeat) if m.bins else m.min_bp + m.repeat
         m.bins.append(Bin(f"{round(size)}", size))
+        self._save()
+        self._show_bins(self.mt.currentRow())
+
+    def generate_regular_bins(self):
+        m = self._marker()
+        if not m:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Generate Regular Bins — {m.name}")
+        fl = QFormLayout(dlg)
+        s_start = QDoubleSpinBox()
+        s_start.setRange(10.0, 2000.0)
+        s_start.setDecimals(2)
+        s_start.setValue(m.min_bp + m.repeat)
+        s_end = QDoubleSpinBox()
+        s_end.setRange(10.0, 2000.0)
+        s_end.setDecimals(2)
+        s_end.setValue(m.max_bp - m.repeat)
+        s_step = QDoubleSpinBox()
+        s_step.setRange(1.0, 20.0)
+        s_step.setDecimals(2)
+        s_step.setValue(float(max(1, m.repeat)))
+        s_hw = QDoubleSpinBox()
+        s_hw.setRange(0.1, 5.0)
+        s_hw.setDecimals(2)
+        s_hw.setValue(0.50)
+        lbl_mode = QComboBox()
+        lbl_mode.addItems(["Fragment size in bp (e.g. 110, 112, 114)", "Repeat count starting from integer"])
+        first_rep = QSpinBox()
+        first_rep.setRange(1, 500)
+        first_rep.setValue(10)
+
+        fl.addRow("Start size (bp):", s_start)
+        fl.addRow("End size (bp):", s_end)
+        fl.addRow("Step / repeat length (bp):", s_step)
+        fl.addRow("Bin half-width (±bp):", s_hw)
+        fl.addRow("Allele naming:", lbl_mode)
+        fl.addRow("First repeat number (if repeat naming):", first_rep)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        fl.addRow(btns)
+
+        if dlg.exec() != QDialog.Accepted:
+            return
+        pos = s_start.value()
+        step = max(0.5, s_step.value())
+        hw = s_hw.value()
+        rep_i = first_rep.value()
+        new_bins = []
+        while pos <= s_end.value() + 1e-6:
+            name = str(round(pos)) if lbl_mode.currentIndex() == 0 else str(rep_i)
+            new_bins.append(Bin(name=name, size=round(pos, 2), left=hw, right=hw))
+            pos += step
+            rep_i += 1
+        m.bins = new_bins
         self._save()
         self._show_bins(self.mt.currentRow())
 
@@ -451,10 +637,21 @@ class SizeStandardEditor(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
         lay.setSpacing(16)
+
+        left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMaximumWidth(260)
+        self.list.setMaximumWidth(275)
         self.list.currentTextChanged.connect(self._show)
-        lay.addWidget(self.list, 1)
+        left.addWidget(self.list, 1)
+        lb = QHBoxLayout()
+        b_new = QPushButton("Duplicate")
+        b_new.clicked.connect(self._duplicate)
+        b_del = QPushButton("Delete")
+        b_del.clicked.connect(self._delete)
+        lb.addWidget(b_new)
+        lb.addWidget(b_del)
+        left.addLayout(lb)
+        lay.addLayout(left, 1)
 
         form = QVBoxLayout()
         f = QFormLayout()
@@ -473,8 +670,8 @@ class SizeStandardEditor(QWidget):
         b.clicked.connect(self._save)
         form.addWidget(b, alignment=Qt.AlignLeft)
         tip = QLabel(
-            "<span style='color:#475569;'>Tip: To exclude fragments masked by primer peaks or showing anomalous "
-            "mobility (e.g. the 250 nt fragment in 500-nt ladders), edit the list and save under a new name.</span>"
+            "<span style='color:#6E6E73;'>Tip: Exclude ladder fragments masked by primer peaks or showing anomalous "
+            "mobility (such as the 250 nt fragment in 500-nt ladders) by saving a modified copy under a new name.</span>"
         )
         tip.setWordWrap(True)
         form.addWidget(tip)
@@ -482,10 +679,13 @@ class SizeStandardEditor(QWidget):
         lay.addLayout(form, 2)
         self._fill()
 
-    def _fill(self):
+    def _fill(self, select: Optional[str] = None):
         self.list.clear()
-        self.list.addItems(list(self.ar.size_standards()))
-        if self.list.count():
+        items = list(self.ar.size_standards())
+        self.list.addItems(items)
+        if select and select in items:
+            self.list.setCurrentRow(items.index(select))
+        elif self.list.count():
             self.list.setCurrentRow(0)
 
     def _show(self, name):
@@ -495,17 +695,31 @@ class SizeStandardEditor(QWidget):
             self.dye.setCurrentText(s["dye"])
             self.sizes.setText(", ".join(f"{v:g}" for v in s["sizes"]))
 
+    def _duplicate(self):
+        cur = self.name.text().strip() or "Standard"
+        self.name.setText(f"{cur}_Custom")
+        self.name.setFocus()
+
+    def _delete(self):
+        cur = self.list.currentItem().text() if self.list.currentItem() else ""
+        if cur and self.list.count() > 1:
+            if QMessageBox.question(self, "Delete Size Standard", f"Delete size standard '{cur}'?") == QMessageBox.Yes:
+                self.ar.delete_size_standard(cur)
+                self._fill()
+                self.changed.emit()
+
     def _save(self):
         try:
             sizes = [float(x) for x in self.sizes.text().replace(";", ",").split(",") if x.strip()]
         except ValueError:
             QMessageBox.warning(self, "Invalid Input", "Fragment sizes must be numbers.")
             return
-        if len(sizes) < 4 or not self.name.text().strip():
+        nm = self.name.text().strip()
+        if len(sizes) < 4 or not nm:
             QMessageBox.warning(self, "Invalid Input", "Please provide a name and at least 4 fragment sizes.")
             return
-        self.ar.save_size_standard(self.name.text().strip(), sizes, self.dye.currentText())
-        self._fill()
+        self.ar.save_size_standard(nm, sizes, self.dye.currentText())
+        self._fill(nm)
         self.changed.emit()
 
 
@@ -518,10 +732,21 @@ class MethodEditor(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
         lay.setSpacing(16)
+
+        left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMaximumWidth(260)
+        self.list.setMaximumWidth(275)
         self.list.currentTextChanged.connect(self._show)
-        lay.addWidget(self.list, 1)
+        left.addWidget(self.list, 1)
+        lb = QHBoxLayout()
+        b_dup = QPushButton("Duplicate")
+        b_dup.clicked.connect(self._duplicate)
+        b_del = QPushButton("Delete")
+        b_del.clicked.connect(self._delete)
+        lb.addWidget(b_dup)
+        lb.addWidget(b_del)
+        left.addLayout(lb)
+        lay.addLayout(left, 1)
 
         right = QVBoxLayout()
         cols_row = QHBoxLayout()
@@ -584,11 +809,27 @@ class MethodEditor(QWidget):
         lay.addLayout(right, 3)
         self._fill()
 
-    def _fill(self):
+    def _fill(self, select: Optional[str] = None):
         self.list.clear()
-        self.list.addItems(list(self.ar.methods()))
-        if self.list.count():
+        items = list(self.ar.methods())
+        self.list.addItems(items)
+        if select and select in items:
+            self.list.setCurrentRow(items.index(select))
+        elif self.list.count():
             self.list.setCurrentRow(0)
+
+    def _duplicate(self):
+        cur = self.w["name"].text().strip() or "Method"
+        self.w["name"].setText(f"{cur} Copy")
+        self.w["name"].setFocus()
+
+    def _delete(self):
+        cur = self.list.currentItem().text() if self.list.currentItem() else ""
+        if cur and self.list.count() > 1:
+            if QMessageBox.question(self, "Delete Method", f"Delete analysis method '{cur}'?") == QMessageBox.Yes:
+                self.ar.delete_method(cur)
+                self._fill()
+                self.changed.emit()
 
     def _show(self, name):
         m = self.ar.methods().get(name)
@@ -616,7 +857,8 @@ class MethodEditor(QWidget):
         self.w["stutter_filter"].setChecked(m.stutter_filter)
 
     def _save(self):
-        m = AnalysisMethod(name=self.w["name"].text().strip() or "Method")
+        nm = self.w["name"].text().strip() or "Method"
+        m = AnalysisMethod(name=nm)
         m.min_height = {d: float(self.w["h_" + d].value()) for d in DYE_COLOURS}
         for k in (
             "size_std_min_height",
@@ -636,7 +878,7 @@ class MethodEditor(QWidget):
         m.ploidy = int(self.w["ploidy"].value())
         m.stutter_filter = self.w["stutter_filter"].isChecked()
         self.ar.save_method(m)
-        self._fill()
+        self._fill(nm)
         self.changed.emit()
 
 
@@ -649,9 +891,9 @@ class LibraryManager(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Panel & Method Manager")
         self.setWindowIcon(app_icon())
-        self.resize(1160, 740)
+        self.resize(1220, 760)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setContentsMargins(12, 12, 12, 12)
         tabs = QTabWidget()
         self.pm = PanelManager(archive, project_id_fn)
         self.ss = SizeStandardEditor(archive)
