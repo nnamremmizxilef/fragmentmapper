@@ -38,9 +38,9 @@ Download the latest pre-built packages from [**GitHub Releases**](https://github
 
 | Platform | Installer / Package | Setup Instructions |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon) | `FragmentMapper-0.1.4-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
-| **Windows 10 / 11** | `FragmentMapper-0.1.4-Setup.exe` | 1. Double-click `FragmentMapper-0.1.4-Setup.exe` *(or extract `FragmentMapper-0.1.4-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
-| **Linux** (`x86_64`) | `FragmentMapper-0.1.4-Linux-x86_64.tar.gz` | Extract with `tar -xzf FragmentMapper-0.1.4-Linux-x86_64.tar.gz` and run `./FragmentMapper/FragmentMapper`. |
+| **macOS** (Apple Silicon) | `FragmentMapper-0.2.0-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
+| **Windows 10 / 11** | `FragmentMapper-0.2.0-Setup.exe` | 1. Double-click `FragmentMapper-0.2.0-Setup.exe` *(or extract `FragmentMapper-0.2.0-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
+| **Linux** (`x86_64`) | `FragmentMapper-0.2.0-Linux-x86_64.tar.gz` | Extract with `tar -xzf FragmentMapper-0.2.0-Linux-x86_64.tar.gz` and run `./FragmentMapper/FragmentMapper`. |
 
 <details>
 <summary>Building installers locally from source (for developers)</summary>
@@ -339,7 +339,7 @@ FragmentMapper combines **clean-room implementations of published capillary-elec
   - **Local Southern Calibration (Centered Singularity-Free Möbius Form):** Reciprocal hyperbolic mobility curves averaged over overlapping consecutive triplets (Southern, 1979; Elder & Southern, 1983), formulated in centered Möbius form $L(m) = L_2 + a(m-m_2)/(1+b(m-m_2))$ so collinear ladder intervals reduce smoothly to exact linear interpolation with full float64 precision (zero catastrophic cancellation), alongside interpolating cubic splines and 2nd/3rd-order polynomials. Built-in standards include `Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_500_Red`, `Standard_500(-250)_Red`, `Standard_400HD_Red`, `Standard_500_23frag_Red`, and `Standard_600_Orange`.
   - **3-Pass Peak-Preserving Baseline Subtraction (`peak_preserving`):** Iteratively delineates contiguous peaks (`r = 0.7, 0.7, 0.5`) and subtracts sloped background down to 0 RFU while preserving peak apex heights (adapted from Peccoud, 2025).
   - **Spectral Crosstalk (Pull-Up) Detection:** Identifies saturated spans (attributing the causing dye at the first saturated scan), saturation-edge "crater" artefacts, and non-saturated bleed-through peaks via scaled shape overlap (`IoU >= 30%`, horizontal alignment `< 30%`, and cross-trace ratio consistency; adapted from Peccoud, 2025).
-  - **Enhanced Microsatellite Calling (1–8n) & Per-Project Mobility Offset (`y = a + b·x`):** Cascading stutter clustering with a 1-repeat heterozygote guard, `±1 bp` plus-A shoulder filtering, short-allele dominance rescue (`ratio × Δbp > 4`), diploid cohort 1-bp microvariant rescue, and robust per-project linear mobility offsets (adapted from Peccoud, 2025, generalized to arbitrary ploidy `1–8n`; all written cleanly from the published methods description under the MIT License).
+  - **Enhanced Microsatellite Calling (1–8n) & Per-Project Mobility Offset (`y = a + b·x`):** Cascading stutter clustering with a motif-aware 1-repeat heterozygote guard (with geometric `n-2` stutter confirmation for tri/tetra/pentanucleotides), `±1 bp` plus-A shoulder filtering, short-allele dominance rescue (`ratio × Δbp > 4`), diploid cohort 1-bp microvariant rescue, and two-pass non-aliasing per-project linear mobility offsets (adapted from Peccoud, 2025, generalized to arbitrary ploidy `1–8n`; all written cleanly from the published methods description under the MIT License).
 - **FragmentMapper Original Formulations:**
   - **Dynamic-Programming Internal Ladder Matcher:** Matches observed size-standard peaks to nominal fragment lengths by minimizing interval mobility-rate changes with endpoint-compression modelling (resolving closely spaced terminal peaks such as `490` / `500 nt`) and iterative polynomial outlier refinement.
   - **Composite Quality Metrics (`SQ` & `GQ`):** Sizing Quality (`SQ = coverage × polynomial-smoothness`) and additive flag-weighted Genotype Quality (`GQ = clip(1 - Σ w_f, 0, 1)`), with full equations in Chapter 8 of the User Manual.
@@ -382,21 +382,21 @@ FragmentMapper was validated reproducibly against **4,782 publicly archived `.fs
 | :--- | ---: | :--- |
 | **Banayo et al. (2023) Philippine Pigs** (196 pigs × 20 ISAG–FAO dinucleotide SSRs, strict 5-fold CV empirical kit bins — zero test leakage) | 3,761 unseen diploid genotypes (`7,522` alleles) | **All unseen calls:** **92.69%** allele / **87.42%** exact diploid genotype concordance.<br>**Automated Pass Gate (`GQ ≥ 0.75`, 71.2% of calls):** **96.71%** allele / **94.36%** exact genotype concordance *(vs. 70.30% in `GQ < 0.75` flagged calls — >5× error enrichment for targeted visual review)*. |
 | **Banayo et al. (2023) Cross-Plate Anchor Runs** (`S0005` across 25 independent CE plates) | 25 plates (`18` `N182` + `7` `Q475`) | **96.0%** cross-plate genotype repeatability; **0.076 bp** primary-allele sizing SD (**0.111 bp** median across alleles). |
-| **SW Florida Loggerhead Sea Turtles 2016** (37 individuals × 7 tetranucleotide SSRs, 100% unsupervised `Run Mobility Offset`) | 259 diploid genotypes (`518` alleles) | **Automated Pass Gate (`GQ ≥ 0.75`):** **92.18%** allele / **84.35%** exact diploid genotype concordance *(zero kit training data)*. |
+| **SW Florida Loggerhead Sea Turtles 2016** (37 individuals × 7 tetranucleotide SSRs, 100% unsupervised `Run Mobility Offset`) | 259 diploid genotypes (`518` alleles) | **All calls (unsupervised):** **94.21%** allele / **89.58%** exact diploid genotype concordance.<br>**Automated Pass Gate (`GQ ≥ 0.75`, 68.0% of calls):** **97.16%** allele / **94.32%** exact diploid genotype concordance *(zero kit training data)*. |
 | **Poelchau & Hamrick (2012) *B. simaruba* AFLP** (588 trees × 152 published loci, zero-touch nominal bins) | 89,376 binary 0/1 calls (+ 39 `_rep_` pairs) | **79.64%** binary concordance (F1 **79.44%**, κ = **0.593**); **73.60%** technical replicate repeatability across 39 `_rep_` trace pairs. |
 | **Kuesters et al. (2025) `pooledpeaks`** (6 `a`/`b` replicate pairs across 2012 Model 3730 & 2022 Model 3200 + `Shae_10` pooled frequencies) | 122 shared peaks + 33 frequency points | **0.042 bp** median replicate `\|Δbp\|` (sizing SD **0.096 bp** overall, **0.049 bp** on Model 3200); **Pearson *r* = 0.9999** (`MAE = 0.0017`) vs. published pooled allele frequencies. |
 
 #### 3. Computational Throughput, Memory & SQLite Archive Scalability
 
-- **End-to-End Batch Scoring (`banayo2023_pigs`):** All **1,518 `.fsa` traces** (`4,306` locus calls, full preprocessing + sizing + crosstalk + enhanced calling) completed in **35.65 s** (**42.6 traces/s**, **120.8 calls/s**) with **257.7 MB** peak RSS memory on a single Apple Silicon laptop core.
+- **End-to-End Batch Scoring (`banayo2023_pigs`):** All **1,518 `.fsa` traces** (`4,306` locus calls, full preprocessing + sizing + crosstalk + enhanced calling) completed in **36.74 s** (**41.3 traces/s**, **117.2 calls/s**) with **233.5 MB** peak RSS memory on a single Apple Silicon laptop core.
 - **SQLite Archive Scaling (`1,000 → 100,000` indexed samples):**
 
 | Indexed Samples | Batch Index Rate | SQLite File Size | Multi-Facet Search `p50` | Multi-Facet Search `p95` |
 | ---: | ---: | ---: | ---: | ---: |
-| **1,000** | 112,098 /s | 0.82 MB | **0.09 ms** | 0.55 ms |
-| **10,000** | 98,706 /s | 6.80 MB | **0.60 ms** | 3.21 ms |
-| **50,000** | 87,871 /s | 33.95 MB | **2.69 ms** | 16.44 ms |
-| **100,000** | 78,184 /s | 68.41 MB | **5.26 ms** | 35.67 ms |
+| **1,000** | 107,386 /s | 0.82 MB | **0.11 ms** | 0.58 ms |
+| **10,000** | 93,247 /s | 6.80 MB | **0.73 ms** | 3.55 ms |
+| **50,000** | 84,588 /s | 33.95 MB | **2.95 ms** | 18.06 ms |
+| **100,000** | 73,511 /s | 68.41 MB | **6.08 ms** | 37.84 ms |
 
 ### Recommended Validation Before Routine Production Use
 

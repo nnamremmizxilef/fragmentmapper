@@ -26,6 +26,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QPointF, QRectF, QSize
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetricsF,
     QImage,
     QPageLayout,
     QPageSize,
@@ -902,9 +903,17 @@ class ExportStudioDialog(QDialog):
                         painter.fillRect(QRectF(mx0, my, max(2.0, mx1 - mx0), mh), fill)
                         painter.setPen(QPen(dcol, max(0.8, 0.9 * pt_to_px)))
                         painter.drawLine(QPointF(mx0, my), QPointF(mx1, my))
-                        if mx1 - mx0 > 26.0 * pt_to_px:
-                            m_label = f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_mk_bp else m.name
-                            painter.drawText(QRectF(mx0, my, mx1 - mx0, mh * 1.3), Qt.AlignCenter, m_label)
+                        avail_w = mx1 - mx0
+                        if avail_w > 18.0 * pt_to_px:
+                            fm_m = QFontMetricsF(painter.font())
+                            cands_m = (
+                                [f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)", f"{m.name} ({m.min_bp:g}–{m.max_bp:g})", m.name]
+                                if show_mk_bp
+                                else [m.name]
+                            )
+                            m_label = next((c for c in cands_m if fm_m.horizontalAdvance(c) + 4.0 * pt_to_px <= avail_w), None)
+                            if m_label:
+                                painter.drawText(QRectF(mx0, my, avail_w, mh * 1.3), Qt.AlignCenter, m_label)
 
             # Curves
             if ana is not None and ana.sizing.ok:

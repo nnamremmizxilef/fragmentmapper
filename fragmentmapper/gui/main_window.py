@@ -363,6 +363,9 @@ class MainWindow(QMainWindow):
         self.undo = QUndoStack(self)
         self.sidebar_undo = QUndoStack(self)
         self._quick_export_filtered_only: bool = False
+        self._quick_export_timer = QTimer(self)
+        self._quick_export_timer.setSingleShot(True)
+        self._quick_export_timer.timeout.connect(self._reset_quick_export_btn_text)
         self.plot_windows: List[PlotWindow] = []
         self.prefs: UiPreferences = current_preferences()
         self.setWindowIcon(app_icon())
@@ -630,6 +633,20 @@ class MainWindow(QMainWindow):
         self.btn_proj_redo.setEnabled(False)
         self.sidebar_undo.canUndoChanged.connect(self.btn_proj_undo.setEnabled)
         self.sidebar_undo.canRedoChanged.connect(self.btn_proj_redo.setEnabled)
+        self.sidebar_undo.undoTextChanged.connect(
+            lambda txt: self.btn_proj_undo.setToolTip(
+                f"Undo {txt} (Cmd/Ctrl+Z while Projects tree is focused)"
+                if txt
+                else "Undo Projects sidebar change (Cmd/Ctrl+Z while Projects tree is focused)"
+            )
+        )
+        self.sidebar_undo.redoTextChanged.connect(
+            lambda txt: self.btn_proj_redo.setToolTip(
+                f"Redo {txt} (Cmd+Shift+Z / Ctrl+Y while Projects tree is focused)"
+                if txt
+                else "Redo Projects sidebar change (Cmd+Shift+Z / Ctrl+Y while Projects tree is focused)"
+            )
+        )
         self.btn_proj_folder = _mini_btn("folder_add", "Create a new folder in the Projects organizer", self.new_project_folder)
         self.btn_proj_up = _mini_btn("up", "Move selected project or folder up", lambda: self.move_selected_project_item(-1))
         self.btn_proj_down = _mini_btn("down", "Move selected project or folder down", lambda: self.move_selected_project_item(1))
@@ -1317,6 +1334,16 @@ class MainWindow(QMainWindow):
             folders = list(self.ar.project_folders())
             projs = list(self.ar.projects())
             flt = self.proj_filter.text().strip().lower() if hasattr(self, "proj_filter") else ""
+            # Prevent filtered-view drag-and-drop or up/down moves from overwriting hidden sibling sort_order
+            can_reorder = not bool(flt)
+            self.proj_tree.setDragEnabled(can_reorder)
+            self.proj_tree.setAcceptDrops(can_reorder)
+            if hasattr(self, "btn_proj_up"):
+                self.btn_proj_up.setEnabled(can_reorder)
+                self.btn_proj_down.setEnabled(can_reorder)
+                tip_suffix = "" if can_reorder else " (clear filter box to reorder)"
+                self.btn_proj_up.setToolTip(f"Move selected project or folder up{tip_suffix}")
+                self.btn_proj_down.setToolTip(f"Move selected project or folder down{tip_suffix}")
 
             folder_ic = icon("folder")
             proj_ic = icon("plot")
@@ -1447,6 +1474,10 @@ class MainWindow(QMainWindow):
 
     def _persist_project_tree_structure(self, label: str = "Reorder Projects"):
         """Walk the Projects tree after drag-and-drop or reordering, save to SQLite, and record Undo."""
+        if hasattr(self, "proj_filter") and self.proj_filter.text().strip():
+            # Never persist partial/filtered tree order over hidden siblings
+            self.refresh_projects()
+            return
         before = self.ar.snapshot_project_workspace()
 
         def _walk(parent_item: Optional[QTreeWidgetItem], parent_fid: Optional[int]):
@@ -1511,6 +1542,8 @@ class MainWindow(QMainWindow):
 
     def move_selected_project_item(self, delta: int):
         """Move the currently selected project or folder up (-1) or down (+1) among its siblings."""
+        if hasattr(self, "proj_filter") and self.proj_filter.text().strip():
+            return
         it = self.proj_tree.currentItem()
         if it is None:
             return
@@ -1850,14 +1883,17 @@ class MainWindow(QMainWindow):
         kind = it.data(0, ProjectTreeWidget.ROLE_KIND)
         item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
 
+        can_reorder = not (hasattr(self, "proj_filter") and bool(self.proj_filter.text().strip()))
         if kind == "folder":
             menu.addAction("New Project in Folder...", lambda: self.new_project(folder_id=item_id))
             menu.addAction("Import Folder Here...", lambda: self.import_folder_as_projects(target_folder_id=item_id))
             menu.addAction("New Subfolder...", lambda: self.new_project_folder(parent_id=item_id))
             menu.addSeparator()
             menu.addAction("Rename Folder...", lambda: self.rename_project_folder(item_id))
-            menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
-            menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
+            a_up = menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
+            a_dn = menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
+            a_up.setEnabled(can_reorder)
+            a_dn.setEnabled(can_reorder)
             mv_menu = menu.addMenu("Move Folder To")
             mv_menu.addAction("(Top Level)", lambda: self._move_item_to_folder("folder", item_id, None))
             for f in self.ar.project_folders():
@@ -1873,8 +1909,10 @@ class MainWindow(QMainWindow):
             menu.addAction("Open Project", lambda: self.open_project(item_id))
             menu.addAction("Rename Project...", lambda: self.rename_project(item_id))
             menu.addSeparator()
-            menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
-            menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
+            a_up = menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
+            a_dn = menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
+            a_up.setEnabled(can_reorder)
+            a_dn.setEnabled(can_reorder)
             mv_menu = menu.addMenu("Move to Folder")
             mv_menu.addAction("(Top Level)", lambda: self._move_item_to_folder("project", item_id, None))
             for f in self.ar.project_folders():
@@ -2340,7 +2378,7 @@ class MainWindow(QMainWindow):
 
     def import_historical_table(self):
         f, _ = QFileDialog.getOpenFileName(
-            self, "Import Historical Genotypes Table", "", "Tab-Delimited Text (*.txt *.tsv);;All Files (*)"
+            self, "Import Historical Genotypes Table", "", "Genotype Tables (*.txt *.tsv *.csv);;All Files (*)"
         )
         if not f:
             return
@@ -2410,6 +2448,15 @@ class MainWindow(QMainWindow):
             return build_binary_aflp_rows(samples, calls, panels_db=self.ar.panels())
         return build_long_genotype_rows(calls, n_alleles=ploidy, missing=missing)
 
+    def _reset_quick_export_btn_text(self):
+        if hasattr(self, "btn_g_export"):
+            self.btn_g_export.setText("Quick Export ▾")
+
+    def _flash_quick_export_feedback(self, label: str):
+        if hasattr(self, "btn_g_export"):
+            self.btn_g_export.setText(label)
+            self._quick_export_timer.start(2500)
+
     def quick_export_genotypes(
         self,
         shape: str = "long",
@@ -2427,6 +2474,7 @@ class MainWindow(QMainWindow):
         if fmt == "clipboard":
             QApplication.clipboard().setText(format_tabular_text(headers, rows, delimiter="\t"))
             self.statusBar().showMessage(f"Copied {len(rows):,} {shape} genotype row(s) to clipboard.", 6000)
+            self._flash_quick_export_feedback(f"✓ Copied ({len(rows):,})")
             return len(rows)
 
         if path is None:
@@ -2444,6 +2492,7 @@ class MainWindow(QMainWindow):
 
         n = write_tabular_file(headers, rows, path, fmt=fmt, title=f"FragmentMapper Genotypes ({shape.title()})")
         self.statusBar().showMessage(f"Exported {n:,} genotype row(s) ({shape}, {fmt.upper()}) to {path}", 10000)
+        self._flash_quick_export_feedback(f"✓ Saved ({n:,})")
         return n
 
     def _show_quick_export_menu(self):
@@ -2451,7 +2500,9 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
 
-        a_filt = QAction("Export currently filtered rows only", menu)
+        vis_n = self.gp.rowCount()
+        tot_n = self.gm.rowCount()
+        a_filt = QAction(f"Export currently filtered rows only ({vis_n:,} / {tot_n:,} rows)", menu)
         a_filt.setCheckable(True)
         a_filt.setChecked(self._quick_export_filtered_only)
         a_filt.toggled.connect(lambda on: setattr(self, "_quick_export_filtered_only", bool(on)))
@@ -2475,6 +2526,7 @@ class MainWindow(QMainWindow):
         m_bin = menu.addMenu("Binary 0/1 Matrix (AFLP Presence–Absence)")
         m_bin.addAction("Tab-Delimited (.txt / .tsv)...", lambda: self.quick_export_genotypes("binary", "tsv"))
         m_bin.addAction("CSV (.csv)...", lambda: self.quick_export_genotypes("binary", "csv"))
+        m_bin.addAction("HTML Table (.html)...", lambda: self.quick_export_genotypes("binary", "html"))
         m_bin.addSeparator()
         m_bin.addAction("Copy Binary 0/1 Matrix to Clipboard", lambda: self.quick_export_genotypes("binary", "clipboard"))
 
@@ -2510,7 +2562,7 @@ class MainWindow(QMainWindow):
             shape, fmt = "long", "csv"
         else:
             shape, fmt = "long", "tsv"
-        self.quick_export_genotypes(shape, fmt, path=f, filtered_only=False)
+        self.quick_export_genotypes(shape, fmt, path=f, filtered_only=self._quick_export_filtered_only)
 
     def export_fsa(self):
         rows = self._selected_sample_rows() or self.sm.rows
@@ -2521,10 +2573,22 @@ class MainWindow(QMainWindow):
             return
         n = 0
         for r in rows:
-            dst = os.path.join(d, r["file_name"])
-            if os.path.exists(r["path"]) and not os.path.exists(dst):
-                shutil.copy2(r["path"], dst)
-                n += 1
+            src = str(r["path"])
+            if not os.path.exists(src):
+                continue
+            fname = str(r["file_name"])
+            dst = os.path.join(d, fname)
+            if os.path.exists(dst):
+                if os.path.abspath(src) == os.path.abspath(dst):
+                    continue
+                parent_tag = os.path.basename(os.path.dirname(src)).replace(" ", "_")
+                stem, ext = os.path.splitext(fname)
+                cand = os.path.join(d, f"{parent_tag}_{fname}") if parent_tag else os.path.join(d, f"{stem}_{r['sample_id']}{ext}")
+                if os.path.exists(cand):
+                    cand = os.path.join(d, f"{stem}_{r['sample_id']}{ext}")
+                dst = cand
+            shutil.copy2(src, dst)
+            n += 1
         QMessageBox.information(
             self,
             "Sample Files Exported",

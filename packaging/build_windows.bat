@@ -3,7 +3,7 @@ REM Build FragmentMapper standalone folder, portable .zip, and Setup.exe on Wind
 setlocal
 cd /d "%~dp0\.."
 
-set VERSION=0.1.4
+set VERSION=0.2.0
 set PY=python
 if exist ".venv\Scripts\python.exe" (
     set PY=.venv\Scripts\python.exe

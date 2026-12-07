@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
+import hashlib
 import json
 import os
 import shutil
@@ -590,6 +591,14 @@ class Archive:
                     continue
                 snap["full_projects"][pid] = {
                     "project": dict(prow),
+                    "samples": [
+                        dict(r)
+                        for r in self.con.execute(
+                            "SELECT DISTINCT s.* FROM samples s "
+                            "JOIN project_samples ps ON ps.sample_id=s.id WHERE ps.project_id=?",
+                            (pid,),
+                        )
+                    ],
                     "project_samples": [
                         dict(r) for r in self.con.execute("SELECT * FROM project_samples WHERE project_id=?", (pid,))
                     ],
@@ -603,6 +612,13 @@ class Archive:
 
     def restore_project_workspace(self, snap: dict, delete_missing_projects: bool = False) -> None:
         """Restore folder hierarchy, ordering, renames, and any snapshotted deleted projects."""
+        sample_cols = (
+            "id", "sha1", "path", "file_name", "sample_name", "well", "run_name", "container",
+            "instrument", "model", "run_start", "dye_set", "size_standard_tag", "dye_names",
+            "n_dyes", "n_scans", "data_kind", "file_size", "imported_at", "notes",
+        )
+        s_ph = ",".join("?" for _ in sample_cols)
+        s_col_sql = ",".join(sample_cols)
         with self.con:
             self.con.execute("DELETE FROM project_folders")
             for f in snap.get("folders", []):
@@ -611,8 +627,13 @@ class Archive:
                     (f["id"], f["name"], f["parent_id"], f["sort_order"], f["expanded"]),
                 )
 
-            # Re-insert any deleted projects included in full_projects
+            # Re-insert any deleted projects (and any purged samples) included in full_projects
             for pid, pdata in snap.get("full_projects", {}).items():
+                for srow in pdata.get("samples", []):
+                    self.con.execute(
+                        f"INSERT OR IGNORE INTO samples ({s_col_sql}) VALUES ({s_ph})",
+                        tuple(srow.get(c) for c in sample_cols),
+                    )
                 p = pdata["project"]
                 self.con.execute(
                     "INSERT OR REPLACE INTO projects "
@@ -705,8 +726,21 @@ class Archive:
             loc = "server"
         else:
             loc = "local"
-        n_missing = sum(1 for p in paths if not os.path.exists(p))
         dirs = [os.path.dirname(p) for p in paths]
+        dir_ok = {d: os.path.exists(d) for d in set(dirs)}
+        if n_net > 0 and len(paths) > 200:
+            # Avoid hundreds of slow SMB/NFS stat calls during sidebar refresh: check all
+            # unique directories plus an evenly-spaced probe subset of files inside mounted dirs.
+            present_dir_paths = [p for p in paths if dir_ok.get(os.path.dirname(p), False)]
+            missing_dir_count = len(paths) - len(present_dir_paths)
+            step = max(1, len(present_dir_paths) // 64)
+            probes = present_dir_paths[::step][:64]
+            probe_missing = sum(1 for p in probes if not os.path.exists(p))
+            n_missing = missing_dir_count + probe_missing
+        else:
+            n_missing = sum(
+                1 for p in paths if not (dir_ok.get(os.path.dirname(p), False) and os.path.exists(p))
+            )
         try:
             common_dir = os.path.commonpath(dirs) if dirs else ""
         except ValueError:
@@ -757,11 +791,19 @@ class Archive:
                     matched += 1
         return {"matched": matched, "unchanged": unchanged, "missing": missing}
 
+    @staticmethod
+    def _file_sha1(path: str) -> str:
+        h = hashlib.sha1()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
     def copy_project_traces_locally(self, pid: int, dest_dir: str) -> dict:
         """Copy reachable raw traces of *pid* to *dest_dir* (read-only copy) and point samples to local copies."""
         os.makedirs(dest_dir, exist_ok=True)
         rows = self.con.execute(
-            "SELECT s.id, s.file_name, s.path FROM project_samples ps "
+            "SELECT s.id, s.file_name, s.path, s.sha1 FROM project_samples ps "
             "JOIN samples s ON s.id = ps.sample_id WHERE ps.project_id=?",
             (pid,),
         ).fetchall()
@@ -772,15 +814,32 @@ class Archive:
                 if not os.path.exists(src):
                     missing += 1
                     continue
-                dst = os.path.join(dest_dir, str(r["file_name"]))
+                fname = str(r["file_name"])
+                dst = os.path.join(dest_dir, fname)
                 if os.path.abspath(src) == os.path.abspath(dst):
                     skipped += 1
                     continue
-                if not os.path.exists(dst):
-                    shutil.copy2(src, dst)
-                    copied += 1
-                else:
-                    skipped += 1
+                if os.path.exists(dst):
+                    # Avoid clobbering/aliasing distinct files that share a filename (e.g. Plate1/A01.fsa vs Plate2/A01.fsa)
+                    src_sha = str(r["sha1"] or "")
+                    same_file = False
+                    if src_sha:
+                        try:
+                            same_file = self._file_sha1(dst) == src_sha
+                        except Exception:
+                            same_file = False
+                    if same_file:
+                        skipped += 1
+                        self.con.execute("UPDATE samples SET path=? WHERE id=?", (dst, int(r["id"])))
+                        continue
+                    stem, ext = os.path.splitext(fname)
+                    parent_tag = os.path.basename(os.path.dirname(src)).replace(" ", "_")
+                    cand = os.path.join(dest_dir, f"{parent_tag}_{fname}") if parent_tag else os.path.join(dest_dir, f"{stem}_{r['id']}{ext}")
+                    if os.path.exists(cand):
+                        cand = os.path.join(dest_dir, f"{stem}_{r['id']}{ext}")
+                    dst = cand
+                shutil.copy2(src, dst)
+                copied += 1
                 self.con.execute("UPDATE samples SET path=? WHERE id=?", (dst, int(r["id"])))
         return {"copied": copied, "skipped": skipped, "missing": missing}
 

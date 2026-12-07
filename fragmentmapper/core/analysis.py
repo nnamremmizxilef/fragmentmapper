@@ -243,42 +243,70 @@ def estimate_marker_offset(
 ) -> Tuple[float, float, int]:
     """Estimate per-project linear offset (a, b) aligning observed marker peaks to defined bins.
 
-    Returns (a, b, n_matched). Falls back to pure shift (a, 1.0) when fewer than
-    4 distinct bins are represented or span < 12 bp.
+    Uses a two-pass non-aliasing matcher (respecting half the local inter-bin gap so peaks
+    cannot alias across adjacent repeats) followed by robust median-per-bin linear regression
+    (capturing polymer-dependent scale factors in [0.93, 1.07]). Returns (a, b, n_matched),
+    falling back to pure shift (a, 1.0) when fewer than 4 distinct bins are represented or
+    the bin span is < 12 bp.
     """
     if not marker.bins or not peak_sizes:
         return 0.0, 1.0, 0
-    bin_centers = np.array([b.size for b in marker.bins], dtype=float)
-    max_tol = max(0.95, 0.45 * max(marker.repeat, 1))
-    obs_matched: List[float] = []
-    bin_matched: List[float] = []
-    for sz in peak_sizes:
-        if not np.isfinite(sz):
-            continue
-        if sz < marker.min_bp - 2.5 or sz > marker.max_bp + 2.5:
-            continue
-        j = int(np.argmin(np.abs(bin_centers - sz)))
-        if abs(float(bin_centers[j]) - float(sz)) <= max_tol:
-            obs_matched.append(float(sz))
-            bin_matched.append(float(bin_centers[j]))
-    n = len(obs_matched)
-    if n == 0:
+    bin_centers = np.sort(np.array([b.size for b in marker.bins], dtype=float))
+    rep = max(int(marker.repeat), 1)
+    base_tol = max(0.95, 0.48 * rep)
+    wide_cap = 2.6 if rep >= 3 else base_tol
+
+    def _match(a_cur: float, b_cur: float, refine: bool) -> Tuple[np.ndarray, np.ndarray]:
+        om: List[float] = []
+        bm: List[float] = []
+        for sz in peak_sizes:
+            if not np.isfinite(sz):
+                continue
+            if sz < marker.min_bp - 3.0 or sz > marker.max_bp + 3.0:
+                continue
+            pred = a_cur + b_cur * float(sz)
+            dists = np.abs(bin_centers - pred)
+            j = int(np.argmin(dists))
+            d1 = float(dists[j])
+            if refine:
+                lim = max(0.85, 0.35 * rep)
+            else:
+                if len(bin_centers) >= 2:
+                    adj = []
+                    if j > 0:
+                        adj.append(float(bin_centers[j] - bin_centers[j - 1]))
+                    if j + 1 < len(bin_centers):
+                        adj.append(float(bin_centers[j + 1] - bin_centers[j]))
+                    lim = min(wide_cap, max(base_tol, 0.45 * min(adj)))
+                else:
+                    lim = wide_cap
+            if d1 <= lim:
+                om.append(float(sz))
+                bm.append(float(bin_centers[j]))
+        return np.asarray(om, dtype=float), np.asarray(bm, dtype=float)
+
+    def _fit(oa: np.ndarray, ba: np.ndarray) -> Tuple[float, float]:
+        shift = float(np.median(ba - oa))
+        distinct_bins = np.unique(ba)
+        if allow_slope and len(distinct_bins) >= 4 and (distinct_bins.max() - distinct_bins.min()) >= 12.0:
+            bx = np.array([float(np.median(oa[ba == bc])) for bc in distinct_bins], dtype=float)
+            by = np.array([float(bc) for bc in distinct_bins], dtype=float)
+            slope, intercept = np.polyfit(bx, by, 1)
+            slope_f, intercept_f = float(slope), float(intercept)
+            mean_shift = abs(intercept_f + (slope_f - 1.0) * float(np.mean(bx)))
+            if 0.93 <= slope_f <= 1.07 and mean_shift <= wide_cap:
+                return intercept_f, slope_f
+        return shift, 1.0
+
+    obs_arr, bin_arr = _match(0.0, 1.0, refine=False)
+    if len(obs_arr) == 0:
         return 0.0, 1.0, 0
-    obs_arr = np.asarray(obs_matched, dtype=float)
-    bin_arr = np.asarray(bin_matched, dtype=float)
-    shift = float(np.median(bin_arr - obs_arr))
-    distinct_bins = np.unique(bin_arr)
-    if allow_slope and len(distinct_bins) >= 4 and (distinct_bins.max() - distinct_bins.min()) >= 12.0:
-        # Robust median-per-bin linear regression
-        bx, by = [], []
-        for bc in distinct_bins:
-            sel = bin_arr == bc
-            bx.append(float(np.median(obs_arr[sel])))
-            by.append(float(bc))
-        slope, intercept = np.polyfit(np.asarray(bx), np.asarray(by), 1)
-        if 0.97 <= float(slope) <= 1.03 and abs(float(intercept) + (float(slope) - 1.0) * float(np.mean(bx))) <= max_tol:
-            return round(float(intercept), 3), round(float(slope), 5), n
-    return round(shift, 3), 1.0, n
+    a1, b1 = _fit(obs_arr, bin_arr)
+    obs2, bin2 = _match(a1, b1, refine=True)
+    if len(obs2) >= max(3, int(0.6 * len(obs_arr))):
+        a2, b2 = _fit(obs2, bin2)
+        return round(a2, 3), round(b2, 5), int(len(obs2))
+    return round(a1, 3), round(b1, 5), int(len(obs_arr))
 
 
 def analyse_traces(
@@ -354,6 +382,11 @@ def _call_marker_enhanced(
     Returns (selected_peak_indices_sorted_by_size, has_supplementary_peak).
     """
     motif = float(max(m.repeat, 1))
+    # Motif-aware 1-repeat stutter guard: dinucleotides routinely show up to ~65% stutter
+    # (Peccoud 2025 uses 0.70), whereas trinucleotides (~45%) and tetra/pentanucleotides (~35%)
+    # have far lower polymerase slippage and must not delete true 1-repeat heterozygotes.
+    base_guard = 0.35 if motif >= 4.0 else (0.45 if motif >= 3.0 else 0.70)
+    left_guard = max(base_guard, float(m.stutter_ratio) if m.stutter_ratio > 0 else 0.0)
     sat_counts = pt.sat_scans if pt.sat_scans is not None else pt.saturated.astype(int)
 
     # Sort candidates by position for neighbor traversal, and build rank order (-sat_scans, -height)
@@ -386,18 +419,25 @@ def _call_marker_enhanced(
             nbr_h = float(pt.height[nbr])
             # Check stutter (motif +- 0.5 bp, strictly monotonically decreasing height)
             if abs(gap - motif) <= 0.5 and nbr_h < cur_h:
-                # 1-repeat heterozygote guard (Peccoud 2025 lines 160-167)
-                if cur_kind == "ref" and (nbr_h / max(ref_h, 1e-6)) >= 0.70:
-                    # Require a further stutter peak at motif +- 0.5 left of nbr to confirm stutter chain
+                # 1-repeat heterozygote guard (motif-aware with geometric n-2 confirmation):
+                # A strong -1 repeat peak above left_guard is only stutter if a further -2 repeat
+                # peak exists with a geometrically consistent ratio (r2 >= 0.45 * r1), preventing
+                # a true shorter allele's own small (~8-15%) stutter from deleting the shorter allele.
+                r1 = nbr_h / max(ref_h, 1e-6)
+                geom_frac = 0.40 if motif >= 3.0 else 0.20
+                if cur_kind == "ref" and r1 >= left_guard:
                     found_next_stutter = False
                     for q in range(p - 1, -1, -1):
                         q_idx = int(order_pos[q])
                         q_gap = float(eff_ps[nbr] - eff_ps[q_idx])
                         if q_gap > motif + 0.5:
                             break
-                        if abs(q_gap - motif) <= 0.5 and float(pt.height[q_idx]) < nbr_h:
-                            found_next_stutter = True
-                            break
+                        if abs(q_gap - motif) <= 0.5:
+                            q_h = float(pt.height[q_idx])
+                            r2 = q_h / max(nbr_h, 1e-6)
+                            if q_h < nbr_h and r2 >= geom_frac * r1:
+                                found_next_stutter = True
+                                break
                     if not found_next_stutter:
                         break
                 is_child.add(nbr)
@@ -460,7 +500,7 @@ def _call_marker_enhanced(
         if len(chosen) < method.ploidy:
             if eff_ps[idx] < eff_ps[prev]:
                 # Guard close left neighbor (+-1 repeat) against unchained stutter; use min_het_ratio for distant alleles
-                req = max(0.70, method.min_het_ratio) if dbp <= motif + 0.5 else method.min_het_ratio
+                req = max(left_guard, method.min_het_ratio) if dbp <= motif + 0.5 else method.min_het_ratio
                 promote = ratio >= req
             else:
                 # Right neighbor: standard ratio or short-allele dominance rescue (ratio * delta_bp > 4)

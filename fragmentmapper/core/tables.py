@@ -231,13 +231,28 @@ def write_genotype_table(rows: Iterable[dict], path: str, n_alleles: int = 2) ->
 
 
 def read_genotype_table(path: str) -> List[Dict]:
-    """Returns rows: {sample_file, sample_name, panel, marker, alleles[], sizes[], heights[]}."""
+    """Returns rows: {sample_file, sample_name, panel, marker, alleles[], sizes[], heights[]}.
+
+    Automatically handles tab-delimited (.txt/.tsv), comma-separated (.csv), and semicolon-separated tables.
+    """
     with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as fh:
         text = fh.read()
     lines = [ln for ln in re.split(r"\r\n|\r|\n", text) if ln.strip()]
     if not lines:
         return []
-    header = [h.strip() for h in lines[0].split("\t")]
+    first = lines[0]
+    if "\t" in first:
+        delim = "\t"
+    elif first.count(";") > first.count(","):
+        delim = ";"
+    elif "," in first:
+        delim = ","
+    else:
+        delim = "\t"
+    parsed = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delim))
+    if not parsed:
+        return []
+    header = [h.strip() for h in parsed[0]]
     low = [h.lower() for h in header]
 
     def idx(*names):
@@ -258,8 +273,9 @@ def read_genotype_table(path: str) -> List[Dict]:
         if m:
             numbered.setdefault(m.group(1), {})[int(m.group(2))] = k
     rows = []
-    for ln in lines[1:]:
-        f = ln.split("\t")
+    for f in parsed[1:]:
+        if not any(cell.strip() for cell in f):
+            continue
         g = lambda i: f[i].strip() if i is not None and i < len(f) else ""
 
         def series(kind):

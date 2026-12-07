@@ -560,17 +560,21 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     win._apply_preferences(orig_prefs, save=False, retheme_app=True)
     dlg_p.close()
 
-    # Quick Export dropdown directly inside Genotypes tab (Long/Wide/Binary TSV/CSV/HTML + Clipboard + Filtered-only)
+    # Quick Export dropdown directly inside Genotypes tab (Long/Wide/Binary TSV/CSV/HTML + Clipboard + Filtered-only + inline confirmation)
     assert hasattr(win, "btn_g_export")
     q_csv = tmp_path / "quick_wide.csv"
     q_bin = tmp_path / "quick_bin.html"
     q_filt = tmp_path / "quick_filt.tsv"
     win.quick_export_genotypes("wide", "csv", path=str(q_csv), filtered_only=False)
     assert q_csv.exists() and len(q_csv.read_text(encoding="utf-8").strip().splitlines()) == 9
+    assert "Saved" in win.btn_g_export.text()
     win.quick_export_genotypes("binary", "html", path=str(q_bin), filtered_only=False)
     assert q_bin.exists() and "<table>" in q_bin.read_text(encoding="utf-8")
     win.quick_export_genotypes("long", "clipboard", filtered_only=False)
     assert "Sample File\tSample Name" in QApplication.clipboard().text()
+    assert "Copied" in win.btn_g_export.text()
+    win._reset_quick_export_btn_text()
+    assert "Quick Export" in win.btn_g_export.text()
     win.g_filter.setText("Fsyl_01")
     qapp.processEvents()
     win.quick_export_genotypes("long", "tsv", path=str(q_filt), filtered_only=True)
@@ -578,17 +582,21 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     win.g_filter.clear()
     qapp.processEvents()
 
-    # Projects sidebar tree organizer: folders, search filter, up/down reordering, and Sidebar Undo/Redo (including delete!)
+    # Projects sidebar tree organizer: folders, search filter (disables reordering while filtering), up/down reordering, and Sidebar Undo/Redo (including delete!)
     fid_gui = ar.create_project_folder("GUI Folder")
     pid_p1 = ar.create_project("Proj_One", folder_id=fid_gui)
     pid_p2 = ar.create_project("Proj_Two", folder_id=fid_gui)
     win.refresh_projects()
     qapp.processEvents()
-    # Sidebar search filter narrows visible items cleanly
+    # Sidebar search filter narrows visible items cleanly & temporarily disables drag/up/down reordering
     win.proj_filter.setText("Proj_Two")
     qapp.processEvents()
+    assert not win.proj_tree.dragEnabled()
+    assert not win.btn_proj_up.isEnabled()
     win.proj_filter.clear()
     qapp.processEvents()
+    assert win.proj_tree.dragEnabled()
+    assert win.btn_proj_up.isEnabled()
     win._select_tree_item("project", pid_p2)
     win.move_selected_project_item(-1)  # move Proj_Two above Proj_One inside GUI Folder
     reordered = [p["id"] for p in ar.projects() if p["folder_id"] == fid_gui]

@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QIntValidator, QKeySequence, QPen, QUndoCommand, QUndoStack
+from PySide6.QtGui import QAction, QColor, QFontMetricsF, QIntValidator, QKeySequence, QPen, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -278,6 +278,15 @@ class _NumTableItem(QTableWidgetItem):
         return super().__lt__(other)
 
 
+def _marker_row_height_data(vb, y_span: float) -> float:
+    """Marker-bar row height in Y data units, guaranteeing >= 13.5 px legibility in short multi-sample panes."""
+    h_px = float(vb.sceneBoundingRect().height()) if vb is not None else 0.0
+    if h_px > 20.0:
+        frac = max(0.048, min(0.105, 13.5 / h_px))
+        return frac * y_span
+    return 0.048 * y_span
+
+
 # ------------------------------------------------------- graphics items
 class OverlayRegionsItem(pg.GraphicsObject):
     """Fast batched renderer for allele bins and top marker range bars."""
@@ -344,7 +353,7 @@ class OverlayRegionsItem(pg.GraphicsObject):
 
         if self.markers:
             top = r.top() + r.height()
-            row_h = 0.048 * r.height()
+            row_h = _marker_row_height_data(self.getViewBox(), r.height())
             for m0, m1, col, rank in self.markers:
                 if m1 < x_lo or m0 > x_hi:
                     continue
@@ -602,6 +611,7 @@ class PlotWindow(QMainWindow):
         tb2.setMovable(False)
         tb2.setIconSize(pg.QtCore.QSize(15, 15))
         tb2.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tb2.setStyleSheet("QToolBar { spacing: 4px; }")
         self.addToolBar(tb2)
 
         self.bins_chk = QCheckBox("Bins")
@@ -664,6 +674,7 @@ class PlotWindow(QMainWindow):
         tb2.addWidget(QLabel("Labels:"))
         self.label_cb = QComboBox()
         self.label_cb.addItems(LABEL_MODES)
+        self.label_cb.setMaximumWidth(145)
         self.label_cb.setCurrentIndex(max(0, min(3, prefs.default_label_mode)))
         self.label_cb.currentIndexChanged.connect(lambda _: (self.auto_fit_y(), [self.draw_labels(p) for p in self.panes]))
         tb2.addWidget(self.label_cb)
@@ -1562,6 +1573,16 @@ class PlotWindow(QMainWindow):
                     continue
                 vis = self.pane_Visible_dyes(pane)
                 headroom = base_head + 0.08 * min(max(len(vis) - 1, 0), 4)
+                # Ensure peaks + allele labels stay cleanly below stacked marker bars in compact multi-sample panes
+                n_mrows = len({it._rank for it in pane.marker_texts}) if pane.marker_texts else 0
+                if n_mrows > 0:
+                    h_px = float(pane.plot.vb.sceneBoundingRect().height())
+                    row_frac = _marker_row_height_data(pane.plot.vb, 1.0) * 1.12
+                    bars_frac = min(0.46, n_mrows * row_frac)
+                    lbl_px = {0: 32.0, 1: 42.0, 2: 52.0, 3: 6.0}.get(lbl_mode, 32.0)
+                    lbl_pad = min(0.28, lbl_px / h_px) if h_px > 40.0 else (0.18 if lbl_mode < 3 else 0.04)
+                    usable = max(0.28, 1.0 - bars_frac - lbl_pad)
+                    headroom = max(headroom, 1.0 / usable)
                 (x0, x1), _ = pane.plot.vb.viewRange()
                 ymax = 0.0
                 sources = [cd for _, cd in pane.overlay_cached if cd is not None] if pane.is_overlay else [pane.cached]
@@ -1876,7 +1897,9 @@ class PlotWindow(QMainWindow):
                             if abs(b_off - 1.0) > 1e-4
                             else f" [off {a_off:+.2f} bp]"
                         )
+                    bare_txt = m.name
                     short_txt = m.name + off_tag
+                    compact_txt = (f"{m.name} ({m.min_bp:g}–{m.max_bp:g})" if show_bp else m.name) + off_tag
                     full_txt = (f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else m.name) + off_tag
                     t = pg.TextItem(full_txt, color=theme_dye_hex(m.dye), anchor=(0.5, 0.0))
                     t.setFont(mfont)
@@ -1884,9 +1907,20 @@ class PlotWindow(QMainWindow):
                     plt.addItem(t, ignoreBounds=True)
                     m_lo = self._inv_offset_bp(m.min_bp, off)
                     m_hi = self._inv_offset_bp(m.max_bp, off)
+                    t._marker_lo = m_lo
+                    t._marker_hi = m_hi
                     t._marker_x = (m_lo + m_hi) / 2.0
                     t._marker_w = m_hi - m_lo
                     t._rank = vis.index(m.dye_index)
+                    # Candidate labels ordered from most detailed to most compact; deduplicated
+                    cands: List[str] = []
+                    for cand in (full_txt, compact_txt, short_txt, bare_txt):
+                        if cand not in cands:
+                            cands.append(cand)
+                    fm = QFontMetricsF(mfont)
+                    t._label_candidates = [(txt, float(fm.horizontalAdvance(txt)) + 2.0) for txt in cands]
+                    t._bare_txt = bare_txt
+                    t._bare_px = float(fm.horizontalAdvance(bare_txt))
                     t._short_txt = short_txt
                     t._full_txt = full_txt
                     pane.marker_texts.append(t)
@@ -1897,26 +1931,59 @@ class PlotWindow(QMainWindow):
             return
         (x0, x1), (y0, y1) = pane.plot.vb.viewRange()
         ppx = self._px_per_x(pane)
-        row_step = 0.048 * 1.12 * (y1 - y0)
+        row_step = _marker_row_height_data(pane.plot.vb, y1 - y0) * 1.12
+        by_rank: Dict[int, List[Tuple[float, float, float, object]]] = {}
         for it in pane.marker_texts:
-            it.setPos(it._marker_x, y1 - it._rank * row_step)
-            in_view = (it._marker_x + it._marker_w * 0.5 >= x0) and (it._marker_x - it._marker_w * 0.5 <= x1)
-            if not in_view:
+            m_lo = getattr(it, "_marker_lo", it._marker_x - it._marker_w * 0.5)
+            m_hi = getattr(it, "_marker_hi", it._marker_x + it._marker_w * 0.5)
+            vis_lo = max(m_lo, x0)
+            vis_hi = min(m_hi, x1)
+            if vis_hi <= vis_lo:
                 it.setVisible(False)
                 continue
-            avail_px = it._marker_w * ppx
-            full_txt = getattr(it, "_full_txt", it.textItem.toPlainText())
-            short_txt = getattr(it, "_short_txt", full_txt)
-            if avail_px >= 6.0 * len(full_txt):
-                if it.textItem.toPlainText() != full_txt:
-                    it.setText(full_txt)
-                it.setVisible(True)
-            elif avail_px >= 6.0 * len(short_txt):
-                if it.textItem.toPlainText() != short_txt:
-                    it.setText(short_txt)
-                it.setVisible(True)
-            else:
-                it.setVisible(False)
+            cx = 0.5 * (vis_lo + vis_hi)
+            by_rank.setdefault(int(getattr(it, "_rank", 0)), []).append((cx, vis_lo, vis_hi, it))
+
+        for rank, items in by_rank.items():
+            items.sort(key=lambda tup: tup[0])
+            y_pos = y1 - rank * row_step
+            prev_right_px = -1e12
+            for cx, vis_lo, vis_hi, it in items:
+                it.setPos(cx, y_pos)
+                avail_px = (vis_hi - vis_lo) * ppx
+                cx_px = cx * ppx
+                cands = getattr(it, "_label_candidates", None)
+                chosen = None
+                chosen_w = 0.0
+                if cands:
+                    for txt, need_px in cands:
+                        if avail_px >= need_px:
+                            chosen = txt
+                            chosen_w = need_px
+                            break
+                    # Zoomed-out fallback: keep the short marker name visible whenever it
+                    # does not collide horizontally with an already-placed label in the same dye row.
+                    if chosen is None:
+                        bare_txt = getattr(it, "_bare_txt", cands[-1][0])
+                        bare_px = float(getattr(it, "_bare_px", cands[-1][1]))
+                        if cx_px - 0.5 * bare_px >= prev_right_px + 4.0:
+                            chosen = bare_txt
+                            chosen_w = bare_px
+                else:
+                    full_txt = getattr(it, "_full_txt", it.textItem.toPlainText())
+                    short_txt = getattr(it, "_short_txt", full_txt)
+                    if avail_px >= 6.0 * len(full_txt):
+                        chosen, chosen_w = full_txt, 6.0 * len(full_txt)
+                    elif avail_px >= 6.0 * len(short_txt) or (cx_px - 3.0 * len(short_txt) >= prev_right_px + 4.0):
+                        chosen, chosen_w = short_txt, 6.0 * len(short_txt)
+
+                if chosen is not None and (cx_px - 0.5 * chosen_w >= prev_right_px + 2.0):
+                    if it.textItem.toPlainText() != chosen:
+                        it.setText(chosen)
+                    it.setVisible(True)
+                    prev_right_px = cx_px + 0.5 * chosen_w
+                else:
+                    it.setVisible(False)
 
     def redraw_curves(self, pane: Optional[Pane] = None):
         panes = [pane] if pane else self.panes

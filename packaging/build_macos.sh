@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-VERSION="0.1.4"
+VERSION="0.2.0"
 ARCH="$(uname -m)"
 
 if ! lipo -info /bin/ls >/dev/null 2>&1; then

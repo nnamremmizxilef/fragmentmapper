@@ -782,3 +782,156 @@ def test_abif_encrypted_v3_hid_clean_rejection(tmp_path):
     assert all(isinstance(d, str) for d in hdr.dye_names)
     with pytest.raises(ABIFError, match="encrypted"):
         af.traces()
+
+
+def test_tetranucleotide_1repeat_het_and_two_pass_offset():
+    """Motif-aware stutter guard keeps 1-repeat tetranucleotide hets; 2-pass offset fits wide polymer scale shifts."""
+    from fragmentmapper.core.analysis import AnalysisMethod, SampleAnalysis, call_marker, estimate_marker_offset
+    from fragmentmapper.core.peaks import PeakTable
+    from fragmentmapper.core.sizing import SizingResult
+
+    mk = Marker(
+        "Tetra_M5",
+        "green",
+        250.0,
+        310.0,
+        repeat=4,
+        bins=[Bin("264", 264.0, 1.0, 1.0), Bin("268", 268.0, 1.0, 1.0), Bin("272", 272.0, 1.0, 1.0)],
+    )
+    # 1-repeat tetranucleotide heterozygote: 268 (68% of 272) has its own small 9% stutter at 264
+    pt = PeakTable(
+        scan=np.array([2640.0, 2680.0, 2720.0]),
+        height=np.array([280.0, 3100.0, 4550.0]),
+        area=np.array([800.0, 9000.0, 13000.0]),
+        left=np.array([2635.0, 2675.0, 2715.0]),
+        right=np.array([2645.0, 2685.0, 2725.0]),
+        fwhm=np.array([6.0, 6.0, 6.0]),
+        saturated=np.array([False, False, False]),
+        sat_scans=np.array([0, 0, 0]),
+    )
+    ps = np.array([264.1, 268.1, 272.2])
+    empty_pt = PeakTable(
+        np.array([]), np.array([]), np.array([]), np.array([]), np.array([]), np.array([]), np.array([], bool), np.array([], int)
+    )
+    sizing = SizingResult(
+        np.array([1000.0, 2000.0, 3500.0, 5000.0]),
+        np.array([100.0, 200.0, 350.0, 500.0]),
+        "local_southern",
+        0.99,
+        False,
+        [],
+    )
+    ana = SampleAnalysis(
+        sizing=sizing,
+        signal=np.zeros((5, 10)),
+        sizes=np.linspace(100, 500, 10),
+        peaks=[empty_pt, pt, empty_pt, empty_pt, empty_pt],
+        peak_sizes=[np.array([]), ps, np.array([]), np.array([]), np.array([])],
+        pullup=[np.array([], bool), np.array([False, False, False]), np.array([], bool), np.array([], bool), np.array([], bool)],
+        calls={},
+        pullup_source=[np.array([], int), np.array([-1, -1, -1]), np.array([], int), np.array([], int), np.array([], int)],
+        marker_offsets={},
+    )
+    meth = AnalysisMethod(name="TestTetra", calling_mode="enhanced", min_het_ratio=0.25, ploidy=2)
+    mc = call_marker(ana, mk, meth)
+    assert [a.allele for a in mc.alleles] == ["268", "272"]
+
+    # Two-pass non-aliasing mobility offset recovers polymer linear scaling (slope ~1.055, +-2.0 bp edge shift)
+    mk_wide = Marker(
+        "Tetra_M2",
+        "blue",
+        238.0,
+        306.0,
+        repeat=4,
+        bins=[Bin(str(x), float(x), 1.0, 1.0) for x in (248, 268, 276, 296)],
+    )
+    # True linear relation: y_true = -14.5 + 1.056 * x_obs -> obs = (y + 14.5) / 1.056
+    obs_peaks = []
+    for true_bp in (248.0, 268.0, 276.0, 296.0):
+        obs_bp = (true_bp + 14.5) / 1.056
+        obs_peaks.extend([obs_bp - 0.05, obs_bp, obs_bp + 0.04])
+    a_est, b_est, n_est = estimate_marker_offset(obs_peaks, mk_wide)
+    assert n_est == len(obs_peaks)
+    assert abs(b_est - 1.056) < 0.005
+    for true_bp in (248.0, 268.0, 276.0, 296.0):
+        obs_bp = (true_bp + 14.5) / 1.056
+        assert abs((a_est + b_est * obs_bp) - true_bp) < 0.15
+
+
+def test_workspace_snapshot_restores_purged_samples_and_copy_collision_safety(tmp_path):
+    """Undo after purge_unreferenced_samples=True restores samples intact; offline copy disambiguates filename collisions."""
+    import shutil
+
+    # Generate two valid distinct .fsa files using load_demo_project in a separate scratch archive
+    src_ar = Archive(str(tmp_path / "src_demo.sqlite"))
+    src_info = load_demo_project(src_ar)
+    demo_rows = src_ar.project_samples(src_info["project_id"])
+
+    ar = Archive(str(tmp_path / "undo_purge.sqlite"))
+    p1_dir = tmp_path / "Plate1"
+    p2_dir = tmp_path / "Plate2"
+    p1_dir.mkdir()
+    p2_dir.mkdir()
+    f1 = p1_dir / "A01.fsa"
+    f2 = p2_dir / "A01.fsa"
+    shutil.copy2(demo_rows[0]["path"], f1)
+    shutil.copy2(demo_rows[1]["path"], f2)
+
+    pid = ar.create_project("Collision_Test")
+    sid1, _ = ar.add_file(str(f1))
+    sid2, _ = ar.add_file(str(f2))
+    ar.add_to_project(pid, [sid1, sid2], "", "", "")
+    assert len(ar.project_samples(pid)) == 2
+
+    # Offline local copy must preserve BOTH distinct A01.fsa files instead of overwriting/aliasing Plate2 onto Plate1
+    dest = tmp_path / "LocalCopy"
+    res = ar.copy_project_traces_locally(pid, str(dest))
+    assert res["copied"] == 2 and res["missing"] == 0
+    rows_after_copy = ar.project_samples(pid)
+    paths_after_copy = {r["path"] for r in rows_after_copy}
+    assert len(paths_after_copy) == 2
+    assert all(os.path.exists(p) for p in paths_after_copy)
+
+    # Snapshot + delete with purge_unreferenced_samples=True + restore must bring back BOTH samples rows
+    snap = ar.snapshot_project_workspace(include_project_ids=[pid])
+    ar.delete_project(pid, purge_unreferenced_samples=True)
+    assert ar.count_samples() == 0
+    assert ar.projects() == []
+
+    ar.restore_project_workspace(snap)
+    assert ar.count_samples() == 2
+    assert len(ar.project_samples(pid)) == 2
+
+
+def test_read_genotype_table_csv_and_tsv_roundtrip(tmp_path):
+    """Quick Export CSV and TSV genotype tables round-trip cleanly through read_genotype_table()."""
+    from fragmentmapper.core.tables import build_long_genotype_rows, read_genotype_table, write_tabular_file
+
+    sample_calls = [
+        {
+            "file_name": "S01.fsa",
+            "sample_name": "Tree_01",
+            "panel": "Beech_8Plex",
+            "marker": "Fsyl_01",
+            "dye": "blue",
+            "alleles": [
+                {"allele": "112", "size": 112.10, "height": 2100.0, "area": 6400.0},
+                {"allele": "124", "size": 124.05, "height": 1850.0, "area": 5500.0},
+            ],
+            "gq": 0.98,
+            "flags": [],
+            "edited": False,
+            "comment": "clean",
+        }
+    ]
+    headers, rows = build_long_genotype_rows(sample_calls, n_alleles=2)
+    csv_p = tmp_path / "long.csv"
+    tsv_p = tmp_path / "long.tsv"
+    write_tabular_file(headers, rows, str(csv_p), fmt="csv")
+    write_tabular_file(headers, rows, str(tsv_p), fmt="tsv")
+    for p in (csv_p, tsv_p):
+        parsed = read_genotype_table(str(p))
+        assert len(parsed) == 1
+        assert parsed[0]["sample_file"] == "S01.fsa"
+        assert parsed[0]["marker"] == "Fsyl_01"
+        assert parsed[0]["alleles"] == ["112", "124"]

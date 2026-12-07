@@ -1,6 +1,6 @@
 {
-  "version": "0.1.4",
-  "generated_utc": "2026-12-07T11:52:50Z",
+  "version": "0.2.0",
+  "generated_utc": "2026-12-07T12:24:17Z",
   "calibration": {
     "studies": [
       {
@@ -27,8 +27,8 @@
         "pass_sq90_pct": 100.0,
         "median_sq": 1.0,
         "median_matched": 21.0,
-        "wall_sec": 20.07,
-        "traces_per_sec": 75.6,
+        "wall_sec": 19.92,
+        "traces_per_sec": 76.2,
         "loo_local_southern_median_bp": 0.0924,
         "loo_local_southern_p95_bp": 0.1319
       },
@@ -56,8 +56,8 @@
         "pass_sq90_pct": 77.61,
         "median_sq": 0.949,
         "median_matched": 15.0,
-        "wall_sec": 8.28,
-        "traces_per_sec": 112.2,
+        "wall_sec": 8.3,
+        "traces_per_sec": 112.0,
         "loo_local_southern_median_bp": 0.6887,
         "loo_local_southern_p95_bp": 1.1839
       },
@@ -85,8 +85,8 @@
         "pass_sq90_pct": 75.29,
         "median_sq": 0.9424,
         "median_matched": 15.0,
-        "wall_sec": 5.61,
-        "traces_per_sec": 109.0,
+        "wall_sec": 5.39,
+        "traces_per_sec": 113.3,
         "loo_local_southern_median_bp": 0.5884,
         "loo_local_southern_p95_bp": 1.0799
       },
@@ -114,8 +114,8 @@
         "pass_sq90_pct": 99.65,
         "median_sq": 1.0,
         "median_matched": 30.0,
-        "wall_sec": 15.39,
-        "traces_per_sec": 55.4,
+        "wall_sec": 15.12,
+        "traces_per_sec": 56.4,
         "loo_local_southern_median_bp": 0.2294,
         "loo_local_southern_p95_bp": 0.2792
       },
@@ -143,8 +143,8 @@
         "pass_sq90_pct": 99.19,
         "median_sq": 1.0,
         "median_matched": 23.0,
-        "wall_sec": 6.67,
-        "traces_per_sec": 129.0,
+        "wall_sec": 6.72,
+        "traces_per_sec": 128.0,
         "loo_local_southern_median_bp": 0.1394,
         "loo_local_southern_p95_bp": 0.1976
       },
@@ -174,7 +174,7 @@
         "median_sq": 1.0,
         "median_matched": 36.0,
         "wall_sec": 0.4,
-        "traces_per_sec": 30.0,
+        "traces_per_sec": 30.2,
         "loo_local_southern_median_bp": 0.1511,
         "loo_local_southern_p95_bp": 0.1857
       }
@@ -190,8 +190,8 @@
       "pass_sq75_pct": 98.52,
       "n_pass_sq90": 4413,
       "pass_sq90_pct": 92.28,
-      "total_wall_sec": 56.41,
-      "overall_traces_per_sec": 84.8
+      "total_wall_sec": 55.84,
+      "overall_traces_per_sec": 85.6
     },
     "abi310_mtrx_ablation": {
       "n_tested": 100,
@@ -336,8 +336,8 @@
     },
     "tier2_unsupervised_offset": {
       "n_genotypes": 3761,
-      "genotype_concordance_pct": 37.6,
-      "allele_concordance_pct": 50.85
+      "genotype_concordance_pct": 46.37,
+      "allele_concordance_pct": 60.52
     },
     "tier2_mobility_offset": {
       "n_genotypes": 3761,
@@ -513,10 +513,10 @@
     "throughput_benchmark": {
       "n_traces_scored": 1518,
       "n_locus_calls_scored": 4306,
-      "wall_sec": 35.65,
-      "traces_per_sec": 42.6,
-      "calls_per_sec": 120.8,
-      "peak_rss_mb": 257.7
+      "wall_sec": 36.74,
+      "traces_per_sec": 41.3,
+      "calls_per_sec": 117.2,
+      "peak_rss_mb": 233.5
     }
   },
   "florida_turtles_colony": {
@@ -524,25 +524,25 @@
     "n_markers": 7,
     "tier1_nominal": {
       "n_genotypes": 259,
-      "genotype_concordance_pct": 33.59,
-      "allele_concordance_pct": 48.65
+      "genotype_concordance_pct": 38.61,
+      "allele_concordance_pct": 51.16
     },
     "tier2_mobility_offset": {
       "n_genotypes": 259,
-      "genotype_concordance_pct": 64.09,
-      "allele_concordance_pct": 81.47,
-      "pass_gate_n": 147,
-      "pass_gate_pct": 56.76,
-      "pass_gate_genotype_concordance_pct": 84.35,
-      "pass_gate_allele_concordance_pct": 92.18,
-      "flagged_n": 112,
-      "flagged_genotype_concordance_pct": 37.5
+      "genotype_concordance_pct": 89.58,
+      "allele_concordance_pct": 94.21,
+      "pass_gate_n": 176,
+      "pass_gate_pct": 67.95,
+      "pass_gate_genotype_concordance_pct": 94.32,
+      "pass_gate_allele_concordance_pct": 97.16,
+      "flagged_n": 83,
+      "flagged_genotype_concordance_pct": 79.52
     },
     "discordance_taxonomy": {
-      "Off-Bin / Residual Mobility Shift (OB)": 60,
-      "Allelic Dropout / Stutter-Suppressed Het": 22,
-      "Saturation / Spectral Pull-Up (SP/PU)": 8,
-      "Other Peak / Multi-Peak Ambiguity": 3
+      "Off-Bin / Residual Mobility Shift (OB)": 9,
+      "Allelic Dropout / Stutter-Suppressed Het": 8,
+      "Saturation / Spectral Pull-Up (SP/PU)": 6,
+      "Other Peak / Multi-Peak Ambiguity": 4
     }
   },
   "poelchau_aflp": {
@@ -585,39 +585,39 @@
         "n_samples": 1000,
         "batch_added": 1000,
         "batch_index_sec": 0.009,
-        "index_rate_per_sec": 112098.0,
+        "index_rate_per_sec": 107386.0,
         "db_size_mb": 0.82,
-        "query_p50_ms": 0.09,
-        "query_p95_ms": 0.55
+        "query_p50_ms": 0.11,
+        "query_p95_ms": 0.58
       },
       {
         "n_samples": 10000,
         "batch_added": 9000,
-        "batch_index_sec": 0.091,
-        "index_rate_per_sec": 98706.0,
+        "batch_index_sec": 0.097,
+        "index_rate_per_sec": 93247.0,
         "db_size_mb": 6.8,
-        "query_p50_ms": 0.6,
-        "query_p95_ms": 3.21
+        "query_p50_ms": 0.73,
+        "query_p95_ms": 3.55
       },
       {
         "n_samples": 50000,
         "batch_added": 40000,
-        "batch_index_sec": 0.455,
-        "index_rate_per_sec": 87871.0,
+        "batch_index_sec": 0.473,
+        "index_rate_per_sec": 84588.0,
         "db_size_mb": 33.95,
-        "query_p50_ms": 2.69,
-        "query_p95_ms": 16.44
+        "query_p50_ms": 2.95,
+        "query_p95_ms": 18.06
       },
       {
         "n_samples": 100000,
         "batch_added": 50000,
-        "batch_index_sec": 0.64,
-        "index_rate_per_sec": 78184.0,
+        "batch_index_sec": 0.68,
+        "index_rate_per_sec": 73511.0,
         "db_size_mb": 68.41,
-        "query_p50_ms": 5.26,
-        "query_p95_ms": 35.67
+        "query_p50_ms": 6.08,
+        "query_p95_ms": 37.84
       }
     ]
   },
-  "total_benchmark_wall_sec": 115.48
+  "total_benchmark_wall_sec": 117.32
 }
