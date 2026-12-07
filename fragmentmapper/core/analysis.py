@@ -374,17 +374,17 @@ def _call_marker_enhanced(
 
         # Inspect left neighbors (shorter fragments: decreasing position)
         cur = ref
-        cur_kind = "ref"  # "ref" | "stutter" | "adenyl"
+        cur_kind = "ref"  # "ref" | "stutter"
         cur_h = ref_h
         for p in range(ref_pos - 1, -1, -1):
             nbr = int(order_pos[p])
             if nbr in is_child:
-                break
+                continue
             gap = float(eff_ps[cur] - eff_ps[nbr])
             if gap > motif + 0.5:
                 break
             nbr_h = float(pt.height[nbr])
-            # Check stutter (motif +- 0.5 bp)
+            # Check stutter (motif +- 0.5 bp, strictly monotonically decreasing height)
             if abs(gap - motif) <= 0.5 and nbr_h < cur_h:
                 # 1-repeat heterozygote guard (Peccoud 2025 lines 160-167)
                 if cur_kind == "ref" and (nbr_h / max(ref_h, 1e-6)) >= 0.70:
@@ -404,15 +404,14 @@ def _call_marker_enhanced(
                 has_children.add(ref)
                 cur = nbr
                 cur_h = nbr_h
-                cur_kind = "adenyl" if cur_kind == "adenyl" else "stutter"
+                cur_kind = "stutter"
                 continue
-            # Check plus-A adenylation shoulder (0.5 - 1.5 bp, smaller than reference)
-            if method.plus_a_filter and 0.5 <= gap <= 1.5 and nbr_h < ref_h:
+            # Check -1 bp incomplete-adenylation shoulder attached directly to current repeat peak.
+            # Never advance `cur` onto an adenylation shoulder so shoulders cannot chain across
+            # multiple bp or climb upward into an independent true allele.
+            if method.plus_a_filter and 0.5 <= gap <= 1.5 and nbr_h < cur_h:
                 is_child.add(nbr)
                 has_children.add(ref)
-                cur = nbr
-                cur_h = nbr_h
-                cur_kind = "adenyl"
                 continue
 
         # Inspect right neighbors (longer fragments: increasing position)
@@ -422,12 +421,12 @@ def _call_marker_enhanced(
         for p in range(ref_pos + 1, n_c):
             nbr = int(order_pos[p])
             if nbr in is_child:
-                break
+                continue
             gap = float(eff_ps[nbr] - eff_ps[cur])
             if gap > motif + 0.5:
                 break
             nbr_h = float(pt.height[nbr])
-            # Right stutter only if height < 30% of reference (protects short-allele dominance)
+            # Right stutter only if height < 30% of reference and strictly decreasing
             if abs(gap - motif) <= 0.5 and nbr_h < 0.30 * ref_h and nbr_h < cur_h:
                 is_child.add(nbr)
                 has_children.add(ref)
@@ -435,14 +434,12 @@ def _call_marker_enhanced(
                 cur_h = nbr_h
                 cur_kind = "stutter"
                 continue
-            # Plus-A adenylation shoulder on the right (0.5 - 1.5 bp, smaller than reference)
-            if method.plus_a_filter and 0.5 <= gap <= 1.5 and nbr_h < ref_h:
-                is_child.add(nbr)
-                has_children.add(ref)
-                cur = nbr
-                cur_h = nbr_h
-                cur_kind = "adenyl"
-                continue
+            # +1 bp adenylation shoulder attached directly to current repeat peak (never chains)
+            if method.plus_a_filter and 0.5 <= gap <= 1.5 and nbr_h < cur_h:
+                if cur == ref or nbr_h < 0.50 * cur_h:
+                    is_child.add(nbr)
+                    has_children.add(ref)
+                    continue
 
     # Step 2: Promote alleles in ranked order & flag supplementary peaks (Peccoud 2025 lines 170-181)
     chosen: List[int] = []

@@ -1,0 +1,623 @@
+{
+  "version": "0.1.4",
+  "generated_utc": "2026-12-07T11:52:50Z",
+  "calibration": {
+    "studies": [
+      {
+        "slug": "banayo2023_pigs",
+        "label": "Banayo et al. (2023) \u2014 Philippine Pigs (20 SSRs)",
+        "doi": "10.5061/dryad.b8gtht7gg",
+        "assay": "Diploid SSR (4-dye)",
+        "models": {
+          "3730": 1518
+        },
+        "n_dyes": {
+          "4": 1518
+        },
+        "size_standard": "Standard_400HD_Red",
+        "std_fragments": 21,
+        "n_files": 1518,
+        "n_parsed": 1518,
+        "parse_pct": 100.0,
+        "n_ept": 1518,
+        "ept_pct": 100.0,
+        "n_pass_sq75": 1518,
+        "pass_sq75_pct": 100.0,
+        "n_pass_sq90": 1518,
+        "pass_sq90_pct": 100.0,
+        "median_sq": 1.0,
+        "median_matched": 21.0,
+        "wall_sec": 20.07,
+        "traces_per_sec": 75.6,
+        "loo_local_southern_median_bp": 0.0924,
+        "loo_local_southern_p95_bp": 0.1319
+      },
+      {
+        "slug": "florida_turtles_2013_2015",
+        "label": "SW Florida Loggerhead Sea Turtles 2013\u20132015 (SSRs)",
+        "doi": "10.5061/dryad.q2kf0",
+        "assay": "Diploid SSR (5-dye)",
+        "models": {
+          "3730": 929
+        },
+        "n_dyes": {
+          "5": 929
+        },
+        "size_standard": "Standard_500(-250)_Orange",
+        "std_fragments": 15,
+        "n_files": 929,
+        "n_parsed": 929,
+        "parse_pct": 100.0,
+        "n_ept": 929,
+        "ept_pct": 100.0,
+        "n_pass_sq75": 900,
+        "pass_sq75_pct": 96.88,
+        "n_pass_sq90": 721,
+        "pass_sq90_pct": 77.61,
+        "median_sq": 0.949,
+        "median_matched": 15.0,
+        "wall_sec": 8.28,
+        "traces_per_sec": 112.2,
+        "loo_local_southern_median_bp": 0.6887,
+        "loo_local_southern_p95_bp": 1.1839
+      },
+      {
+        "slug": "florida_turtles_2016_repeats",
+        "label": "Loggerhead Sea Turtles 2016 Repeat Nests (SSRs)",
+        "doi": "10.5061/dryad.t38b3k2",
+        "assay": "Diploid SSR + Repeats (5-dye)",
+        "models": {
+          "3730": 611
+        },
+        "n_dyes": {
+          "5": 611
+        },
+        "size_standard": "Standard_500(-250)_Orange",
+        "std_fragments": 15,
+        "n_files": 611,
+        "n_parsed": 611,
+        "parse_pct": 100.0,
+        "n_ept": 611,
+        "ept_pct": 100.0,
+        "n_pass_sq75": 579,
+        "pass_sq75_pct": 94.76,
+        "n_pass_sq90": 460,
+        "pass_sq90_pct": 75.29,
+        "median_sq": 0.9424,
+        "median_matched": 15.0,
+        "wall_sec": 5.61,
+        "traces_per_sec": 109.0,
+        "loo_local_southern_median_bp": 0.5884,
+        "loo_local_southern_p95_bp": 1.0799
+      },
+      {
+        "slug": "plukenetia_aflp",
+        "label": "Plukenetia volubilis AFLP Genotyping Errors",
+        "doi": "10.5061/dryad.j702j",
+        "assay": "Dominant AFLP (5-dye, Model 310)",
+        "models": {
+          "310": 852
+        },
+        "n_dyes": {
+          "5": 852
+        },
+        "size_standard": "Standard_600_Orange",
+        "std_fragments": 36,
+        "n_files": 852,
+        "n_parsed": 852,
+        "parse_pct": 100.0,
+        "n_ept": 852,
+        "ept_pct": 100.0,
+        "n_pass_sq75": 849,
+        "pass_sq75_pct": 99.65,
+        "n_pass_sq90": 849,
+        "pass_sq90_pct": 99.65,
+        "median_sq": 1.0,
+        "median_matched": 30.0,
+        "wall_sec": 15.39,
+        "traces_per_sec": 55.4,
+        "loo_local_southern_median_bp": 0.2294,
+        "loo_local_southern_p95_bp": 0.2792
+      },
+      {
+        "slug": "poelchau2012_trees_aflp",
+        "label": "Poelchau & Hamrick (2012) \u2014 B. simaruba AFLP",
+        "doi": "10.5061/dryad.jr421",
+        "assay": "Dominant AFLP (4-dye)",
+        "models": {
+          "3730": 860
+        },
+        "n_dyes": {
+          "4": 860
+        },
+        "size_standard": "Standard_500_23frag_Red",
+        "std_fragments": 23,
+        "n_files": 860,
+        "n_parsed": 860,
+        "parse_pct": 100.0,
+        "n_ept": 860,
+        "ept_pct": 100.0,
+        "n_pass_sq75": 853,
+        "pass_sq75_pct": 99.19,
+        "n_pass_sq90": 853,
+        "pass_sq90_pct": 99.19,
+        "median_sq": 1.0,
+        "median_matched": 23.0,
+        "wall_sec": 6.67,
+        "traces_per_sec": 129.0,
+        "loo_local_southern_median_bp": 0.1394,
+        "loo_local_southern_p95_bp": 0.1976
+      },
+      {
+        "slug": "kuesters2025_pooledpeaks",
+        "label": "Kuesters et al. (2025) \u2014 pooledpeaks Schistosoma",
+        "doi": "10.21105/joss.07853",
+        "assay": "Pooled Multi-Allele SSR (5-dye)",
+        "models": {
+          "3730": 6,
+          "3200": 6
+        },
+        "n_dyes": {
+          "5": 12
+        },
+        "size_standard": "Standard_600_Orange",
+        "std_fragments": 36,
+        "n_files": 12,
+        "n_parsed": 12,
+        "parse_pct": 100.0,
+        "n_ept": 12,
+        "ept_pct": 100.0,
+        "n_pass_sq75": 12,
+        "pass_sq75_pct": 100.0,
+        "n_pass_sq90": 12,
+        "pass_sq90_pct": 100.0,
+        "median_sq": 1.0,
+        "median_matched": 36.0,
+        "wall_sec": 0.4,
+        "traces_per_sec": 30.0,
+        "loo_local_southern_median_bp": 0.1511,
+        "loo_local_southern_p95_bp": 0.1857
+      }
+    ],
+    "totals": {
+      "n_studies_fsa": 6,
+      "n_files": 4782,
+      "n_parsed": 4782,
+      "parse_pct": 100.0,
+      "n_ept": 4782,
+      "ept_pct": 100.0,
+      "n_pass_sq75": 4711,
+      "pass_sq75_pct": 98.52,
+      "n_pass_sq90": 4413,
+      "pass_sq90_pct": 92.28,
+      "total_wall_sec": 56.41,
+      "overall_traces_per_sec": 84.8
+    },
+    "abi310_mtrx_ablation": {
+      "n_tested": 100,
+      "pass_without_mtrx": 98,
+      "pass_with_mtrx": 100,
+      "pass_without_mtrx_pct": 98.0,
+      "pass_with_mtrx_pct": 100.0
+    },
+    "encrypted_hid_check": {
+      "source": "NCBI OSIRIS public-domain 6-dye v3.00 .hid suite (github.com/ncbi/osiris)",
+      "n_files": 8,
+      "n_cleanly_detected_and_rejected": 8
+    },
+    "loo_algorithms_overall": {
+      "local_southern": {
+        "n_traces": 4711,
+        "median_bp": 0.1837,
+        "iqr_bp": 0.3766,
+        "p95_bp": 1.0099,
+        "mean_bp": 0.3223
+      },
+      "cubic_spline": {
+        "n_traces": 4711,
+        "median_bp": 0.2219,
+        "iqr_bp": 0.4874,
+        "p95_bp": 1.0952,
+        "mean_bp": 0.383
+      },
+      "poly3": {
+        "n_traces": 4711,
+        "median_bp": 0.1848,
+        "iqr_bp": 0.54,
+        "p95_bp": 0.9105,
+        "mean_bp": 0.3526
+      },
+      "poly2": {
+        "n_traces": 4711,
+        "median_bp": 0.7415,
+        "iqr_bp": 0.8333,
+        "p95_bp": 2.0,
+        "mean_bp": 0.9852
+      }
+    },
+    "loo_by_size_standard": {
+      "Standard_400HD_Red": {
+        "local_southern": {
+          "n_traces": 1518,
+          "median_bp": 0.0924,
+          "p95_bp": 0.1319
+        },
+        "cubic_spline": {
+          "n_traces": 1518,
+          "median_bp": 0.106,
+          "p95_bp": 0.1579
+        },
+        "poly3": {
+          "n_traces": 1518,
+          "median_bp": 0.1129,
+          "p95_bp": 0.1849
+        },
+        "poly2": {
+          "n_traces": 1518,
+          "median_bp": 0.5465,
+          "p95_bp": 0.6014
+        }
+      },
+      "Standard_500(-250)_Orange": {
+        "local_southern": {
+          "n_traces": 1479,
+          "median_bp": 0.6465,
+          "p95_bp": 1.1453
+        },
+        "cubic_spline": {
+          "n_traces": 1479,
+          "median_bp": 0.8495,
+          "p95_bp": 1.1804
+        },
+        "poly3": {
+          "n_traces": 1479,
+          "median_bp": 0.7778,
+          "p95_bp": 1.041
+        },
+        "poly2": {
+          "n_traces": 1479,
+          "median_bp": 1.6413,
+          "p95_bp": 2.3153
+        }
+      },
+      "Standard_600_Orange": {
+        "local_southern": {
+          "n_traces": 861,
+          "median_bp": 0.2288,
+          "p95_bp": 0.2792
+        },
+        "cubic_spline": {
+          "n_traces": 861,
+          "median_bp": 0.2842,
+          "p95_bp": 0.3416
+        },
+        "poly3": {
+          "n_traces": 861,
+          "median_bp": 0.2253,
+          "p95_bp": 0.3462
+        },
+        "poly2": {
+          "n_traces": 861,
+          "median_bp": 0.368,
+          "p95_bp": 0.4345
+        }
+      },
+      "Standard_500_23frag_Red": {
+        "local_southern": {
+          "n_traces": 853,
+          "median_bp": 0.1394,
+          "p95_bp": 0.1976
+        },
+        "cubic_spline": {
+          "n_traces": 853,
+          "median_bp": 0.166,
+          "p95_bp": 0.2319
+        },
+        "poly3": {
+          "n_traces": 853,
+          "median_bp": 0.1246,
+          "p95_bp": 0.1768
+        },
+        "poly2": {
+          "n_traces": 853,
+          "median_bp": 1.2308,
+          "p95_bp": 1.3132
+        }
+      }
+    }
+  },
+  "banayo_pigs": {
+    "n_individuals_in_truth": 196,
+    "n_markers": 20,
+    "tier1_nominal": {
+      "n_genotypes": 3761,
+      "genotype_concordance_pct": 26.85,
+      "allele_concordance_pct": 40.03
+    },
+    "tier2_unsupervised_offset": {
+      "n_genotypes": 3761,
+      "genotype_concordance_pct": 37.6,
+      "allele_concordance_pct": 50.85
+    },
+    "tier2_mobility_offset": {
+      "n_genotypes": 3761,
+      "genotype_concordance_pct": 87.42,
+      "allele_concordance_pct": 92.69,
+      "pass_gate_n": 2677,
+      "pass_gate_pct": 71.18,
+      "pass_gate_genotype_concordance_pct": 94.36,
+      "pass_gate_allele_concordance_pct": 96.71,
+      "flagged_n": 1084,
+      "flagged_genotype_concordance_pct": 70.3,
+      "flagged_allele_concordance_pct": 82.75
+    },
+    "discordance_taxonomy": {
+      "Off-Bin / Residual Mobility Shift (OB)": 181,
+      "1-Repeat (2 bp) Stutter / Calibration Shift": 178,
+      "Saturation / Spectral Pull-Up (SP/PU)": 44,
+      "Extra Allele / Stutter Called as Het": 26,
+      "Other Peak / Multi-Peak Ambiguity": 26,
+      "Allelic Dropout / Stutter-Suppressed Het": 18
+    },
+    "per_marker_cv": {
+      "S0155": {
+        "n_gt": 187,
+        "gt_concordance_pct": 96.79,
+        "al_concordance_pct": 98.13,
+        "pass_gate_pct": 72.73,
+        "pass_gt_concordance_pct": 99.26
+      },
+      "S0026": {
+        "n_gt": 187,
+        "gt_concordance_pct": 88.24,
+        "al_concordance_pct": 93.85,
+        "pass_gate_pct": 59.89,
+        "pass_gt_concordance_pct": 94.64
+      },
+      "S0005": {
+        "n_gt": 187,
+        "gt_concordance_pct": 49.2,
+        "al_concordance_pct": 66.58,
+        "pass_gate_pct": 51.34,
+        "pass_gt_concordance_pct": 64.58
+      },
+      "Sw830": {
+        "n_gt": 190,
+        "gt_concordance_pct": 80.53,
+        "al_concordance_pct": 88.42,
+        "pass_gate_pct": 53.68,
+        "pass_gt_concordance_pct": 97.06
+      },
+      "Sw2410": {
+        "n_gt": 193,
+        "gt_concordance_pct": 94.3,
+        "al_concordance_pct": 96.63,
+        "pass_gate_pct": 94.3,
+        "pass_gt_concordance_pct": 95.05
+      },
+      "S0355": {
+        "n_gt": 193,
+        "gt_concordance_pct": 98.96,
+        "al_concordance_pct": 99.48,
+        "pass_gate_pct": 92.23,
+        "pass_gt_concordance_pct": 98.88
+      },
+      "Sw632": {
+        "n_gt": 184,
+        "gt_concordance_pct": 97.83,
+        "al_concordance_pct": 98.64,
+        "pass_gate_pct": 82.07,
+        "pass_gt_concordance_pct": 98.68
+      },
+      "Sw24": {
+        "n_gt": 182,
+        "gt_concordance_pct": 95.05,
+        "al_concordance_pct": 96.98,
+        "pass_gate_pct": 54.4,
+        "pass_gt_concordance_pct": 97.98
+      },
+      "Swr1941": {
+        "n_gt": 183,
+        "gt_concordance_pct": 98.36,
+        "al_concordance_pct": 99.18,
+        "pass_gate_pct": 84.7,
+        "pass_gt_concordance_pct": 98.71
+      },
+      "S0228": {
+        "n_gt": 173,
+        "gt_concordance_pct": 71.1,
+        "al_concordance_pct": 85.55,
+        "pass_gate_pct": 79.77,
+        "pass_gt_concordance_pct": 82.61
+      },
+      "Sw936": {
+        "n_gt": 183,
+        "gt_concordance_pct": 91.8,
+        "al_concordance_pct": 94.54,
+        "pass_gate_pct": 80.33,
+        "pass_gt_concordance_pct": 96.6
+      },
+      "S0097": {
+        "n_gt": 187,
+        "gt_concordance_pct": 68.98,
+        "al_concordance_pct": 82.35,
+        "pass_gate_pct": 42.78,
+        "pass_gt_concordance_pct": 67.5
+      },
+      "Sw122": {
+        "n_gt": 187,
+        "gt_concordance_pct": 96.26,
+        "al_concordance_pct": 97.86,
+        "pass_gate_pct": 91.44,
+        "pass_gt_concordance_pct": 97.66
+      },
+      "Sw857": {
+        "n_gt": 187,
+        "gt_concordance_pct": 89.84,
+        "al_concordance_pct": 94.92,
+        "pass_gate_pct": 83.42,
+        "pass_gt_concordance_pct": 94.23
+      },
+      "IGF1": {
+        "n_gt": 193,
+        "gt_concordance_pct": 98.96,
+        "al_concordance_pct": 99.48,
+        "pass_gate_pct": 95.85,
+        "pass_gt_concordance_pct": 98.92
+      },
+      "Sw240": {
+        "n_gt": 193,
+        "gt_concordance_pct": 89.12,
+        "al_concordance_pct": 94.04,
+        "pass_gate_pct": 39.9,
+        "pass_gt_concordance_pct": 94.81
+      },
+      "Sw2406": {
+        "n_gt": 193,
+        "gt_concordance_pct": 65.8,
+        "al_concordance_pct": 79.27,
+        "pass_gate_pct": 53.37,
+        "pass_gt_concordance_pct": 99.03
+      },
+      "S0226": {
+        "n_gt": 193,
+        "gt_concordance_pct": 86.53,
+        "al_concordance_pct": 93.01,
+        "pass_gate_pct": 73.58,
+        "pass_gt_concordance_pct": 92.96
+      },
+      "Sw72": {
+        "n_gt": 193,
+        "gt_concordance_pct": 92.75,
+        "al_concordance_pct": 95.85,
+        "pass_gate_pct": 40.41,
+        "pass_gt_concordance_pct": 97.44
+      },
+      "S0090": {
+        "n_gt": 193,
+        "gt_concordance_pct": 96.89,
+        "al_concordance_pct": 98.45,
+        "pass_gate_pct": 97.93,
+        "pass_gt_concordance_pct": 98.41
+      }
+    },
+    "cross_plate_anchors": {
+      "n_anchor_runs": 25,
+      "n_locus_calls": 25,
+      "genotype_repeatability_pct": 96.0,
+      "median_sizing_sd_bp": 0.1107,
+      "primary_allele_sd_bp": 0.0763,
+      "max_sizing_sd_bp": 0.14,
+      "median_range_bp": 0.3694
+    },
+    "throughput_benchmark": {
+      "n_traces_scored": 1518,
+      "n_locus_calls_scored": 4306,
+      "wall_sec": 35.65,
+      "traces_per_sec": 42.6,
+      "calls_per_sec": 120.8,
+      "peak_rss_mb": 257.7
+    }
+  },
+  "florida_turtles_colony": {
+    "n_individuals": 37,
+    "n_markers": 7,
+    "tier1_nominal": {
+      "n_genotypes": 259,
+      "genotype_concordance_pct": 33.59,
+      "allele_concordance_pct": 48.65
+    },
+    "tier2_mobility_offset": {
+      "n_genotypes": 259,
+      "genotype_concordance_pct": 64.09,
+      "allele_concordance_pct": 81.47,
+      "pass_gate_n": 147,
+      "pass_gate_pct": 56.76,
+      "pass_gate_genotype_concordance_pct": 84.35,
+      "pass_gate_allele_concordance_pct": 92.18,
+      "flagged_n": 112,
+      "flagged_genotype_concordance_pct": 37.5
+    },
+    "discordance_taxonomy": {
+      "Off-Bin / Residual Mobility Shift (OB)": 60,
+      "Allelic Dropout / Stutter-Suppressed Het": 22,
+      "Saturation / Spectral Pull-Up (SP/PU)": 8,
+      "Other Peak / Multi-Peak Ambiguity": 3
+    }
+  },
+  "poelchau_aflp": {
+    "n_trees_scored": 588,
+    "n_loci": 152,
+    "n_binary_calls": 89376,
+    "tp": 35148,
+    "tn": 36033,
+    "fp": 8644,
+    "fn": 9551,
+    "concordance_pct": 79.64,
+    "sensitivity_pct": 78.63,
+    "specificity_pct": 80.65,
+    "precision_pct": 80.26,
+    "f1_pct": 79.44,
+    "cohens_kappa": 0.5928,
+    "technical_replicates": {
+      "n_pairs": 39,
+      "n_binary_comparisons": 5928,
+      "binary_repeatability_pct": 73.6,
+      "mismatch_error_pct": 26.4,
+      "median_jaccard": 0.5833
+    }
+  },
+  "pooledpeaks": {
+    "n_files": 12,
+    "n_replicate_pairs": 6,
+    "n_matched_shared_peaks": 122,
+    "overall_replicate_median_abs_diff_bp": 0.0419,
+    "overall_replicate_sd_bp": 0.0964,
+    "run2012_3730_sd_bp": 0.1467,
+    "run2022_3200_sd_bp": 0.0488,
+    "pooled_shae10_allele_freq_pearson_r": 0.9999,
+    "pooled_shae10_allele_freq_mae": 0.0017,
+    "pooled_shae10_n_allele_points": 33
+  },
+  "sqlite_scalability": {
+    "scales": [
+      {
+        "n_samples": 1000,
+        "batch_added": 1000,
+        "batch_index_sec": 0.009,
+        "index_rate_per_sec": 112098.0,
+        "db_size_mb": 0.82,
+        "query_p50_ms": 0.09,
+        "query_p95_ms": 0.55
+      },
+      {
+        "n_samples": 10000,
+        "batch_added": 9000,
+        "batch_index_sec": 0.091,
+        "index_rate_per_sec": 98706.0,
+        "db_size_mb": 6.8,
+        "query_p50_ms": 0.6,
+        "query_p95_ms": 3.21
+      },
+      {
+        "n_samples": 50000,
+        "batch_added": 40000,
+        "batch_index_sec": 0.455,
+        "index_rate_per_sec": 87871.0,
+        "db_size_mb": 33.95,
+        "query_p50_ms": 2.69,
+        "query_p95_ms": 16.44
+      },
+      {
+        "n_samples": 100000,
+        "batch_added": 50000,
+        "batch_index_sec": 0.64,
+        "index_rate_per_sec": 78184.0,
+        "db_size_mb": 68.41,
+        "query_p50_ms": 5.26,
+        "query_p95_ms": 35.67
+      }
+    ]
+  },
+  "total_benchmark_wall_sec": 115.48
+}

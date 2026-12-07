@@ -7,8 +7,8 @@ import os
 import shutil
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QUndoStack
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -48,7 +48,15 @@ from .. import __version__
 from ..core.archive import Archive
 from ..core.mockdata import load_demo_project
 from ..core.project import ProjectAnalyser
-from ..core.tables import read_genotype_table, write_genotype_table
+from ..core.tables import (
+    build_binary_aflp_rows,
+    build_long_genotype_rows,
+    build_wide_genotype_rows,
+    format_tabular_text,
+    read_genotype_table,
+    write_genotype_table,
+    write_tabular_file,
+)
 from .archive_browser import ArchiveBrowser
 from .common import Worker, app_icon, app_pixmap, icon
 from .export_studio import ExportStudioDialog
@@ -232,6 +240,39 @@ class MultiSortDialog(QDialog):
         return out
 
 
+class SidebarWorkspaceCommand(QUndoCommand):
+    """Persistent Undo/Redo command for Projects sidebar organization and non-destructive removals."""
+
+    def __init__(
+        self,
+        win: "MainWindow",
+        before_snap: dict,
+        after_snap: dict,
+        label: str,
+        *,
+        delete_missing_on_redo: bool = False,
+        delete_missing_on_undo: bool = False,
+    ):
+        super().__init__(label)
+        self._win = win
+        self._before = before_snap
+        self._after = after_snap
+        self._del_redo = delete_missing_on_redo
+        self._del_undo = delete_missing_on_undo
+        self._first_redo = True
+
+    def redo(self):
+        if self._first_redo:
+            self._first_redo = False
+            return
+        self._win.ar.restore_project_workspace(self._after, delete_missing_projects=self._del_redo)
+        self._win._sync_active_project_after_sidebar_change()
+
+    def undo(self):
+        self._win.ar.restore_project_workspace(self._before, delete_missing_projects=self._del_undo)
+        self._win._sync_active_project_after_sidebar_change()
+
+
 class ProjectTreeWidget(QTreeWidget):
     """Draggable, folder-capable project organizer tree for the left sidebar."""
 
@@ -241,6 +282,8 @@ class ProjectTreeWidget(QTreeWidget):
     structureChanged = Signal()
     deleteRequested = Signal()
     renameRequested = Signal()
+    undoRequested = Signal()
+    redoRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -270,6 +313,12 @@ class ProjectTreeWidget(QTreeWidget):
         self.structureChanged.emit()
 
     def keyPressEvent(self, ev):
+        if ev.matches(QKeySequence.Undo):
+            self.undoRequested.emit()
+            return
+        if ev.matches(QKeySequence.Redo):
+            self.redoRequested.emit()
+            return
         if ev.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             if self.currentItem() is not None:
                 self.deleteRequested.emit()
@@ -312,6 +361,8 @@ class MainWindow(QMainWindow):
         self.an = ProjectAnalyser(archive)
         self.pid: Optional[int] = None
         self.undo = QUndoStack(self)
+        self.sidebar_undo = QUndoStack(self)
+        self._quick_export_filtered_only: bool = False
         self.plot_windows: List[PlotWindow] = []
         self.prefs: UiPreferences = current_preferences()
         self.setWindowIcon(app_icon())
@@ -344,6 +395,7 @@ class MainWindow(QMainWindow):
         f = mb.addMenu("&File")
         act(f, "New Project...", self.new_project, "Ctrl+N")
         act(f, "New Project Folder...", self.new_project_folder)
+        act(f, "Import Folder as Project(s)...", self.import_folder_as_projects)
         act(f, "Load Demo Project (Mock Data)", self.load_demo, "Ctrl+Shift+D", "plot")
         act(f, "Project Panels Filter...", self.configure_project_panels)
         act(f, "Rename Project...", self.rename_project)
@@ -359,7 +411,7 @@ class MainWindow(QMainWindow):
             f, "Export Analysis, Plots & Report...", lambda: self.open_export_studio(2), "Ctrl+P", "report"
         )
         act(f, "Export Plots Studio...", lambda: self.open_export_studio(0), None, "export")
-        self.a_export = act(f, "Quick Export Genotypes Table (.txt)...", self.export_table, "Ctrl+E")
+        self.a_export = act(f, "Quick Export Genotypes Table...", self.export_table, "Ctrl+E")
         act(f, "Export Original Sample Files (.fsa)...", self.export_fsa)
         f.addSeparator()
         act(f, "Change Archive Location...", self.change_archive)
@@ -572,22 +624,43 @@ class MainWindow(QMainWindow):
             b.clicked.connect(slot)
             return b
 
+        self.btn_proj_undo = _mini_btn("undo", "Undo Projects sidebar change (Cmd/Ctrl+Z while Projects tree is focused)", self.sidebar_undo.undo)
+        self.btn_proj_redo = _mini_btn("redo", "Redo Projects sidebar change (Cmd+Shift+Z / Ctrl+Y while Projects tree is focused)", self.sidebar_undo.redo)
+        self.btn_proj_undo.setEnabled(False)
+        self.btn_proj_redo.setEnabled(False)
+        self.sidebar_undo.canUndoChanged.connect(self.btn_proj_undo.setEnabled)
+        self.sidebar_undo.canRedoChanged.connect(self.btn_proj_redo.setEnabled)
         self.btn_proj_folder = _mini_btn("folder_add", "Create a new folder in the Projects organizer", self.new_project_folder)
         self.btn_proj_up = _mini_btn("up", "Move selected project or folder up", lambda: self.move_selected_project_item(-1))
         self.btn_proj_down = _mini_btn("down", "Move selected project or folder down", lambda: self.move_selected_project_item(1))
         self.btn_proj_del = _mini_btn(
             "trash",
-            "Remove selected project or folder from the viewer (never deletes .fsa files on disk)",
+            "Remove selected project or folder from the viewer (never deletes .fsa files on disk; undoable)",
             self.remove_selected_project_item,
         )
-        for mb_btn in (self.btn_proj_folder, self.btn_proj_up, self.btn_proj_down, self.btn_proj_del):
+        for mb_btn in (
+            self.btn_proj_undo,
+            self.btn_proj_redo,
+            self.btn_proj_folder,
+            self.btn_proj_up,
+            self.btn_proj_down,
+            self.btn_proj_del,
+        ):
             proj_hdr_row.addWidget(mb_btn)
         dl.addLayout(proj_hdr_row)
 
+        self.proj_filter = QLineEdit()
+        self.proj_filter.setPlaceholderText("Filter projects...")
+        self.proj_filter.setClearButtonEnabled(True)
+        self.proj_filter.setToolTip("Quickly filter projects and folders in the sidebar by name")
+        self.proj_filter.textChanged.connect(lambda _: self.refresh_projects())
+        dl.addWidget(self.proj_filter)
+
         self.proj_tree = ProjectTreeWidget()
         self.proj_tree.setToolTip(
-            "Organize projects into folders, drag-and-drop to move or reorder, "
-            "or right-click to rename or remove from the viewer (files on disk are never touched)."
+            "Organize local & server projects into folders, drag-and-drop to move or reorder, "
+            "undo/redo organization changes, or right-click to reveal/relink folders or remove from viewer "
+            "(original .fsa files on disk are never touched)."
         )
         self.proj_tree.itemClicked.connect(self._on_project_tree_clicked)
         self.proj_tree.itemDoubleClicked.connect(self._on_project_tree_dclicked)
@@ -597,12 +670,23 @@ class MainWindow(QMainWindow):
         self.proj_tree.customContextMenuRequested.connect(self._project_tree_context_menu)
         self.proj_tree.deleteRequested.connect(self.remove_selected_project_item)
         self.proj_tree.renameRequested.connect(self._rename_selected_tree_item)
+        self.proj_tree.undoRequested.connect(self.sidebar_undo.undo)
+        self.proj_tree.redoRequested.connect(self.sidebar_undo.redo)
         dl.addWidget(self.proj_tree, 1)
 
         btn_new = QPushButton("+  New Project")
         btn_new.setObjectName("PrimaryButton")
+        btn_new.setToolTip("Create a new empty project in the selected folder (Ctrl+N)")
         btn_new.clicked.connect(self.new_project)
         dl.addWidget(btn_new)
+
+        btn_imp_folder = QPushButton("Import Folder...")
+        btn_imp_folder.setToolTip(
+            "Import a local or network/server folder directly as a Project — "
+            "or import a parent folder of plate subfolders as a Project Folder with one Project per plate"
+        )
+        btn_imp_folder.clicked.connect(self.import_folder_as_projects)
+        dl.addWidget(btn_imp_folder)
 
         btn_demo = QPushButton("Load Demo Project")
         btn_demo.setToolTip(
@@ -749,6 +833,14 @@ class MainWindow(QMainWindow):
         self.btn_g_sort.clicked.connect(lambda: self.open_multi_sort(for_genotypes=True))
         fl.addWidget(self.btn_g_sort)
 
+        self.btn_g_export = QPushButton("Quick Export ▾")
+        self.btn_g_export.setToolTip(
+            "Fast one-click export of the genotype table as Long, Wide Matrix, or Binary 0/1 "
+            "in .txt/.tsv, .csv, .html, or directly to the clipboard without opening Export Studio"
+        )
+        self.btn_g_export.clicked.connect(self._show_quick_export_menu)
+        fl.addWidget(self.btn_g_export)
+
         gl.addLayout(fl)
         gl.addWidget(self.gv)
         self.tabs.addTab(gw, "Genotypes")
@@ -790,6 +882,8 @@ class MainWindow(QMainWindow):
         self.a_exp_tb.setIcon(icon("export"))
         self.a_export_studio.setIcon(icon("report"))
         if hasattr(self, "btn_proj_folder"):
+            self.btn_proj_undo.setIcon(icon("undo"))
+            self.btn_proj_redo.setIcon(icon("redo"))
             self.btn_proj_folder.setIcon(icon("folder_add"))
             self.btn_proj_up.setIcon(icon("up"))
             self.btn_proj_down.setIcon(icon("down"))
@@ -1173,16 +1267,61 @@ class MainWindow(QMainWindow):
         self._update_project_panels_btn()
 
     # -------------------------------------------------------- projects & folders
+    def _sync_active_project_after_sidebar_change(self):
+        """Reconcile active project view after a sidebar Undo/Redo or structural change."""
+        if self.pid is not None:
+            still_ok = self.ar.con.execute("SELECT 1 FROM projects WHERE id=?", (self.pid,)).fetchone()
+            if still_ok:
+                self.sm.load(self.pid)
+                self.refresh_genotypes()
+                self.refresh_projects()
+                self._update_title()
+                return
+        remaining = self.ar.projects()
+        if remaining:
+            self.open_project(int(remaining[0]["id"]))
+        else:
+            self.pid = None
+            self.ar.set_setting("last_project", None)
+            self.sm.load(None)
+            self.gm.load(None)
+            self.refresh_projects()
+            self._update_title()
+
+    def _record_sidebar_change(
+        self,
+        before_snap: dict,
+        label: str,
+        *,
+        include_after_project_ids: Optional[List[int]] = None,
+        delete_missing_on_redo: bool = False,
+        delete_missing_on_undo: bool = False,
+    ):
+        after_snap = self.ar.snapshot_project_workspace(include_project_ids=include_after_project_ids)
+        self.sidebar_undo.push(
+            SidebarWorkspaceCommand(
+                self,
+                before_snap,
+                after_snap,
+                label,
+                delete_missing_on_redo=delete_missing_on_redo,
+                delete_missing_on_undo=delete_missing_on_undo,
+            )
+        )
+
     def refresh_projects(self):
-        """Rebuild the hierarchical Projects sidebar tree from SQLite."""
+        """Rebuild the hierarchical Projects sidebar tree from SQLite with Local/Server/Offline cues."""
         self.proj_tree.blockSignals(True)
         try:
             self.proj_tree.clear()
             folders = list(self.ar.project_folders())
             projs = list(self.ar.projects())
+            flt = self.proj_filter.text().strip().lower() if hasattr(self, "proj_filter") else ""
 
             folder_ic = icon("folder")
             proj_ic = icon("plot")
+            srv_ic = icon("server")
+            off_ic = icon("offline")
 
             # Group children by parent_folder_id (None = root), merging folders and projects by sort_order
             children_by_parent: dict[Optional[int], List[Tuple[int, int, str, object]]] = {}
@@ -1194,21 +1333,35 @@ class MainWindow(QMainWindow):
                 children_by_parent.setdefault(pfid, []).append((int(p["sort_order"] or 0), 1, "project", p))
 
             valid_fids = {int(f["id"]) for f in folders}
-            # Any orphaned project/folder referencing a missing parent falls back to root
             for pfid in list(children_by_parent.keys()):
                 if pfid is not None and pfid not in valid_fids:
                     children_by_parent.setdefault(None, []).extend(children_by_parent.pop(pfid))
 
             selected_item: Optional[QTreeWidgetItem] = None
 
-            def _populate(parent_widget_or_item, parent_fid: Optional[int]):
+            def _subtree_matches(parent_fid: Optional[int]) -> bool:
+                if not flt:
+                    return True
+                for _, _, kind, row in children_by_parent.get(parent_fid, []):
+                    if flt in str(row["name"]).lower():
+                        return True
+                    if kind == "folder" and _subtree_matches(int(row["id"])):
+                        return True
+                return False
+
+            def _populate(parent_widget_or_item, parent_fid: Optional[int], force_show: bool = False):
                 nonlocal selected_item
                 entries = sorted(children_by_parent.get(parent_fid, []), key=lambda x: (x[0], x[1]))
                 for _ord, _tie, kind, row in entries:
+                    name_s = str(row["name"])
                     if kind == "folder":
-                        it = QTreeWidgetItem([str(row["name"])])
+                        fid = int(row["id"])
+                        self_match = not flt or force_show or (flt in name_s.lower())
+                        if not self_match and not _subtree_matches(fid):
+                            continue
+                        it = QTreeWidgetItem([name_s])
                         it.setData(0, ProjectTreeWidget.ROLE_KIND, "folder")
-                        it.setData(0, ProjectTreeWidget.ROLE_ID, int(row["id"]))
+                        it.setData(0, ProjectTreeWidget.ROLE_ID, fid)
                         it.setIcon(0, folder_ic)
                         it.setFlags(
                             Qt.ItemIsEnabled
@@ -1216,31 +1369,52 @@ class MainWindow(QMainWindow):
                             | Qt.ItemIsDragEnabled
                             | Qt.ItemIsDropEnabled
                         )
-                        it.setToolTip(0, f"Folder: {row['name']} (drag projects or subfolders here)")
+                        it.setToolTip(0, f"Folder: {name_s}\nDrag projects or subfolders here; right-click to manage.")
                         if parent_widget_or_item is self.proj_tree:
                             self.proj_tree.addTopLevelItem(it)
                         else:
                             parent_widget_or_item.addChild(it)
-                        _populate(it, int(row["id"]))
-                        it.setExpanded(bool(row["expanded"]))
+                        _populate(it, fid, force_show=self_match)
+                        it.setExpanded(True if flt else bool(row["expanded"]))
                     else:
-                        it = QTreeWidgetItem([f"{row['name']}   ({row['n']})"])
+                        if flt and not force_show and flt not in name_s.lower():
+                            continue
+                        pid_v = int(row["id"])
+                        src_info = self.ar.project_source_info(pid_v)
+                        loc = src_info["location"]
+                        is_offline = bool(src_info["offline"])
+                        loc_tag = {"server": "Server", "mixed": "Local + Server", "local": "Local"}.get(loc, "Empty")
+                        label = f"{name_s}   ({row['n']})"
+                        if is_offline:
+                            label += "  [offline]"
+                        it = QTreeWidgetItem([label])
                         it.setData(0, ProjectTreeWidget.ROLE_KIND, "project")
-                        it.setData(0, ProjectTreeWidget.ROLE_ID, int(row["id"]))
-                        it.setIcon(0, proj_ic)
+                        it.setData(0, ProjectTreeWidget.ROLE_ID, pid_v)
+                        it.setIcon(0, off_ic if is_offline else (srv_ic if loc in ("server", "mixed") else proj_ic))
                         it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
-                        it.setToolTip(0, f"Project: {row['name']}\nSamples: {row['n']}\nLast modified: {row['modified']}")
+                        tip_lines = [
+                            f"Project: {name_s}",
+                            f"Samples: {row['n']}  ·  Source: {loc_tag}",
+                        ]
+                        if src_info["common_dir"]:
+                            tip_lines.append(f"Folder: {src_info['common_dir']}")
+                        if is_offline:
+                            tip_lines.append(
+                                f"Offline/Unreachable: {src_info['n_missing']} of {src_info['n_total']} trace file(s) not currently mounted "
+                                "(tables remain readable; mount drive or right-click → Relink Source Folder)."
+                            )
+                        tip_lines.append(f"Last modified: {row['modified']}")
+                        it.setToolTip(0, "\n".join(tip_lines))
                         if parent_widget_or_item is self.proj_tree:
                             self.proj_tree.addTopLevelItem(it)
                         else:
                             parent_widget_or_item.addChild(it)
-                        if int(row["id"]) == self.pid:
+                        if pid_v == self.pid:
                             selected_item = it
 
             _populate(self.proj_tree, None)
 
             if selected_item is not None:
-                # Ensure ancestor folders are expanded so the active project is visible
                 par = selected_item.parent()
                 while par is not None:
                     par.setExpanded(True)
@@ -1271,8 +1445,9 @@ class MainWindow(QMainWindow):
             if fid is not None:
                 self.ar.set_folder_expanded(int(fid), expanded)
 
-    def _persist_project_tree_structure(self):
-        """Walk the Projects tree after drag-and-drop or reordering and save hierarchy + sort_order."""
+    def _persist_project_tree_structure(self, label: str = "Reorder Projects"):
+        """Walk the Projects tree after drag-and-drop or reordering, save to SQLite, and record Undo."""
+        before = self.ar.snapshot_project_workspace()
 
         def _walk(parent_item: Optional[QTreeWidgetItem], parent_fid: Optional[int]):
             count = self.proj_tree.topLevelItemCount() if parent_item is None else parent_item.childCount()
@@ -1289,6 +1464,7 @@ class MainWindow(QMainWindow):
                     _walk(ch, int(ch.data(0, ProjectTreeWidget.ROLE_ID)))
 
         _walk(None, None)
+        self._record_sidebar_change(before, label)
 
     def _selected_folder_context(self) -> Optional[int]:
         """Return the folder ID of the currently selected folder (or parent folder of selected project)."""
@@ -1311,7 +1487,9 @@ class MainWindow(QMainWindow):
                 parent_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
         name, ok = QInputDialog.getText(self, "New Project Folder", "Folder name:")
         if ok and name.strip():
+            before = self.ar.snapshot_project_workspace()
             fid = self.ar.create_project_folder(name.strip(), parent_id=parent_id)
+            self._record_sidebar_change(before, f"Create Folder '{name.strip()}'")
             self.refresh_projects()
             self._select_tree_item("folder", fid)
 
@@ -1355,7 +1533,19 @@ class MainWindow(QMainWindow):
             taken = par.takeChild(idx)
             par.insertChild(new_idx, taken)
             self.proj_tree.setCurrentItem(taken)
-        self._persist_project_tree_structure()
+        self._persist_project_tree_structure("Move Up" if delta < 0 else "Move Down")
+        self._select_tree_item(kind, item_id)
+
+    def _move_item_to_folder(self, kind: str, item_id: int, target_fid: Optional[int]):
+        before = self.ar.snapshot_project_workspace()
+        if kind == "folder":
+            self.ar.move_project_folder(item_id, target_fid)
+            lbl = "Move Folder"
+        else:
+            self.ar.move_project(item_id, target_fid)
+            lbl = "Move Project"
+        self._record_sidebar_change(before, lbl)
+        self.refresh_projects()
         self._select_tree_item(kind, item_id)
 
     def _rename_selected_tree_item(self):
@@ -1373,8 +1563,10 @@ class MainWindow(QMainWindow):
         r = self.ar.con.execute("SELECT name FROM project_folders WHERE id=?", (folder_id,)).fetchone()
         cur_name = r["name"] if r else ""
         name, ok = QInputDialog.getText(self, "Rename Folder", "New folder name:", text=cur_name)
-        if ok and name.strip():
+        if ok and name.strip() and name.strip() != cur_name:
+            before = self.ar.snapshot_project_workspace()
             self.ar.rename_project_folder(folder_id, name.strip())
+            self._record_sidebar_change(before, f"Rename Folder '{cur_name}'")
             self.refresh_projects()
             self._select_tree_item("folder", folder_id)
 
@@ -1391,6 +1583,19 @@ class MainWindow(QMainWindow):
         else:
             self.delete_project(item_id)
 
+    def _collect_subtree_project_ids(self, folder_id: int) -> List[int]:
+        to_visit = [folder_id]
+        fids: List[int] = []
+        while to_visit:
+            fid = to_visit.pop()
+            fids.append(fid)
+            for k in self.ar.con.execute("SELECT id FROM project_folders WHERE parent_id=?", (fid,)):
+                to_visit.append(int(k["id"]))
+        if not fids:
+            return []
+        ph = ",".join("?" for _ in fids)
+        return [int(r["id"]) for r in self.ar.con.execute(f"SELECT id FROM projects WHERE folder_id IN ({ph})", fids)]
+
     def delete_project_folder(self, folder_id: int):
         r = self.ar.con.execute("SELECT name FROM project_folders WHERE id=?", (folder_id,)).fetchone()
         if not r:
@@ -1405,21 +1610,24 @@ class MainWindow(QMainWindow):
                 self,
                 "Remove Folder from Viewer",
                 f"Remove empty folder <b>{fname}</b> from the Projects panel?<br><br>"
-                "<i>No files on disk (Finder / Explorer) are affected.</i>",
+                "<i>No files on disk (Finder / Explorer) are affected. You can undo this with Cmd/Ctrl+Z.</i>",
             )
             if ans == QMessageBox.Yes:
+                before = self.ar.snapshot_project_workspace()
                 self.ar.delete_project_folder(folder_id, remove_projects=False)
+                self._record_sidebar_change(before, f"Remove Folder '{fname}'")
                 self.refresh_projects()
             return
 
         dlg = QDialog(self)
         dlg.setWindowTitle("Remove Folder from Viewer")
-        dlg.setMinimumWidth(440)
+        dlg.setMinimumWidth(450)
         lay = QVBoxLayout(dlg)
         lay.setSpacing(10)
         lbl = QLabel(
             f"Folder <b>{fname}</b> contains projects or subfolders.<br><br>"
-            "<b>Your original <code>.fsa</code> / <code>.hid</code> files in Finder / Explorer will NEVER be deleted or modified.</b><br><br>"
+            "<b>Your original <code>.fsa</code> / <code>.hid</code> files in Finder / Explorer will NEVER be deleted or modified.</b><br>"
+            "<i>This action can also be undone in the Projects sidebar.</i><br><br>"
             "Choose how to remove this folder from FragmentMapper:"
         )
         lbl.setWordWrap(True)
@@ -1441,11 +1649,186 @@ class MainWindow(QMainWindow):
 
         if dlg.exec() != QDialog.Accepted or not choice["mode"]:
             return
-        removed_pids = self.ar.delete_project_folder(folder_id, remove_projects=(choice["mode"] == "all"))
+        remove_all = choice["mode"] == "all"
+        sub_pids = self._collect_subtree_project_ids(folder_id) if remove_all else []
+        before = self.ar.snapshot_project_workspace(include_project_ids=sub_pids)
+        removed_pids = self.ar.delete_project_folder(folder_id, remove_projects=remove_all)
+        self._record_sidebar_change(
+            before,
+            f"Remove Folder '{fname}'",
+            delete_missing_on_redo=remove_all,
+        )
         if self.pid in removed_pids:
             self._clear_or_switch_after_project_delete()
         else:
             self.refresh_projects()
+
+    def import_folder_as_projects(self, target_folder_id: Optional[int] = None):
+        """Import a local or server directory directly as a Project (or Folder of Plate Projects)."""
+        if isinstance(target_folder_id, bool):
+            target_folder_id = None
+        if target_folder_id is None:
+            target_folder_id = self._selected_folder_context()
+        d = QFileDialog.getExistingDirectory(self, "Import Local or Server Folder as Project(s)")
+        if not d:
+            return
+        base_name = os.path.basename(os.path.normpath(d)) or "Imported_Folder"
+
+        # Inspect direct .fsa/.hid vs immediate subfolders containing .fsa/.hid
+        direct_files = [
+            os.path.join(d, fn)
+            for fn in sorted(os.listdir(d))
+            if os.path.isfile(os.path.join(d, fn)) and fn.lower().endswith((".fsa", ".hid"))
+        ]
+        sub_plates: List[Tuple[str, List[str]]] = []
+        for entry in sorted(os.listdir(d)):
+            sub_p = os.path.join(d, entry)
+            if not os.path.isdir(sub_p):
+                continue
+            found: List[str] = []
+            for r, _, files in os.walk(sub_p):
+                for fn in sorted(files):
+                    if fn.lower().endswith((".fsa", ".hid")):
+                        found.append(os.path.join(r, fn))
+            if found:
+                sub_plates.append((entry, found))
+
+        all_files = list(direct_files)
+        for _, flist in sub_plates:
+            all_files.extend(flist)
+        if not all_files:
+            QMessageBox.information(self, "Import Folder", f"No <code>.fsa</code> or <code>.hid</code> files were found inside:<br>{d}")
+            return
+
+        split_mode = False
+        if len(sub_plates) >= 2:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Import Folder Layout")
+            dlg.setMinimumWidth(440)
+            lay = QVBoxLayout(dlg)
+            lay.setSpacing(10)
+            lbl = QLabel(
+                f"Folder <b>{base_name}</b> contains <b>{len(sub_plates)} subfolders</b> with "
+                f"<b>{len(all_files)}</b> total trace files.<br><br>"
+                "How would you like to organize them in the Projects sidebar?<br>"
+                "<i>(Original files stay strictly read-only in their current location.)</i>"
+            )
+            lbl.setWordWrap(True)
+            lay.addWidget(lbl)
+            row = QHBoxLayout()
+            b_split = QPushButton(f"Project Folder ({len(sub_plates)} Sub-Projects)")
+            b_split.setObjectName("PrimaryButton")
+            b_one = QPushButton("Single Combined Project")
+            b_can = QPushButton("Cancel")
+            picked = {"mode": None}
+            b_split.clicked.connect(lambda: (picked.update(mode="split"), dlg.accept()))
+            b_one.clicked.connect(lambda: (picked.update(mode="one"), dlg.accept()))
+            b_can.clicked.connect(dlg.reject)
+            row.addWidget(b_split)
+            row.addWidget(b_one)
+            row.addWidget(b_can)
+            lay.addLayout(row)
+            if dlg.exec() != QDialog.Accepted or not picked["mode"]:
+                return
+            split_mode = picked["mode"] == "split"
+
+        def _unique_proj_name(desired: str) -> str:
+            existing = {r["name"] for r in self.ar.projects()}
+            if desired not in existing:
+                return desired
+            k = 2
+            while f"{desired}_{k}" in existing:
+                k += 1
+            return f"{desired}_{k}"
+
+        p_def, s_def, m_def = self._defaults()
+        before = self.ar.snapshot_project_workspace()
+        created_pids: List[int] = []
+
+        if split_mode:
+            new_fid = self.ar.create_project_folder(base_name, parent_id=target_folder_id)
+            groups: List[Tuple[str, List[str]]] = []
+            if direct_files:
+                groups.append((f"{base_name}_Root", direct_files))
+            groups.extend(sub_plates)
+            for gname, gfiles in groups:
+                pid_new = self.ar.create_project(_unique_proj_name(gname), folder_id=new_fid)
+                sids = []
+                for fp in gfiles:
+                    sid, _ = self.ar.add_file(fp)
+                    if sid is not None:
+                        sids.append(sid)
+                if sids:
+                    self.ar.add_to_project(pid_new, sids, p_def, s_def, m_def)
+                created_pids.append(pid_new)
+        else:
+            pid_new = self.ar.create_project(_unique_proj_name(base_name), folder_id=target_folder_id)
+            sids = []
+            for fp in all_files:
+                sid, _ = self.ar.add_file(fp)
+                if sid is not None:
+                    sids.append(sid)
+            if sids:
+                self.ar.add_to_project(pid_new, sids, p_def, s_def, m_def)
+            created_pids.append(pid_new)
+
+        self._record_sidebar_change(
+            before,
+            f"Import Folder '{base_name}'",
+            include_after_project_ids=created_pids,
+            delete_missing_on_undo=True,
+        )
+        if created_pids:
+            self.open_project(created_pids[0])
+        else:
+            self.refresh_projects()
+
+    def reveal_project_folder(self, pid: int):
+        """Open the source directory holding this project's raw traces in Finder / Explorer."""
+        info = self.ar.project_source_info(pid)
+        cdir = info.get("common_dir") or ""
+        if not cdir or not os.path.exists(cdir):
+            QMessageBox.information(
+                self,
+                "Source Folder Not Mounted",
+                f"The source folder is not currently reachable:\n{cdir or '(no samples in project)'}\n\n"
+                "Mount the network/server drive or right-click → Relink Source Folder...",
+            )
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(cdir))
+
+    def relink_project_folder(self, pid: int):
+        """Relink a moved or remounted local/server folder for project *pid* without losing calls/edits."""
+        new_dir = QFileDialog.getExistingDirectory(self, "Select New Local or Server Folder Containing .fsa/.hid Files")
+        if not new_dir:
+            return
+        res = self.ar.relink_project_folder(pid, new_dir)
+        self.refresh_projects()
+        if pid == self.pid:
+            self.sm.load(self.pid)
+        QMessageBox.information(
+            self,
+            "Source Folder Relinked",
+            f"Relink complete:\n• Relinked: {res['matched']}\n• Already valid: {res['unchanged']}\n"
+            f"• Still missing: {res['missing']}\n\nAll sizing, allele calls, and manual edits were preserved.",
+        )
+
+    def copy_project_traces_locally(self, pid: int):
+        """Copy a server-backed project's .fsa/.hid files locally for offline work (originals untouched)."""
+        dest = QFileDialog.getExistingDirectory(self, "Choose Local Destination Folder for Offline Trace Copies")
+        if not dest:
+            return
+        res = self.ar.copy_project_traces_locally(pid, dest)
+        self.refresh_projects()
+        if pid == self.pid:
+            self.sm.load(self.pid)
+        QMessageBox.information(
+            self,
+            "Offline Local Copy Complete",
+            f"Copied {res['copied']} trace file(s) to:\n{dest}\n"
+            f"(Skipped already local/existing: {res['skipped']}, Unreachable: {res['missing']})\n\n"
+            "Original files on the source drive were left untouched.",
+        )
 
     def _project_tree_context_menu(self, pos: QPoint):
         it = self.proj_tree.itemAt(pos)
@@ -1453,6 +1836,13 @@ class MainWindow(QMainWindow):
         if it is None:
             menu.addAction("New Project...", lambda: self.new_project(folder_id=None))
             menu.addAction("New Folder...", lambda: self.new_project_folder(parent_id=None))
+            menu.addAction("Import Folder as Project(s)...", lambda: self.import_folder_as_projects(target_folder_id=None))
+            if self.sidebar_undo.canUndo() or self.sidebar_undo.canRedo():
+                menu.addSeparator()
+                if self.sidebar_undo.canUndo():
+                    menu.addAction(f"Undo {self.sidebar_undo.undoText()}", self.sidebar_undo.undo)
+                if self.sidebar_undo.canRedo():
+                    menu.addAction(f"Redo {self.sidebar_undo.redoText()}", self.sidebar_undo.redo)
             menu.exec(self.proj_tree.viewport().mapToGlobal(pos))
             return
 
@@ -1462,22 +1852,20 @@ class MainWindow(QMainWindow):
 
         if kind == "folder":
             menu.addAction("New Project in Folder...", lambda: self.new_project(folder_id=item_id))
+            menu.addAction("Import Folder Here...", lambda: self.import_folder_as_projects(target_folder_id=item_id))
             menu.addAction("New Subfolder...", lambda: self.new_project_folder(parent_id=item_id))
             menu.addSeparator()
             menu.addAction("Rename Folder...", lambda: self.rename_project_folder(item_id))
             menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
             menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
             mv_menu = menu.addMenu("Move Folder To")
-            mv_menu.addAction("(Top Level)", lambda: (self.ar.move_project_folder(item_id, None), self.refresh_projects()))
+            mv_menu.addAction("(Top Level)", lambda: self._move_item_to_folder("folder", item_id, None))
             for f in self.ar.project_folders():
                 fid = int(f["id"])
                 if fid != item_id and not self.ar._is_folder_descendant(fid, item_id):
                     mv_menu.addAction(
                         str(f["name"]),
-                        lambda _=False, target_fid=fid: (
-                            self.ar.move_project_folder(item_id, target_fid),
-                            self.refresh_projects(),
-                        ),
+                        lambda _=False, target_fid=fid: self._move_item_to_folder("folder", item_id, target_fid),
                     )
             menu.addSeparator()
             menu.addAction("Remove Folder from Viewer...", lambda: self.delete_project_folder(item_id))
@@ -1488,18 +1876,26 @@ class MainWindow(QMainWindow):
             menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
             menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
             mv_menu = menu.addMenu("Move to Folder")
-            mv_menu.addAction("(Top Level)", lambda: (self.ar.move_project(item_id, None), self.refresh_projects()))
+            mv_menu.addAction("(Top Level)", lambda: self._move_item_to_folder("project", item_id, None))
             for f in self.ar.project_folders():
                 fid = int(f["id"])
                 mv_menu.addAction(
                     str(f["name"]),
-                    lambda _=False, target_fid=fid: (
-                        self.ar.move_project(item_id, target_fid),
-                        self.refresh_projects(),
-                    ),
+                    lambda _=False, target_fid=fid: self._move_item_to_folder("project", item_id, target_fid),
                 )
             menu.addSeparator()
+            menu.addAction("Reveal Source Folder in Finder / Explorer", lambda: self.reveal_project_folder(item_id))
+            menu.addAction("Relink Source Folder...", lambda: self.relink_project_folder(item_id))
+            menu.addAction("Copy Traces Locally (Offline Copy)...", lambda: self.copy_project_traces_locally(item_id))
+            menu.addSeparator()
             menu.addAction("Remove Project from Viewer...", lambda: self.delete_project(item_id))
+
+        if self.sidebar_undo.canUndo() or self.sidebar_undo.canRedo():
+            menu.addSeparator()
+            if self.sidebar_undo.canUndo():
+                menu.addAction(f"Undo {self.sidebar_undo.undoText()}", self.sidebar_undo.undo)
+            if self.sidebar_undo.canRedo():
+                menu.addAction(f"Redo {self.sidebar_undo.redoText()}", self.sidebar_undo.redo)
 
         menu.exec(self.proj_tree.viewport().mapToGlobal(pos))
 
@@ -1522,11 +1918,18 @@ class MainWindow(QMainWindow):
             folder_id = self._selected_folder_context()
         name, ok = QInputDialog.getText(self, "New Project", "Project name:")
         if ok and name.strip():
+            before = self.ar.snapshot_project_workspace()
             try:
                 pid = self.ar.create_project(name.strip(), folder_id=folder_id)
             except Exception as e:
                 QMessageBox.warning(self, "New Project", str(e))
                 return
+            self._record_sidebar_change(
+                before,
+                f"Create Project '{name.strip()}'",
+                include_after_project_ids=[pid],
+                delete_missing_on_undo=True,
+            )
             self.open_project(pid)
 
     def load_demo(self):
@@ -1560,12 +1963,14 @@ class MainWindow(QMainWindow):
         r = self.ar.con.execute("SELECT name FROM projects WHERE id=?", (pid,)).fetchone()
         cur_name = r["name"] if r else ""
         name, ok = QInputDialog.getText(self, "Rename Project", "New name:", text=cur_name)
-        if ok and name.strip():
+        if ok and name.strip() and name.strip() != cur_name:
+            before = self.ar.snapshot_project_workspace()
             try:
                 self.ar.rename_project(pid, name.strip())
             except Exception as e:
                 QMessageBox.warning(self, "Rename Project", str(e))
                 return
+            self._record_sidebar_change(before, f"Rename Project '{cur_name}'")
             self.refresh_projects()
             self._update_title()
 
@@ -1591,13 +1996,14 @@ class MainWindow(QMainWindow):
 
         dlg = QDialog(self)
         dlg.setWindowTitle("Remove Project from Viewer")
-        dlg.setMinimumWidth(440)
+        dlg.setMinimumWidth(450)
         lay = QVBoxLayout(dlg)
         lay.setSpacing(10)
         lbl = QLabel(
             f"Remove project <b>{pname}</b> from FragmentMapper?<br><br>"
             "<b>Your original <code>.fsa</code> / <code>.hid</code> files in Finder / Explorer will NOT be deleted or modified.</b><br>"
-            "Only the project view and its scoring/edit records inside FragmentMapper's workspace are removed."
+            "Only the project view and its scoring/edit records inside FragmentMapper's workspace are removed "
+            "(and you can undo this immediately with Cmd/Ctrl+Z in the Projects sidebar)."
         )
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
@@ -1616,7 +2022,9 @@ class MainWindow(QMainWindow):
 
         if dlg.exec() == QDialog.Accepted:
             was_active = pid == self.pid
+            before = self.ar.snapshot_project_workspace(include_project_ids=[pid])
             self.ar.delete_project(pid, purge_unreferenced_samples=chk_purge.isChecked())
+            self._record_sidebar_change(before, f"Remove Project '{pname}'", delete_missing_on_redo=True)
             if was_active:
                 self._clear_or_switch_after_project_delete()
             else:
@@ -1951,22 +2359,158 @@ class MainWindow(QMainWindow):
             "Calls are matched automatically by Sample File or Sample Name and compared in the 'Historical' column.",
         )
 
-    def export_table(self):
-        if not self._need_project():
-            return
-        f, _ = QFileDialog.getSaveFileName(
-            self, "Export Genotypes Table", "genotypes.txt", "Tab-Delimited Text (*.txt)"
-        )
-        if not f:
-            return
-        rows = []
+    def _collect_genotype_export_rows(self, filtered_only: bool = False) -> Tuple[List[dict], List[dict]]:
+        """Return ``(sample_rows, call_rows)`` for the active project (optionally filtered to visible Genotypes rows)."""
+        all_samples = [dict(r) for r in self.ar.project_samples(self.pid)]
+        for r in all_samples:
+            sj = r.get("sizing_json")
+            if sj:
+                try:
+                    r["sq"] = json.loads(sj).get("sq")
+                except Exception:
+                    r["sq"] = None
+            else:
+                r["sq"] = None
+
+        all_calls: List[dict] = []
         for r in self.ar.project_calls(self.pid):
             d = dict(r)
             d.update(json.loads(r["call_json"]))
             d["panel"] = r["panel"]
-            rows.append(d)
-        n = write_genotype_table(rows, f, self._current_ploidy_cols())
-        self.statusBar().showMessage(f"Exported {n:,} genotype rows to {f}", 10000)
+            all_calls.append(d)
+
+        if not filtered_only:
+            return all_samples, all_calls
+
+        visible_keys = set()
+        visible_sids = set()
+        for row_i in range(self.gp.rowCount()):
+            src_row = self.gp.mapToSource(self.gp.index(row_i, 0)).row()
+            if 0 <= src_row < len(self.gm.rows):
+                gr = self.gm.rows[src_row]
+                visible_keys.add((int(gr["sample_id"]), str(gr["marker"])))
+                visible_sids.add(int(gr["sample_id"]))
+        filt_calls = [c for c in all_calls if (int(c["sample_id"]), str(c["marker"])) in visible_keys]
+        filt_samples = [s for s in all_samples if int(s["sample_id"]) in visible_sids]
+        return filt_samples, filt_calls
+
+    def build_quick_export_matrix(
+        self,
+        shape: str = "long",
+        *,
+        filtered_only: bool = False,
+        missing: str = "",
+    ) -> Tuple[List[str], List[List[str]]]:
+        """Build ``(headers, rows)`` in ``long``, ``wide``, or ``binary`` shape for fast export."""
+        samples, calls = self._collect_genotype_export_rows(filtered_only=filtered_only)
+        ploidy = self._current_ploidy_cols()
+        if shape == "wide":
+            return build_wide_genotype_rows(samples, calls, n_alleles=ploidy, missing=missing)
+        if shape == "binary":
+            return build_binary_aflp_rows(samples, calls, panels_db=self.ar.panels())
+        return build_long_genotype_rows(calls, n_alleles=ploidy, missing=missing)
+
+    def quick_export_genotypes(
+        self,
+        shape: str = "long",
+        fmt: str = "tsv",
+        *,
+        path: Optional[str] = None,
+        filtered_only: Optional[bool] = None,
+    ) -> int:
+        """One-click genotype export to .txt/.tsv, .csv, .html, or clipboard without Export Studio."""
+        if not self._need_project():
+            return 0
+        use_filt = self._quick_export_filtered_only if filtered_only is None else bool(filtered_only)
+        headers, rows = self.build_quick_export_matrix(shape, filtered_only=use_filt)
+
+        if fmt == "clipboard":
+            QApplication.clipboard().setText(format_tabular_text(headers, rows, delimiter="\t"))
+            self.statusBar().showMessage(f"Copied {len(rows):,} {shape} genotype row(s) to clipboard.", 6000)
+            return len(rows)
+
+        if path is None:
+            ext_map = {
+                "tsv": ("genotypes.txt", "Tab-Delimited Text (*.txt *.tsv)"),
+                "csv": ("genotypes.csv", "Comma-Separated Values (*.csv)"),
+                "html": ("genotypes.html", "Styled HTML Table (*.html)"),
+            }
+            base, flt_str = ext_map.get(fmt, ("genotypes.txt", "Tab-Delimited Text (*.txt *.tsv)"))
+            prefix = {"long": "genotypes_long", "wide": "genotypes_wide", "binary": "genotypes_aflp_01"}.get(shape, "genotypes")
+            default_name = prefix + os.path.splitext(base)[1]
+            path, _ = QFileDialog.getSaveFileName(self, "Quick Export Genotypes", default_name, flt_str)
+            if not path:
+                return 0
+
+        n = write_tabular_file(headers, rows, path, fmt=fmt, title=f"FragmentMapper Genotypes ({shape.title()})")
+        self.statusBar().showMessage(f"Exported {n:,} genotype row(s) ({shape}, {fmt.upper()}) to {path}", 10000)
+        return n
+
+    def _show_quick_export_menu(self):
+        if not self._need_project():
+            return
+        menu = QMenu(self)
+
+        a_filt = QAction("Export currently filtered rows only", menu)
+        a_filt.setCheckable(True)
+        a_filt.setChecked(self._quick_export_filtered_only)
+        a_filt.toggled.connect(lambda on: setattr(self, "_quick_export_filtered_only", bool(on)))
+        menu.addAction(a_filt)
+        menu.addSeparator()
+
+        m_long = menu.addMenu("Long Format (Sample × Marker)")
+        m_long.addAction("Tab-Delimited (.txt / .tsv)...", lambda: self.quick_export_genotypes("long", "tsv"))
+        m_long.addAction("CSV (.csv)...", lambda: self.quick_export_genotypes("long", "csv"))
+        m_long.addAction("HTML Table (.html)...", lambda: self.quick_export_genotypes("long", "html"))
+        m_long.addSeparator()
+        m_long.addAction("Copy Long Table to Clipboard", lambda: self.quick_export_genotypes("long", "clipboard"))
+
+        m_wide = menu.addMenu("Wide Matrix (Sample × Marker Columns)")
+        m_wide.addAction("Tab-Delimited (.txt / .tsv)...", lambda: self.quick_export_genotypes("wide", "tsv"))
+        m_wide.addAction("CSV (.csv)...", lambda: self.quick_export_genotypes("wide", "csv"))
+        m_wide.addAction("HTML Table (.html)...", lambda: self.quick_export_genotypes("wide", "html"))
+        m_wide.addSeparator()
+        m_wide.addAction("Copy Wide Matrix to Clipboard", lambda: self.quick_export_genotypes("wide", "clipboard"))
+
+        m_bin = menu.addMenu("Binary 0/1 Matrix (AFLP Presence–Absence)")
+        m_bin.addAction("Tab-Delimited (.txt / .tsv)...", lambda: self.quick_export_genotypes("binary", "tsv"))
+        m_bin.addAction("CSV (.csv)...", lambda: self.quick_export_genotypes("binary", "csv"))
+        m_bin.addSeparator()
+        m_bin.addAction("Copy Binary 0/1 Matrix to Clipboard", lambda: self.quick_export_genotypes("binary", "clipboard"))
+
+        menu.addSeparator()
+        menu.addAction("Open Full Export && Print Studio...", lambda: self.open_export_studio(1))
+        menu.exec(self.btn_g_export.mapToGlobal(QPoint(0, self.btn_g_export.height())))
+
+    def export_table(self):
+        if not self._need_project():
+            return
+        filters = ";;".join(
+            [
+                "Tab-Delimited Long (*.txt *.tsv)",
+                "CSV Long (*.csv)",
+                "Tab-Delimited Wide Matrix (*.txt *.tsv)",
+                "CSV Wide Matrix (*.csv)",
+                "Binary 0/1 AFLP Matrix (*.csv)",
+                "Styled HTML Table (*.html)",
+            ]
+        )
+        f, chosen = QFileDialog.getSaveFileName(self, "Quick Export Genotypes Table", "genotypes.txt", filters)
+        if not f:
+            return
+        fl = f.lower()
+        if "Binary" in chosen:
+            shape, fmt = "binary", ("tsv" if fl.endswith((".txt", ".tsv")) else "csv")
+        elif "Wide" in chosen:
+            shape = "wide"
+            fmt = "csv" if ("CSV" in chosen or fl.endswith(".csv")) else ("html" if fl.endswith(".html") else "tsv")
+        elif "HTML" in chosen or fl.endswith(".html"):
+            shape, fmt = "long", "html"
+        elif "CSV" in chosen or fl.endswith(".csv"):
+            shape, fmt = "long", "csv"
+        else:
+            shape, fmt = "long", "tsv"
+        self.quick_export_genotypes(shape, fmt, path=f, filtered_only=False)
 
     def export_fsa(self):
         rows = self._selected_sample_rows() or self.sm.rows

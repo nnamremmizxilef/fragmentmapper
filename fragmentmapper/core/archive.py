@@ -16,7 +16,7 @@ import shutil
 import sqlite3
 import threading
 from collections import OrderedDict
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS samples (
 CREATE INDEX IF NOT EXISTS ix_samples_name ON samples(sample_name);
 CREATE INDEX IF NOT EXISTS ix_samples_file ON samples(file_name);
 CREATE INDEX IF NOT EXISTS ix_samples_run ON samples(run_start);
+CREATE INDEX IF NOT EXISTS ix_samples_run_name ON samples(run_name);
+CREATE INDEX IF NOT EXISTS ix_samples_sort ON samples(run_start DESC, file_name);
 CREATE TABLE IF NOT EXISTS project_folders (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, parent_id INTEGER DEFAULT NULL,
     sort_order INTEGER DEFAULT 0, expanded INTEGER DEFAULT 1
@@ -54,12 +56,16 @@ CREATE TABLE IF NOT EXISTS project_samples (
     sizing_json TEXT, reviewed INTEGER DEFAULT 0,
     PRIMARY KEY (project_id, sample_id)
 );
+CREATE INDEX IF NOT EXISTS ix_project_samples_sample ON project_samples(sample_id);
 CREATE TABLE IF NOT EXISTS calls (
     project_id INTEGER, sample_id INTEGER, marker TEXT, panel TEXT, dye TEXT,
     alleles TEXT, gq REAL, flags TEXT, edited INTEGER DEFAULT 0, comment TEXT DEFAULT '',
     call_json TEXT, PRIMARY KEY (project_id, sample_id, marker)
 );
 CREATE INDEX IF NOT EXISTS ix_calls_marker ON calls(marker, alleles);
+CREATE INDEX IF NOT EXISTS ix_calls_sample ON calls(sample_id);
+CREATE INDEX IF NOT EXISTS ix_calls_marker_sample ON calls(marker, sample_id);
+CREATE INDEX IF NOT EXISTS ix_calls_gq ON calls(gq, sample_id);
 CREATE TABLE IF NOT EXISTS edits (
     id INTEGER PRIMARY KEY, ts TEXT, user TEXT, project_id INTEGER, sample_id INTEGER,
     marker TEXT, action TEXT, before TEXT, after TEXT
@@ -564,6 +570,219 @@ class Archive:
                 self.con.execute(
                     "DELETE FROM samples WHERE id NOT IN (SELECT DISTINCT sample_id FROM project_samples)"
                 )
+
+    def snapshot_project_workspace(self, include_project_ids: Optional[Sequence[int]] = None) -> dict:
+        """Capture lightweight folder/project hierarchy (plus full rows for specified projects) for Undo/Redo."""
+        snap: dict = {
+            "folders": [dict(r) for r in self.con.execute("SELECT * FROM project_folders ORDER BY id")],
+            "projects_meta": [
+                dict(r)
+                for r in self.con.execute(
+                    "SELECT id, name, folder_id, sort_order FROM projects ORDER BY id"
+                )
+            ],
+            "full_projects": {},
+        }
+        if include_project_ids:
+            for pid in set(int(x) for x in include_project_ids):
+                prow = self.con.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+                if not prow:
+                    continue
+                snap["full_projects"][pid] = {
+                    "project": dict(prow),
+                    "project_samples": [
+                        dict(r) for r in self.con.execute("SELECT * FROM project_samples WHERE project_id=?", (pid,))
+                    ],
+                    "calls": [dict(r) for r in self.con.execute("SELECT * FROM calls WHERE project_id=?", (pid,))],
+                    "edits": [dict(r) for r in self.con.execute("SELECT * FROM edits WHERE project_id=?", (pid,))],
+                    "marker_offsets": [
+                        dict(r) for r in self.con.execute("SELECT * FROM marker_offsets WHERE project_id=?", (pid,))
+                    ],
+                }
+        return snap
+
+    def restore_project_workspace(self, snap: dict, delete_missing_projects: bool = False) -> None:
+        """Restore folder hierarchy, ordering, renames, and any snapshotted deleted projects."""
+        with self.con:
+            self.con.execute("DELETE FROM project_folders")
+            for f in snap.get("folders", []):
+                self.con.execute(
+                    "INSERT INTO project_folders (id, name, parent_id, sort_order, expanded) VALUES (?,?,?,?,?)",
+                    (f["id"], f["name"], f["parent_id"], f["sort_order"], f["expanded"]),
+                )
+
+            # Re-insert any deleted projects included in full_projects
+            for pid, pdata in snap.get("full_projects", {}).items():
+                p = pdata["project"]
+                self.con.execute(
+                    "INSERT OR REPLACE INTO projects "
+                    "(id, name, created, modified, notes, allowed_panels, folder_id, sort_order) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        p["id"],
+                        p["name"],
+                        p["created"],
+                        p["modified"],
+                        p.get("notes", ""),
+                        p.get("allowed_panels", "[]"),
+                        p.get("folder_id"),
+                        p.get("sort_order", 0),
+                    ),
+                )
+                for t_name, cols in (
+                    (
+                        "project_samples",
+                        ("project_id", "sample_id", "sample_type", "panel", "size_standard", "method", "status", "sizing_json", "reviewed"),
+                    ),
+                    (
+                        "calls",
+                        ("project_id", "sample_id", "marker", "panel", "dye", "alleles", "gq", "flags", "edited", "comment", "call_json"),
+                    ),
+                    (
+                        "edits",
+                        ("id", "ts", "user", "project_id", "sample_id", "marker", "action", "before", "after"),
+                    ),
+                    (
+                        "marker_offsets",
+                        ("project_id", "marker", "a", "b"),
+                    ),
+                ):
+                    self.con.execute(f"DELETE FROM {t_name} WHERE project_id=?", (pid,))
+                    ph = ",".join("?" for _ in cols)
+                    col_sql = ",".join(cols)
+                    for row in pdata.get(t_name, []):
+                        self.con.execute(
+                            f"INSERT OR REPLACE INTO {t_name} ({col_sql}) VALUES ({ph})",
+                            tuple(row.get(c) for c in cols),
+                        )
+
+            snap_pids = {int(pm["id"]) for pm in snap.get("projects_meta", [])}
+            if delete_missing_projects:
+                cur_pids = {int(r[0]) for r in self.con.execute("SELECT id FROM projects")}
+                for extra_pid in cur_pids - snap_pids:
+                    for t in ("project_samples", "calls", "edits", "marker_offsets"):
+                        self.con.execute(f"DELETE FROM {t} WHERE project_id=?", (extra_pid,))
+                    self.con.execute("DELETE FROM projects WHERE id=?", (extra_pid,))
+
+            # Apply names, folder_id, and sort_order to existing projects
+            for pm in snap.get("projects_meta", []):
+                self.con.execute(
+                    "UPDATE projects SET name=?, folder_id=?, sort_order=? WHERE id=?",
+                    (pm["name"], pm["folder_id"], pm["sort_order"], pm["id"]),
+                )
+
+    @staticmethod
+    def _is_network_path(path: str) -> bool:
+        """Heuristic check for mounted network/server paths on macOS, Windows, and Linux."""
+        if not path:
+            return False
+        if path.startswith("\\\\") or path.startswith("//"):
+            return True
+        norm = path.replace("\\", "/")
+        if norm.startswith("/Volumes/"):
+            parts = norm.split("/")
+            vol = parts[2].lower() if len(parts) > 2 else ""
+            if vol and vol not in ("macintosh hd", "macintosh hd - data"):
+                return True
+        if norm.startswith(("/mnt/", "/net/", "/smb/", "/nfs/", "/run/user/")):
+            return True
+        return False
+
+    def project_source_info(self, pid: int) -> dict:
+        """Summarize where a project's raw .fsa/.hid files live (local vs server) and whether reachable."""
+        rows = self.con.execute(
+            "SELECT s.path FROM project_samples ps JOIN samples s ON s.id = ps.sample_id WHERE ps.project_id=?",
+            (pid,),
+        ).fetchall()
+        paths = [str(r["path"]) for r in rows if r["path"]]
+        if not paths:
+            return {"location": "empty", "n_total": 0, "n_missing": 0, "offline": False, "common_dir": ""}
+        n_net = sum(1 for p in paths if self._is_network_path(p))
+        n_loc = len(paths) - n_net
+        if n_net and n_loc:
+            loc = "mixed"
+        elif n_net:
+            loc = "server"
+        else:
+            loc = "local"
+        n_missing = sum(1 for p in paths if not os.path.exists(p))
+        dirs = [os.path.dirname(p) for p in paths]
+        try:
+            common_dir = os.path.commonpath(dirs) if dirs else ""
+        except ValueError:
+            common_dir = dirs[0] if dirs else ""
+        return {
+            "location": loc,
+            "n_total": len(paths),
+            "n_missing": n_missing,
+            "offline": n_missing > 0,
+            "common_dir": common_dir,
+        }
+
+    def relink_project_folder(self, pid: int, new_dir: str) -> dict:
+        """Relink moved/remounted .fsa/.hid files for project *pid* by filename without losing scoring."""
+        by_name: Dict[str, List[str]] = {}
+        for root, _, files in os.walk(new_dir):
+            for fn in files:
+                if fn.lower().endswith((".fsa", ".hid")):
+                    by_name.setdefault(fn.lower(), []).append(os.path.join(root, fn))
+        rows = self.con.execute(
+            "SELECT s.id, s.file_name, s.path, s.sha1 FROM project_samples ps "
+            "JOIN samples s ON s.id = ps.sample_id WHERE ps.project_id=?",
+            (pid,),
+        ).fetchall()
+        matched = unchanged = missing = 0
+        with self.con:
+            for r in rows:
+                cands = by_name.get(str(r["file_name"]).lower(), [])
+                if not cands:
+                    if os.path.exists(str(r["path"])):
+                        unchanged += 1
+                    else:
+                        missing += 1
+                    continue
+                chosen = cands[0]
+                if len(cands) > 1 and r["sha1"]:
+                    for cp in cands:
+                        try:
+                            if AbifFile(cp).header().sha1 == r["sha1"]:
+                                chosen = cp
+                                break
+                        except Exception:
+                            pass
+                if os.path.abspath(chosen) == os.path.abspath(str(r["path"])):
+                    unchanged += 1
+                else:
+                    self.con.execute("UPDATE samples SET path=? WHERE id=?", (chosen, int(r["id"])))
+                    matched += 1
+        return {"matched": matched, "unchanged": unchanged, "missing": missing}
+
+    def copy_project_traces_locally(self, pid: int, dest_dir: str) -> dict:
+        """Copy reachable raw traces of *pid* to *dest_dir* (read-only copy) and point samples to local copies."""
+        os.makedirs(dest_dir, exist_ok=True)
+        rows = self.con.execute(
+            "SELECT s.id, s.file_name, s.path FROM project_samples ps "
+            "JOIN samples s ON s.id = ps.sample_id WHERE ps.project_id=?",
+            (pid,),
+        ).fetchall()
+        copied = skipped = missing = 0
+        with self.con:
+            for r in rows:
+                src = str(r["path"])
+                if not os.path.exists(src):
+                    missing += 1
+                    continue
+                dst = os.path.join(dest_dir, str(r["file_name"]))
+                if os.path.abspath(src) == os.path.abspath(dst):
+                    skipped += 1
+                    continue
+                if not os.path.exists(dst):
+                    shutil.copy2(src, dst)
+                    copied += 1
+                else:
+                    skipped += 1
+                self.con.execute("UPDATE samples SET path=? WHERE id=?", (dst, int(r["id"])))
+        return {"copied": copied, "skipped": skipped, "missing": missing}
 
     def touch(self, pid: int) -> None:
         with self.con:

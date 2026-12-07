@@ -186,7 +186,18 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     pw.act_autoy.trigger()
     qapp.processEvents()
 
-    # Marker bp header text & Interactive Edit Bins/Markers handles + Pan
+    # Marker bp header text (with zoomed-out short-name fallback) & Interactive Edit Bins/Markers handles + Pan
+    pw.marker_bp_chk.setChecked(True)
+    qapp.processEvents()
+    # Zoom far out so marker intervals are narrow -> labels must stay visible (short-name fallback, never hidden)
+    pw.panes[0].plot.setXRange(0.0, 900.0, padding=0.0)
+    qapp.processEvents()
+    assert any(t.isVisible() for t in pw.panes[0].marker_texts)
+    # Zoom tightly into one marker -> full "(min–max bp)" label is displayed
+    pw.panes[0].plot.setXRange(90.0, 160.0, padding=0.0)
+    qapp.processEvents()
+    assert any("bp)" in t.toPlainText() and t.isVisible() for t in pw.panes[0].marker_texts)
+    pw.reset_default_layout()
     pw.marker_bp_chk.setChecked(True)
     pw.edit_bins_btn.setChecked(True)
     qapp.processEvents()
@@ -549,17 +560,60 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     win._apply_preferences(orig_prefs, save=False, retheme_app=True)
     dlg_p.close()
 
-    # Projects sidebar tree organizer: folders, nested projects & up/down reordering
+    # Quick Export dropdown directly inside Genotypes tab (Long/Wide/Binary TSV/CSV/HTML + Clipboard + Filtered-only)
+    assert hasattr(win, "btn_g_export")
+    q_csv = tmp_path / "quick_wide.csv"
+    q_bin = tmp_path / "quick_bin.html"
+    q_filt = tmp_path / "quick_filt.tsv"
+    win.quick_export_genotypes("wide", "csv", path=str(q_csv), filtered_only=False)
+    assert q_csv.exists() and len(q_csv.read_text(encoding="utf-8").strip().splitlines()) == 9
+    win.quick_export_genotypes("binary", "html", path=str(q_bin), filtered_only=False)
+    assert q_bin.exists() and "<table>" in q_bin.read_text(encoding="utf-8")
+    win.quick_export_genotypes("long", "clipboard", filtered_only=False)
+    assert "Sample File\tSample Name" in QApplication.clipboard().text()
+    win.g_filter.setText("Fsyl_01")
+    qapp.processEvents()
+    win.quick_export_genotypes("long", "tsv", path=str(q_filt), filtered_only=True)
+    assert len(q_filt.read_text(encoding="utf-8").strip().splitlines()) == 9  # header + 8 Fsyl_01 rows
+    win.g_filter.clear()
+    qapp.processEvents()
+
+    # Projects sidebar tree organizer: folders, search filter, up/down reordering, and Sidebar Undo/Redo (including delete!)
     fid_gui = ar.create_project_folder("GUI Folder")
     pid_p1 = ar.create_project("Proj_One", folder_id=fid_gui)
     pid_p2 = ar.create_project("Proj_Two", folder_id=fid_gui)
     win.refresh_projects()
     qapp.processEvents()
+    # Sidebar search filter narrows visible items cleanly
+    win.proj_filter.setText("Proj_Two")
+    qapp.processEvents()
+    win.proj_filter.clear()
+    qapp.processEvents()
     win._select_tree_item("project", pid_p2)
     win.move_selected_project_item(-1)  # move Proj_Two above Proj_One inside GUI Folder
     reordered = [p["id"] for p in ar.projects() if p["folder_id"] == fid_gui]
     assert reordered == [pid_p2, pid_p1]
+    assert win.sidebar_undo.canUndo()
+    win.sidebar_undo.undo()
+    qapp.processEvents()
+    assert [p["id"] for p in ar.projects() if p["folder_id"] == fid_gui] == [pid_p1, pid_p2]
+    win.sidebar_undo.redo()
+    qapp.processEvents()
+    assert [p["id"] for p in ar.projects() if p["folder_id"] == fid_gui] == [pid_p2, pid_p1]
+    # Sidebar Undo also restores an accidentally removed project folder & its projects
+    snap_pre = ar.snapshot_project_workspace(include_project_ids=[pid_p1, pid_p2])
     ar.delete_project_folder(fid_gui, remove_projects=True)
+    snap_post = ar.snapshot_project_workspace()
+    from fragmentmapper.gui.main_window import SidebarWorkspaceCommand
+    win.sidebar_undo.push(SidebarWorkspaceCommand(win, snap_pre, snap_post, "Remove GUI Folder", delete_missing_on_redo=True))
+    qapp.processEvents()
+    assert all(p["id"] not in (pid_p1, pid_p2) for p in ar.projects())
+    win.sidebar_undo.undo()
+    qapp.processEvents()
+    assert {p["id"] for p in ar.projects() if p["folder_id"] == fid_gui} == {pid_p1, pid_p2}
+    win.sidebar_undo.redo()
+    qapp.processEvents()
+    assert all(p["id"] not in (pid_p1, pid_p2) for p in ar.projects())
     win.refresh_projects()
 
     # Offline-safe Check for Updates dialog (no network call; tests UI states directly)

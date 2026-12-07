@@ -30,7 +30,15 @@ from fragmentmapper.core.panels import Bin, Marker, Panel, load_panel_kit, write
 from fragmentmapper.core.peaks import PeakTable, baseline_correct_peak_preserving, detect_crosstalk, find_trace_peaks
 from fragmentmapper.core.project import ProjectAnalyser
 from fragmentmapper.core.sizing import BUILTIN_SIZE_STANDARDS, Calibrator, SizingResult, _southern3, size_sample
-from fragmentmapper.core.tables import read_genotype_table, write_genotype_table
+from fragmentmapper.core.tables import (
+    build_binary_aflp_rows,
+    build_long_genotype_rows,
+    build_wide_genotype_rows,
+    format_tabular_text,
+    read_genotype_table,
+    write_genotype_table,
+    write_tabular_file,
+)
 
 D = os.environ.get("FM_TESTDATA", os.path.join(os.path.dirname(__file__), "data"))
 STD500 = BUILTIN_SIZE_STANDARDS["Standard_500_Orange"]
@@ -353,6 +361,30 @@ def test_enhanced_microsatellite_calling():
     mc_4n = call_marker(res_4n, m, meth_4n)
     assert [a.allele for a in mc_4n.alleles] == ["112", "120", "128", "136"]
 
+    # 6. Regression: +1 bp adenylation shoulders + intervening stutter never chain across to swallow a distant 2nd allele
+    res_chain = _synthetic_sample_analysis([
+        (143.9, 8200.0, 0), (144.8, 1100.0, 0), (145.8, 15600.0, 0), (146.8, 720.0, 0), (147.7, 900.0, 0),
+        (153.6, 1460.0, 0), (155.5, 3450.0, 0), (156.3, 790.0, 0), (157.5, 7600.0, 0), (158.5, 1050.0, 0), (159.5, 12700.0, 0),
+    ])
+    m_chain = Marker("M_Chain", "blue", 135.0, 170.0, repeat=2, bins=[Bin(str(sz), float(sz), 0.6, 0.6) for sz in range(140, 166, 2)])
+    mc_chain = call_marker(res_chain, m_chain, meth)
+    assert [a.allele for a in mc_chain.alleles] == ["146", "160"]
+
+
+def test_local_southern_collinear_numerical_stability():
+    """Verify centered Möbius Local Southern stays smooth, exact, and strictly monotonic on collinear ladder intervals."""
+    # Exact 10.800 scans/bp collinear segment across (120, 150, 160, 180) as observed on real 3730xl Standard_400HD_Red runs
+    sizes = np.array([50, 60, 90, 100, 120, 150, 160, 180, 190, 200, 220], dtype=float)
+    scans = np.array([1394, 1492, 1794, 1901, 2106, 2430, 2538, 2754, 2863, 2972, 3198], dtype=float)
+    cal = Calibrator(scans, sizes, "local_southern")
+    assert all(c is not None for c in cal._curves)
+    assert np.allclose(cal.size(scans), sizes, atol=1e-9)
+    grid = np.arange(2106.0, 2754.0, 1.0)
+    vals = cal.size(grid)
+    assert np.all(np.isfinite(vals))
+    assert np.all(np.diff(vals) > 0.05)  # strictly increasing, zero flat catastrophic-cancellation plateaus
+    assert abs(float(cal.size([2484.0])[0]) - 155.0) < 0.02
+
 
 def test_project_1bp_rescue():
     """Project-wide rescue distinguishes a true 1-bp microvariant heterozygote from plus-A adenylation."""
@@ -594,3 +626,159 @@ def test_project_folders_reordering_and_non_destructive_delete(tmp_path):
     assert set(removed) == {pid_a, pid_b}
     assert ar.projects() == [] and ar.project_folders() == []
     assert all(os.path.exists(p) for p in disk_files)
+
+
+def test_quick_export_formats_long_wide_binary_and_html(tmp_path):
+    """Verify Long, Wide, Binary 0/1 builders and TSV/CSV/HTML tabular writers."""
+    ar = Archive(str(tmp_path / "exp.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+    s_rows = [dict(r) for r in ar.project_samples(pid)]
+    c_rows = [{**dict(r), **json.loads(r["call_json"]), "panel": r["panel"]} for r in ar.project_calls(pid)]
+
+    h_long, r_long = build_long_genotype_rows(c_rows, n_alleles=2)
+    assert len(r_long) == 64 and "Allele 1" in h_long and "GQ" in h_long
+
+    h_wide, r_wide = build_wide_genotype_rows(s_rows, c_rows, n_alleles=2)
+    assert len(r_wide) == 8 and "Fsyl_01_1" in h_wide and "Fsyl_01_2" in h_wide
+
+    h_bin, r_bin = build_binary_aflp_rows(s_rows, c_rows, panels_db=ar.panels())
+    assert len(r_bin) == 8 and len(h_bin) > 10
+    assert all(v in ("0", "1") for v in r_bin[0][5:])
+
+    tsv_txt = format_tabular_text(h_wide, r_wide, delimiter="\t")
+    assert "\t" in tsv_txt and len(tsv_txt.strip().splitlines()) == 9
+
+    csv_p = tmp_path / "wide.csv"
+    html_p = tmp_path / "binary.html"
+    assert write_tabular_file(h_wide, r_wide, str(csv_p), fmt="csv") == 8
+    assert write_tabular_file(h_bin, r_bin, str(html_p), fmt="html", title="AFLP Test") == 8
+    assert "," in csv_p.read_text(encoding="utf-8")
+    html_doc = html_p.read_text(encoding="utf-8")
+    assert "<table>" in html_doc and "AFLP Test" in html_doc
+
+
+def test_workspace_snapshot_source_info_relink_and_offline_copy(tmp_path):
+    """Verify network-path detection, relinking moved folders, local offline copy, and workspace snapshot restore."""
+    import shutil
+
+    ar = Archive(str(tmp_path / "ws.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+    orig_dir = info["demo_dir"]
+
+    # Network vs local path heuristics
+    assert Archive._is_network_path(r"\\fileserver\lab\run01\A01.fsa") is True
+    assert Archive._is_network_path("/Volumes/LabNAS/plate1/A01.fsa") is True
+    assert Archive._is_network_path("/mnt/ce_server/plate1/A01.fsa") is True
+    assert Archive._is_network_path("/Volumes/Macintosh HD/Users/test/A01.fsa") is False
+    assert Archive._is_network_path("/Users/test/data/A01.fsa") is False
+
+    src = ar.project_source_info(pid)
+    assert src["location"] == "local" and src["n_total"] == 8 and src["offline"] is False
+
+    # Move raw traces to a new directory -> offline detected -> relink restores online without losing calls
+    moved_dir = tmp_path / "relocated_traces"
+    shutil.move(orig_dir, moved_dir)
+    src_off = ar.project_source_info(pid)
+    assert src_off["offline"] is True and src_off["n_missing"] == 8
+
+    rel_res = ar.relink_project_folder(pid, str(moved_dir))
+    assert rel_res["matched"] == 8 and rel_res["missing"] == 0
+    assert ar.project_source_info(pid)["offline"] is False
+    assert len(ar.project_calls(pid)) == 64
+
+    # Copy traces locally keeps originals intact and points project to local mirror
+    local_mirror = tmp_path / "offline_mirror"
+    cp_res = ar.copy_project_traces_locally(pid, str(local_mirror))
+    assert cp_res["copied"] == 8 and cp_res["missing"] == 0
+    assert len(list(local_mirror.glob("*.fsa"))) == 8
+    assert len(list(moved_dir.glob("*.fsa"))) == 8
+
+    # Workspace snapshot restores deleted project + folders + calls + edits cleanly
+    fid = ar.create_project_folder("Archive Folder")
+    ar.move_project(pid, fid)
+    snap_before = ar.snapshot_project_workspace(include_project_ids=[pid])
+    ar.delete_project_folder(fid, remove_projects=True, purge_unreferenced_samples=False)
+    assert ar.projects() == [] and ar.project_folders() == []
+
+    ar.restore_project_workspace(snap_before, delete_missing_projects=True)
+    assert len(ar.project_folders()) == 1 and ar.project_folders()[0]["name"] == "Archive Folder"
+    assert len(ar.projects()) == 1 and ar.projects()[0]["id"] == pid
+    assert len(ar.project_calls(pid)) == 64
+
+
+def test_size_sample_noise_resilience_and_new_standards():
+    """Verify _candidate_peaks ignores dense low-amplitude background noise and supports 400HD, 23-frag Red, and truncated 600."""
+    rng = np.random.default_rng(7)
+    n_scans = 8600
+    grid = np.arange(n_scans, dtype=float)
+
+    # 1. Standard_500(-250)_Orange buried in 55 background noise bumps + 4 saturated primer spikes
+    std500 = BUILTIN_SIZE_STANDARDS["Standard_500(-250)_Orange"]
+    scans = 1600.0 + (np.asarray(std500, float) - 35.0) * 6.2
+    tr = np.zeros((5, n_scans), dtype=np.float32)
+    for sc in scans:
+        tr[4] += (4800.0 * np.exp(-0.5 * ((grid - sc) / 3.2) ** 2)).astype(np.float32)
+    for sc in np.linspace(900.0, 5200.0, 55):
+        if np.min(np.abs(scans - sc)) > 20.0:
+            tr[4] += (float(rng.uniform(80.0, 260.0)) * np.exp(-0.5 * ((grid - sc) / 2.5) ** 2)).astype(np.float32)
+    for sc in (1480.0, 1500.0, 1520.0, 1540.0):
+        for c in range(5):
+            tr[c] += (32000.0 * np.exp(-0.5 * ((grid - sc) / 2.5) ** 2)).astype(np.float32)
+    r500 = size_sample(tr, 4, std500)
+    assert r500.ok and len(r500.ladder_sizes) == len(std500) and r500.sq >= 0.90
+
+    # 2. Standard_400HD_Red (21 fragments) and Standard_500_23frag_Red (23 fragments)
+    for std_name in ("Standard_400HD_Red", "Standard_500_23frag_Red"):
+        std = BUILTIN_SIZE_STANDARDS[std_name]
+        tr4 = np.zeros((4, n_scans), dtype=np.float32)
+        sc4 = 1200.0 + (np.asarray(std, float) - std[0]) * 12.0
+        for sc in sc4:
+            tr4[3] += (1800.0 * np.exp(-0.5 * ((grid - sc) / 3.0) ** 2)).astype(np.float32)
+        res = size_sample(tr4, 3, std)
+        assert res.ok and len(res.ladder_sizes) == len(std) and res.sq >= 0.95
+
+    # 3. Truncated Standard_600_Orange stopping at 500 nt (30 of 36 fragments)
+    std600 = BUILTIN_SIZE_STANDARDS["Standard_600_Orange"]
+    tr6 = np.zeros((5, n_scans), dtype=np.float32)
+    sub600 = [s for s in std600 if s <= 500]
+    sc6 = 1200.0 + (np.asarray(sub600, float) - 20.0) * 11.0
+    for sc in sc6:
+        tr6[4] += (1500.0 * np.exp(-0.5 * ((grid - sc) / 3.0) ** 2)).astype(np.float32)
+    r6 = size_sample(tr6, 4, std600)
+    assert r6.ok and len(r6.ladder_sizes) == len(sub600) and r6.sq >= 0.95
+
+
+def test_abif_encrypted_v3_hid_clean_rejection(tmp_path):
+    """Encrypted ABIF v3.00 .hid files (etype >= 28) never leak raw bytes in header() and raise clean ABIFError on traces()."""
+    import struct
+    from fragmentmapper.core.abif import ABIFError
+
+    p = tmp_path / "encrypted_v3.hid"
+    # Build minimal valid ABIF v3.00 directory with encrypted MODL (etype=30) and DATA1..4 (etype=28)
+    payload = b"\xde\xad\xbe\xef\x11\x22\x33\x44"
+    dir_off = 128 + len(payload)
+    entries = [
+        (b"MODL", 1, 30, 1, 8, 8, 128),
+        (b"DATA", 1, 28, 1, 8, 8, 128),
+        (b"DATA", 2, 28, 1, 8, 8, 128),
+        (b"DATA", 3, 28, 1, 8, 8, 128),
+        (b"DATA", 4, 28, 1, 8, 8, 128),
+    ]
+    buf = bytearray(b"ABIF" + struct.pack(">H", 300))
+    buf += struct.pack(">4sihhiiii", b"tdir", 1, 1023, 28, len(entries), 28 * len(entries), dir_off, 0)
+    buf += b"\x00" * (128 - len(buf))
+    buf += payload
+    for tag, num, etype, esize, nelem, dsize, doff in entries:
+        buf += struct.pack(">4sihhiiii", tag, num, etype, esize, nelem, dsize, doff, 0)
+    p.write_bytes(bytes(buf))
+
+    af = AbifFile(str(p))
+    hdr = af.header()
+    assert af.is_encrypted() is True
+    assert hdr.data_kind == "encrypted"
+    assert isinstance(hdr.model, str) and hdr.model == ""
+    assert all(isinstance(d, str) for d in hdr.dye_names)
+    with pytest.raises(ABIFError, match="encrypted"):
+        af.traces()

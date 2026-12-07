@@ -1876,8 +1876,9 @@ class PlotWindow(QMainWindow):
                             if abs(b_off - 1.0) > 1e-4
                             else f" [off {a_off:+.2f} bp]"
                         )
-                    txt = (f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else m.name) + off_tag
-                    t = pg.TextItem(txt, color=theme_dye_hex(m.dye), anchor=(0.5, 0.0))
+                    short_txt = m.name + off_tag
+                    full_txt = (f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else m.name) + off_tag
+                    t = pg.TextItem(full_txt, color=theme_dye_hex(m.dye), anchor=(0.5, 0.0))
                     t.setFont(mfont)
                     t.setZValue(5)
                     plt.addItem(t, ignoreBounds=True)
@@ -1886,6 +1887,8 @@ class PlotWindow(QMainWindow):
                     t._marker_x = (m_lo + m_hi) / 2.0
                     t._marker_w = m_hi - m_lo
                     t._rank = vis.index(m.dye_index)
+                    t._short_txt = short_txt
+                    t._full_txt = full_txt
                     pane.marker_texts.append(t)
             self._place_marker_names(pane)
 
@@ -1898,7 +1901,22 @@ class PlotWindow(QMainWindow):
         for it in pane.marker_texts:
             it.setPos(it._marker_x, y1 - it._rank * row_step)
             in_view = (it._marker_x + it._marker_w * 0.5 >= x0) and (it._marker_x - it._marker_w * 0.5 <= x1)
-            it.setVisible(in_view and it._marker_w * ppx >= 6.2 * len(it.textItem.toPlainText()))
+            if not in_view:
+                it.setVisible(False)
+                continue
+            avail_px = it._marker_w * ppx
+            full_txt = getattr(it, "_full_txt", it.textItem.toPlainText())
+            short_txt = getattr(it, "_short_txt", full_txt)
+            if avail_px >= 6.0 * len(full_txt):
+                if it.textItem.toPlainText() != full_txt:
+                    it.setText(full_txt)
+                it.setVisible(True)
+            elif avail_px >= 6.0 * len(short_txt):
+                if it.textItem.toPlainText() != short_txt:
+                    it.setText(short_txt)
+                it.setVisible(True)
+            else:
+                it.setVisible(False)
 
     def redraw_curves(self, pane: Optional[Pane] = None):
         panes = [pane] if pane else self.panes

@@ -9,53 +9,225 @@ contain 'Sample File' or 'Sample Name', 'Marker' and 'Allele 1'.
 from __future__ import annotations
 
 import csv
+import html
+import io
 import re
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 
-def write_genotype_table(rows: Iterable[dict], path: str, n_alleles: int = 2) -> int:
+def build_long_genotype_rows(
+    rows: Iterable[dict],
+    n_alleles: int = 2,
+    missing: str = "",
+) -> Tuple[List[str], List[List[str]]]:
+    """Build Long-format genotype headers and string rows (1 row per Sample x Marker)."""
     head = ["Sample File", "Sample Name", "Panel", "Marker", "Dye"]
     head += [f"Allele {i}" for i in range(1, n_alleles + 1)]
     head += [f"Size {i}" for i in range(1, n_alleles + 1)]
     head += [f"Height {i}" for i in range(1, n_alleles + 1)]
     head += [f"Peak Area {i}" for i in range(1, n_alleles + 1)]
     head += ["GQ", "Flags", "Edited", "Comments"]
-    n = 0
-    with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh, delimiter="\t", lineterminator="\r\n")
-        w.writerow(head)
+    out: List[List[str]] = []
+    for r in rows:
+        al = list(r.get("alleles", []))
+        names = [a["allele"] for a in al]
+        if len(names) == 1 and n_alleles >= 2:
+            al = al * 2
+            names = names * 2
+
+        def _col(key: str, fmt):
+            v = [fmt(a[key]) for a in al[:n_alleles]]
+            return v + [missing] * (n_alleles - len(v))
+
+        a_vals = names[:n_alleles] + [missing] * (n_alleles - len(names[:n_alleles]))
+        out.append(
+            [
+                str(r.get("file_name", "")),
+                str(r.get("sample_name", "")),
+                str(r.get("panel", "")),
+                str(r.get("marker", "")),
+                str(r.get("dye", "")),
+            ]
+            + a_vals
+            + _col("size", lambda x: f"{x:.2f}")
+            + _col("height", lambda x: f"{x:.0f}")
+            + _col("area", lambda x: f"{x:.0f}")
+            + [
+                f"{float(r.get('gq', 0)):.2f}",
+                " ".join(r.get("flags", [])),
+                "yes" if r.get("edited") else "",
+                str(r.get("comment", "")),
+            ]
+        )
+    return head, out
+
+
+def build_wide_genotype_rows(
+    sample_rows: Sequence[dict],
+    call_rows: Iterable[dict],
+    n_alleles: int = 2,
+    missing: str = "",
+) -> Tuple[List[str], List[List[str]]]:
+    """Build Wide-matrix genotype headers and rows (1 row per Sample, Marker_1..n columns)."""
+    sids = [int(r["sample_id"]) for r in sample_rows]
+    calls_by_sid: Dict[int, Dict[str, dict]] = {sid: {} for sid in sids}
+    markers_order: List[str] = []
+    for c in call_rows:
+        sid = int(c["sample_id"])
+        if sid not in calls_by_sid:
+            continue
+        m = str(c["marker"])
+        calls_by_sid[sid][m] = c
+        if m not in markers_order:
+            markers_order.append(m)
+
+    head = ["Sample File", "Sample Name", "Panel", "Status", "SQ"]
+    for m in markers_order:
+        for k in range(1, n_alleles + 1):
+            head.append(f"{m}_{k}")
+
+    out: List[List[str]] = []
+    for r in sample_rows:
+        sid = int(r["sample_id"])
+        sq_v = r.get("sq")
+        sq_txt = f"{float(sq_v):.2f}" if sq_v is not None else ""
+        row = [
+            str(r.get("file_name", "")),
+            str(r.get("sample_name", "")),
+            str(r.get("panel", "") or ""),
+            str(r.get("status", "") or ""),
+            sq_txt,
+        ]
+        for m in markers_order:
+            d = calls_by_sid[sid].get(m)
+            als = [a["allele"] for a in d.get("alleles", [])] if d else []
+            if len(als) == 1 and n_alleles >= 2:
+                als = als * 2
+            vals = als[:n_alleles] + [missing] * (n_alleles - len(als[:n_alleles]))
+            row.extend(vals)
+        out.append(row)
+    return head, out
+
+
+def build_binary_aflp_rows(
+    sample_rows: Sequence[dict],
+    call_rows: Iterable[dict],
+    panels_db: Optional[Dict[str, object]] = None,
+) -> Tuple[List[str], List[List[str]]]:
+    """Build Binary 0/1 AFLP presence-absence headers and rows (1 row per Sample x Bin)."""
+    sids = [int(r["sample_id"]) for r in sample_rows]
+    calls_by_sid: Dict[int, Dict[str, dict]] = {sid: {} for sid in sids}
+    markers_order: List[str] = []
+    for c in call_rows:
+        sid = int(c["sample_id"])
+        if sid not in calls_by_sid:
+            continue
+        m = str(c["marker"])
+        calls_by_sid[sid][m] = c
+        if m not in markers_order:
+            markers_order.append(m)
+
+    bin_cols: List[Tuple[str, str]] = []
+    seen = set()
+    if panels_db:
+        for r in sample_rows:
+            p = panels_db.get(r.get("panel") or "")
+            if not p:
+                continue
+            for mk in getattr(p, "markers", []):
+                for b in getattr(mk, "bins", []):
+                    key = (mk.name, b.name)
+                    if key not in seen:
+                        seen.add(key)
+                        bin_cols.append(key)
+    for m in markers_order:
+        extras = sorted(
+            {
+                a["allele"]
+                for sid in sids
+                if m in calls_by_sid[sid]
+                for a in calls_by_sid[sid][m].get("alleles", [])
+                if a.get("allele") and a.get("allele") != "?"
+            }
+        )
+        for al_name in extras:
+            key = (m, al_name)
+            if key not in seen:
+                seen.add(key)
+                bin_cols.append(key)
+
+    head = ["Sample File", "Sample Name", "Panel", "Status", "SQ"] + [f"{m}_{al}" for m, al in bin_cols]
+    out: List[List[str]] = []
+    for r in sample_rows:
+        sid = int(r["sample_id"])
+        sq_v = r.get("sq")
+        sq_txt = f"{float(sq_v):.2f}" if sq_v is not None else ""
+        row = [
+            str(r.get("file_name", "")),
+            str(r.get("sample_name", "")),
+            str(r.get("panel", "") or ""),
+            str(r.get("status", "") or ""),
+            sq_txt,
+        ]
+        for m, al_name in bin_cols:
+            d = calls_by_sid[sid].get(m)
+            called = {a.get("allele") for a in d.get("alleles", [])} if d else set()
+            row.append("1" if al_name in called else "0")
+        out.append(row)
+    return head, out
+
+
+def format_tabular_text(headers: Sequence[str], rows: Sequence[Sequence[str]], delimiter: str = "\t") -> str:
+    """Serialize *headers* and *rows* into TSV or CSV text (suitable for files or clipboard)."""
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=delimiter, lineterminator="\n")
+    w.writerow(headers)
+    for row in rows:
+        w.writerow(row)
+    return buf.getvalue()
+
+
+def write_tabular_file(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    path: str,
+    fmt: str = "tsv",
+    title: str = "FragmentMapper Genotypes",
+) -> int:
+    """Write *headers* and *rows* to *path* as ``tsv``, ``csv``, or ``html``."""
+    fmt_l = fmt.lower().lstrip(".")
+    if fmt_l == "html":
+        th = "".join(f"<th>{html.escape(str(h))}</th>" for h in headers)
+        body_rows = []
         for r in rows:
-            al = r.get("alleles", [])
-            names = [a["allele"] for a in al]
-            if len(names) == 1 and n_alleles >= 2:
-                al = al * 2
-                names = names * 2
+            tds = "".join(f"<td>{html.escape(str(v))}</td>" for v in r)
+            body_rows.append(f"<tr>{tds}</tr>")
+        doc = (
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            f"<title>{html.escape(title)}</title>"
+            "<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:20px;color:#1d1d1f;}"
+            "table{border-collapse:collapse;font-size:12px;width:100%;}"
+            "th,td{border:1px solid #d2d2d7;padding:4px 8px;text-align:left;}"
+            "th{background:#f2f2f5;font-weight:600;}tr:nth-child(even){background:#fafafa;}</style></head>"
+            f"<body><h2>{html.escape(title)}</h2><table><thead><tr>{th}</tr></thead>"
+            f"<tbody>{''.join(body_rows)}</tbody></table></body></html>\n"
+        )
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(doc)
+        return len(rows)
 
-            def col(key, fmt):
-                v = [fmt(a[key]) for a in al[:n_alleles]]
-                return v + [""] * (n_alleles - len(v))
+    delim = "," if fmt_l == "csv" else "\t"
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh, delimiter=delim, lineterminator="\r\n")
+        w.writerow(headers)
+        for r in rows:
+            w.writerow(r)
+    return len(rows)
 
-            w.writerow(
-                [
-                    r.get("file_name", ""),
-                    r.get("sample_name", ""),
-                    r.get("panel", ""),
-                    r.get("marker", ""),
-                    r.get("dye", ""),
-                ]
-                + (names[:n_alleles] + [""] * (n_alleles - len(names[:n_alleles])))
-                + col("size", lambda x: f"{x:.2f}")
-                + col("height", lambda x: f"{x:.0f}")
-                + col("area", lambda x: f"{x:.0f}")
-                + [
-                    f"{r.get('gq', 0):.2f}",
-                    " ".join(r.get("flags", [])),
-                    "yes" if r.get("edited") else "",
-                    r.get("comment", ""),
-                ]
-            )
-            n += 1
-    return n
+
+def write_genotype_table(rows: Iterable[dict], path: str, n_alleles: int = 2) -> int:
+    head, out = build_long_genotype_rows(rows, n_alleles=n_alleles)
+    return write_tabular_file(head, out, path, fmt="tsv")
 
 
 def read_genotype_table(path: str) -> List[Dict]:

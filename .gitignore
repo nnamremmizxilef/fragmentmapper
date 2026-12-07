@@ -17,8 +17,9 @@ dist/
 *.egg-info/
 packaging/*.iconset/
 
-# Downloaded external test datasets (fetched via tests/get_test_data.sh)
+# Downloaded external test & validation datasets (fetched via scripts, never committed)
 tests/data/
+validation_data/
 
 # Local SQLite archives
 *.sqlite

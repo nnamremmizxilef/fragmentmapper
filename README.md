@@ -38,9 +38,9 @@ Download the latest pre-built packages from [**GitHub Releases**](https://github
 
 | Platform | Installer / Package | Setup Instructions |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon) | `FragmentMapper-0.1.3-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
-| **Windows 10 / 11** | `FragmentMapper-0.1.3-Setup.exe` | 1. Double-click `FragmentMapper-0.1.3-Setup.exe` *(or extract `FragmentMapper-0.1.3-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
-| **Linux** (`x86_64`) | `FragmentMapper-0.1.3-Linux-x86_64.tar.gz` | Extract with `tar -xzf FragmentMapper-0.1.3-Linux-x86_64.tar.gz` and run `./FragmentMapper/FragmentMapper`. |
+| **macOS** (Apple Silicon) | `FragmentMapper-0.1.4-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
+| **Windows 10 / 11** | `FragmentMapper-0.1.4-Setup.exe` | 1. Double-click `FragmentMapper-0.1.4-Setup.exe` *(or extract `FragmentMapper-0.1.4-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
+| **Linux** (`x86_64`) | `FragmentMapper-0.1.4-Linux-x86_64.tar.gz` | Extract with `tar -xzf FragmentMapper-0.1.4-Linux-x86_64.tar.gz` and run `./FragmentMapper/FragmentMapper`. |
 
 <details>
 <summary>Building installers locally from source (for developers)</summary>
@@ -102,7 +102,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 
 ![FragmentMapper Samples Tab](docs/images/01_samples_tab.png)
 
-1. **Projects Sidebar Organizer:** Organize projects into **nested folders** (`+Folder`), reorder projects or folders via **drag-and-drop** or the **`↑` / `↓`** controls, rename items (`F2` or right-click), or **Remove from Viewer** (`Delete` or trash button — strictly removing only the project entry from FragmentMapper's workspace while **never deleting or modifying original `.fsa`/`.hid` files on disk**). The **Archive** card at the bottom tracks indexed trace files and historical reference calls.
+1. **Projects Sidebar Organizer (Local & Network/Server Folders + Undo/Redo):** Organize projects into **nested folders** (`+Folder`), search rapidly via **`Filter projects...`**, reorder projects or folders via **drag-and-drop** or the header **`↑` / `↓`** controls, rename items (`F2` or right-click), or click **`Import Folder...`** to import a local or mounted network/server folder directly as a Project (or import a parent folder of plate subfolders as a Project Folder with one Project per plate). Projects automatically display **Local**, **Network/Server**, or **Offline** icons with source-folder tooltips, and right-clicking any project offers **`Reveal Source Folder`**, **`Relink Source Folder...`** (when a server mount or folder moves, preserving all scoring and edits), and **`Copy Traces Locally (Offline Copy)...`**. Removing a project or folder (`Delete` or trash button) strictly removes only the entry from FragmentMapper's workspace while **never deleting or modifying original `.fsa`/`.hid` files on disk** — and the dedicated **Sidebar Undo / Redo** buttons (`Cmd+Z` / `Ctrl+Z` when the sidebar has focus) can undo every sidebar move, rename, reorder, import, or accidental removal cleanly. The **Archive** card at the bottom tracks indexed trace files and historical reference calls.
 2. **Analyze (`Ctrl+R`):** Runs size calibration and allele calling across the active project. Manual allele edits and manual size-standard calibrations are preserved automatically when re-analyzing (*Analysis &rarr; Re-analyze All* forces fresh automatic sizing if needed).
 3. **`Reviewed` Bookmark Column & `Unreviewed only` Filter:** Tick **Reviewed** in the table — or press **&#10003; Mark Reviewed** inside `Samples Plot` — to bookmark completed samples with a subtle green row tint. If you are interrupted mid-plate on a large dataset, tick **Unreviewed only** to pick up right where you left off.
 4. **Fast Table Editing, Filtering & Multi-Level Sorting:**
@@ -125,7 +125,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
    - Tick **`Overlay Samples`** alongside `Split Dyes` to stack **one lightly dye-tinted pane per channel** (soft blue, green, yellow, red, or orange shading) with all samples on the current page overlaid using distinct non-dye colours and solid/dashed line styles. **Hovering your mouse over any overlaid line** highlights that sample's curve and shows a floating badge right at the cursor with its sample name, size (bp), and RFU height — ideal for comparing replicates, controls, or allele bin alignment side by side.
 3. **Marker Overlays, Pull-Up Shading, Run Mobility Offsets & Direct In-Plot Bin Editing:**
    - **`Bins`:** Shows shaded vertical allele bin corridors (dashed/lighter shading indicates virtual bins). In multi-dye overview zoom, overlapping bins from different dyes are hidden automatically until you zoom into a region (`<= 145 bp`) or view a single dye.
-   - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`).
+   - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`), automatically falling back to the compact marker name when zoomed far out so labels remain legible at every zoom level.
    - **`Pull-Up Shading`:** Shades detected spectral crosstalk (pull-up) peaks in the **offending dye channel's colour** (e.g., blue fill inside a green bleed-through peak) and names the causing dye in the status bar on hover — toggling shading on or off never alters allele calls, label positions, or Y-axis zoom.
    - **Per-Project `Run Mobility Offset`:** Right-click any marker &rarr; **`Run Mobility Offset`** to **Auto-Align Marker Offset to Bins** (robust linear fit `y = a + b·x`), set a manual shift/slope, or reset to `0`. This corrects polymer, capillary, or temperature drift for the active project **without altering master panel definitions**, shifts visual bin overlays live, and supports full Undo/Redo.
    - **`Edit Bins/Markers` Mode:** Activates draggable handles directly on the top trace so you can drag marker `min_bp` / `max_bp` edges or widen/narrow individual allele bins visually with the mouse.
@@ -143,7 +143,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 
 ![FragmentMapper Genotypes Tab](docs/images/03_genotypes_tab.png)
 
-1. **Instant Search Filter:** Filter across thousands of locus calls by sample file, sample name, panel, marker, allele, dye, or flag.
+1. **Instant Search Filter & `Quick Export ▾`:** Filter across thousands of locus calls by sample file, sample name, panel, marker, allele, dye, or flag — and click **`Quick Export ▾`** (or press `Ctrl+E`) directly above the table to save **Long**, **Wide Matrix**, or **Binary 0/1 (AFLP)** genotype tables in **`.txt`/`.tsv`, `.csv`, or `.html`**, or **Copy to Clipboard**, without opening Export Studio (including an optional **Export currently filtered rows only** toggle).
 2. **Quality, Historical Mismatch & Multi-Sort Controls:** Focus exclusively on **Flagged only (GQ < Pass)** calls, **Mismatches vs. Historical** reference genotypes, or sort by multiple columns (e.g. `Marker` &rarr; `Sample Name`).
 3. **Color-Coded Review Cues:** Rows that differ from imported historical genotypes are highlighted in soft red (`Mismatch`), while manually curated calls are highlighted in soft blue (`Manual`). Double-clicking any row opens `Samples Plot` zoomed directly to that sample and marker.
 
@@ -326,7 +326,7 @@ python -m fragmentmapper.cli demo --archive demo.sqlite
 
 | Data Type | Format | Support |
 | :--- | :--- | :--- |
-| Raw fluorescence traces | `.fsa`, `.hid` (ABIF binary) | **Read-only import** + lossless original/renamed file export. |
+| Raw fluorescence traces | `.fsa`, unencrypted `.hid` (ABIF binary) | **Read-only import** (automatic legacy Model 310 `MTRX(4)` spectral deconvolution; encrypted ABIF v3.00 `.hid` cleanly detected & reported) + lossless original/renamed file export. |
 | Marker panels & allele bins | Tab-delimited `*_Panels.txt`, `*_Bins.txt` | **Full import & export** via *Tools &rarr; Panel Manager*. |
 | Genotype tables | `.txt`, `.tsv`, `.csv`, `.html` | **Long & Wide formats** + historical reference table import. |
 | Analysis reports & figures | `.pdf`, `.svg`, `.png`, `.tiff`, `.jpg`, `.html` | **Vector & high-DPI raster** export + direct OS printing. |
@@ -336,7 +336,7 @@ python -m fragmentmapper.cli demo --archive demo.sqlite
 FragmentMapper combines **clean-room implementations of published capillary-electrophoresis methods** with **FragmentMapper's own algorithmic components**, documented in full in [`docs/FragmentMapper_Manual.pdf`](docs/FragmentMapper_Manual.pdf):
 
 - **Literature-Adapted Methods (Clean-Room Implementations from Published Descriptions):**
-  - **Local Southern Calibration:** Reciprocal hyperbolic mobility curves averaged over overlapping consecutive triplets (Southern, 1979; Elder & Southern, 1983), alongside interpolating cubic splines and 2nd/3rd-order polynomials.
+  - **Local Southern Calibration (Centered Singularity-Free Möbius Form):** Reciprocal hyperbolic mobility curves averaged over overlapping consecutive triplets (Southern, 1979; Elder & Southern, 1983), formulated in centered Möbius form $L(m) = L_2 + a(m-m_2)/(1+b(m-m_2))$ so collinear ladder intervals reduce smoothly to exact linear interpolation with full float64 precision (zero catastrophic cancellation), alongside interpolating cubic splines and 2nd/3rd-order polynomials. Built-in standards include `Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_500_Red`, `Standard_500(-250)_Red`, `Standard_400HD_Red`, `Standard_500_23frag_Red`, and `Standard_600_Orange`.
   - **3-Pass Peak-Preserving Baseline Subtraction (`peak_preserving`):** Iteratively delineates contiguous peaks (`r = 0.7, 0.7, 0.5`) and subtracts sloped background down to 0 RFU while preserving peak apex heights (adapted from Peccoud, 2025).
   - **Spectral Crosstalk (Pull-Up) Detection:** Identifies saturated spans (attributing the causing dye at the first saturated scan), saturation-edge "crater" artefacts, and non-saturated bleed-through peaks via scaled shape overlap (`IoU >= 30%`, horizontal alignment `< 30%`, and cross-trace ratio consistency; adapted from Peccoud, 2025).
   - **Enhanced Microsatellite Calling (1–8n) & Per-Project Mobility Offset (`y = a + b·x`):** Cascading stutter clustering with a 1-repeat heterozygote guard, `±1 bp` plus-A shoulder filtering, short-allele dominance rescue (`ratio × Δbp > 4`), diploid cohort 1-bp microvariant rescue, and robust per-project linear mobility offsets (adapted from Peccoud, 2025, generalized to arbitrary ploidy `1–8n`; all written cleanly from the published methods description under the MIT License).
@@ -355,11 +355,54 @@ FragmentMapper combines **clean-room implementations of published capillary-elec
 5. Rosenbaum W, Larsson P (2024). Fraggler: A Python Package and CLI Tool for Automated Fragment Analysis. *Journal of Open Source Software*, 9(100), 6869. https://doi.org/10.21105/joss.06869
 6. Kuesters KM, Blanton JM, Kovach JD, Blank WA, et al. (2025). pooledpeaks: Open-Source Fragment Scoring and Analysis Workflow for Population Genetic Analyses of Microsatellite Markers in Pooled Samples. *Journal of Open Source Software*, 10(109), 7853. https://doi.org/10.21105/joss.07853
 
+### External Validation & Performance Benchmarks (`benchmarks/`)
+
+FragmentMapper was validated reproducibly against **4,782 publicly archived `.fsa` traces** from **6 independent peer-reviewed studies** (spanning 3 capillary instrument generations, 4- and 5-dye chemistries, 4 internal size standards, diploid SSRs, pooled multi-allele SSRs, and dominant AFLP assays, plus 8 public-domain encrypted ABIF v3.00 `.hid` robustness checks). Every metric below can be reproduced directly from the original raw archives via `python benchmarks/download_datasets.py && python benchmarks/run_validation.py` (full report in [`benchmarks/results/VALIDATION_REPORT.md`](benchmarks/results/VALIDATION_REPORT.md)).
+
+![FragmentMapper External Validation and Benchmarks](docs/images/09_validation_benchmarks.png)
+
+#### 1. Multi-Study ABIF Parsing, EPT Telemetry & Zero-Touch Calibration (`n = 4,782` `.fsa` Traces)
+
+| External Study (DOI) | Instrument & Assay | Size Standard | Traces | Parsed & EPT | Auto-Calib Pass (`SQ ≥ 0.75`) | Median `SQ` | Median LOO `\|Δbp\|` |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| **Banayo et al. (2023)** — Philippine Pigs (`10.5061/dryad.b8gtht7gg`) | 3730xl, 4-dye Diploid SSR | `Standard_400HD_Red` | 1,518 | 100.0% | **1,518 / 1,518 (100.0%)** | 1.000 | **0.092 bp** |
+| **SW Florida Loggerhead Turtles 2013–2015** (`10.5061/dryad.q2kf0`) | 3730, 5-dye Diploid SSR | `Standard_500(-250)_Orange` | 929 | 100.0% | **900 / 929 (96.9%)** | 0.949 | 0.689 bp |
+| **Loggerhead Turtles 2016 Repeat Nests** (`10.5061/dryad.t38b3k2`) | 3730, 5-dye Diploid SSR | `Standard_500(-250)_Orange` | 611 | 100.0% | **579 / 611 (94.8%)** | 0.942 | 0.588 bp |
+| ***Plukenetia volubilis* AFLP Errors** (`10.5061/dryad.j702j`) | **Model 310 (`MTRX`)**, 5-dye AFLP | `Standard_600_Orange` | 852 | 100.0% | **849 / 852 (99.7%)** | 1.000 | 0.229 bp |
+| **Poelchau & Hamrick (2012)** — *B. simaruba* (`10.5061/dryad.jr421`) | 3730, 4-dye Dominant AFLP | `Standard_500_23frag_Red` | 860 | 100.0% | **853 / 860 (99.2%)** | 1.000 | 0.139 bp |
+| **Kuesters et al. (2025)** — `pooledpeaks` (`10.21105/joss.07853`) | **3730 + 3200**, 5-dye Pooled SSR | `Standard_600_Orange` | 12 | 100.0% | **12 / 12 (100.0%)** | 1.000 | 0.151 bp |
+| **Total (6 Independent Peer-Reviewed Studies)** | **3 instrument gens, 4- & 5-dye** | **4 size standards** | **4,782** | **100.0%** | **4,711 / 4,782 (98.52%)** | — | **0.184 bp** |
+
+- **Sizing Algorithm Precision (Leave-One-Out Cross-Validation, `n = 4,711` calibrated traces):** `local_southern` achieves the lowest median LOO sizing error (**`0.1837 bp`**, IQR `0.3766 bp`), outperforming `poly3` (`0.1848 bp`, IQR `0.5400 bp`), `cubic_spline` (`0.2219 bp`, IQR `0.4874 bp`), and `poly2` (`0.7415 bp`, IQR `0.8333 bp`).
+- **Encrypted ABIF v3.00 `.hid` Robustness:** **8 / 8** encrypted 6-dye v3.00 `.hid` files (NCBI OSIRIS public-domain test suite) are cleanly flagged (`data_kind="encrypted"`) and rejected with a clear `ABIFError` without crashing or leaking binary bytes into headers.
+
+#### 2. Empirical Genotype Concordance, Multi-Allele Recovery & Reproducibility
+
+| Benchmark Dataset & Protocol | Comparisons | Key Measured Accuracy / Reproducibility |
+| :--- | ---: | :--- |
+| **Banayo et al. (2023) Philippine Pigs** (196 pigs × 20 ISAG–FAO dinucleotide SSRs, strict 5-fold CV empirical kit bins — zero test leakage) | 3,761 unseen diploid genotypes (`7,522` alleles) | **All unseen calls:** **92.69%** allele / **87.42%** exact diploid genotype concordance.<br>**Automated Pass Gate (`GQ ≥ 0.75`, 71.2% of calls):** **96.71%** allele / **94.36%** exact genotype concordance *(vs. 70.30% in `GQ < 0.75` flagged calls — >5× error enrichment for targeted visual review)*. |
+| **Banayo et al. (2023) Cross-Plate Anchor Runs** (`S0005` across 25 independent CE plates) | 25 plates (`18` `N182` + `7` `Q475`) | **96.0%** cross-plate genotype repeatability; **0.076 bp** primary-allele sizing SD (**0.111 bp** median across alleles). |
+| **SW Florida Loggerhead Sea Turtles 2016** (37 individuals × 7 tetranucleotide SSRs, 100% unsupervised `Run Mobility Offset`) | 259 diploid genotypes (`518` alleles) | **Automated Pass Gate (`GQ ≥ 0.75`):** **92.18%** allele / **84.35%** exact diploid genotype concordance *(zero kit training data)*. |
+| **Poelchau & Hamrick (2012) *B. simaruba* AFLP** (588 trees × 152 published loci, zero-touch nominal bins) | 89,376 binary 0/1 calls (+ 39 `_rep_` pairs) | **79.64%** binary concordance (F1 **79.44%**, κ = **0.593**); **73.60%** technical replicate repeatability across 39 `_rep_` trace pairs. |
+| **Kuesters et al. (2025) `pooledpeaks`** (6 `a`/`b` replicate pairs across 2012 Model 3730 & 2022 Model 3200 + `Shae_10` pooled frequencies) | 122 shared peaks + 33 frequency points | **0.042 bp** median replicate `\|Δbp\|` (sizing SD **0.096 bp** overall, **0.049 bp** on Model 3200); **Pearson *r* = 0.9999** (`MAE = 0.0017`) vs. published pooled allele frequencies. |
+
+#### 3. Computational Throughput, Memory & SQLite Archive Scalability
+
+- **End-to-End Batch Scoring (`banayo2023_pigs`):** All **1,518 `.fsa` traces** (`4,306` locus calls, full preprocessing + sizing + crosstalk + enhanced calling) completed in **35.65 s** (**42.6 traces/s**, **120.8 calls/s**) with **257.7 MB** peak RSS memory on a single Apple Silicon laptop core.
+- **SQLite Archive Scaling (`1,000 → 100,000` indexed samples):**
+
+| Indexed Samples | Batch Index Rate | SQLite File Size | Multi-Facet Search `p50` | Multi-Facet Search `p95` |
+| ---: | ---: | ---: | ---: | ---: |
+| **1,000** | 112,098 /s | 0.82 MB | **0.09 ms** | 0.55 ms |
+| **10,000** | 98,706 /s | 6.80 MB | **0.60 ms** | 3.21 ms |
+| **50,000** | 87,871 /s | 33.95 MB | **2.69 ms** | 16.44 ms |
+| **100,000** | 78,184 /s | 68.41 MB | **5.26 ms** | 35.67 ms |
+
 ### Recommended Validation Before Routine Production Use
 
 When migrating an existing marker set into FragmentMapper:
 1. Import **&ge; 100 previously scored `.fsa` files**, your `*_Panels.txt` and `*_Bins.txt` files, and your historical genotypes table (*File &rarr; Import Historical Genotypes Table...*).
-2. Click **Analyze**, switch to the **Genotypes** tab, and tick **Mismatches vs. Historical** to verify concordance across loci and apply any systematic polymer/instrument bin offset (**Shift Bins...**) if needed.
+2. Click **Analyze**, switch to the **Genotypes** tab, and tick **Mismatches vs. Historical** to verify concordance across loci and apply any systematic polymer/instrument bin offset (**Shift Bins...** or **Run Mobility Offset**) if needed.
 
 ---
 

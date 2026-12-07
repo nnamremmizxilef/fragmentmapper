@@ -1,4 +1,4 @@
-% FragmentMapper User Manual & Scientific Reference (v0.1.3)
+% FragmentMapper User Manual & Scientific Reference (v0.1.4)
 % Compile from repository root:
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
@@ -36,7 +36,7 @@
   linkcolor=FMPrimary,
   urlcolor=FMAccent,
   citecolor=FMPrimary,
-  pdftitle={FragmentMapper v0.1.3 User Manual \& Scientific Reference},
+  pdftitle={FragmentMapper v0.1.4 User Manual \& Scientific Reference},
   pdfauthor={Felix Zimmermann},
   pdfsubject={Capillary-Electrophoresis Fragment Analysis and Microsatellite Genotyping}
 }
@@ -57,7 +57,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\color{FMMuted}\leftmark}
-\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.1.3 Manual}
+\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.1.4 Manual}
 \fancyfoot[C]{\small\color{FMMuted}\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -115,7 +115,7 @@ for macOS, Windows, and Linux\par}
 \small
 \renewcommand{\arraystretch}{1.35}
 \begin{tabularx}{\linewidth}{@{}r X@{}}
-\textbf{Software Version:} & \textbf{0.1.3} \\
+\textbf{Software Version:} & \textbf{0.1.4} \\
 \textbf{Author \& License:} & Felix Zimmermann \textbullet{} MIT License (Open Source, Offline, Licence-Free) \\
 \textbf{Source \& Issues:} & \url{https://github.com/nnamremmizxilef/fragmentmapper} \\
 \textbf{Supported Inputs:} & \texttt{.fsa} / \texttt{.hid} (ABIF binary, read-only), \texttt{*\_Panels.txt}, \texttt{*\_Bins.txt} \\
@@ -143,9 +143,9 @@ or endorsed by any commercial instrument or software manufacturer.\\[4pt]
 Pre-built standalone packages for macOS, Windows, and Linux are published on \href{https://github.com/nnamremmizxilef/fragmentmapper/releases/latest}{GitHub Releases}:
 
 \begin{itemize}
-  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.1.3-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
-  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.1.3-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
-  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.1.3-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
+  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.1.4-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
+  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.1.4-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.1.4-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
   \item \textbf{From Source (macOS / Windows / Linux):} Install Python 3.10+, run \texttt{pip install -r requirements.txt}, and launch via \texttt{python -m fragmentmapper} (or double-click the macOS \texttt{.command} / Windows \texttt{.bat} launcher in the repository root).
 \end{itemize}
 
@@ -198,7 +198,7 @@ Hover your cursor over any button, analysis parameter, checkbox, or table column
 \end{figure}
 
 \begin{itemize}
-  \item \textbf{Projects Folder Organizer:} Group projects into nested folders (\ui{+Folder}), reorder projects or folders via drag-and-drop or the header \ui{$\uparrow$ / $\downarrow$} controls, rename items (\key{F2} or right-click), or remove items from the viewer (\key{Delete} or trash icon). Removing a project or folder only updates FragmentMapper's local SQLite workspace and \textbf{never deletes or alters raw \texttt{.fsa}/\texttt{.hid} files on disk}.
+  \item \textbf{Projects Folder Organizer (Local \& Server Folders + Sidebar Undo/Redo):} Group projects into nested folders (\ui{+Folder}), filter instantly with \ui{Filter projects\dots}, reorder projects or folders via drag-and-drop or the header \ui{$\uparrow$ / $\downarrow$} controls, rename items (\key{F2} or right-click), or click \ui{Import Folder\dots} to import a local or mounted network/server folder directly as a Project (or a parent folder of plate subfolders as a Project Folder with one Project per plate). Projects display \textit{Local}, \textit{Network/Server}, or \textit{Offline} icons with source-path tooltips; right-click any project for \ui{Reveal Source Folder}, \ui{Relink Source Folder\dots} (preserving all calls and edits if a mount point changes), or \ui{Copy Traces Locally (Offline Copy)\dots}. Removing a project or folder (\key{Delete} or trash icon) strictly updates FragmentMapper's workspace and \textbf{never deletes or alters raw \texttt{.fsa}/\texttt{.hid} files on disk}. Dedicated header \ui{Undo / Redo} buttons (\key{Ctrl+Z}/\key{Cmd+Z} when the sidebar has focus) undo any move, rename, reorder, import, or accidental project removal.
   \item \textbf{Spreadsheet-Speed Table Editing:} Double-clicking \textit{Sample Type}, \textit{Panel}, \textit{Size Standard}, or \textit{Analysis Method} opens the dropdown immediately and propagates your choice across all selected rows. Standard \key{Ctrl+C}/\key{Ctrl+V} copies and pastes cells or rectangular blocks, and \key{Ctrl+D} fills the top value down. All edits support multi-step \ui{Undo / Redo} (\key{Ctrl+Z}/\key{Ctrl+Y}).
   \item \textbf{Project Panels Filter:} On shared lab computers with dozens of installed panels, click \ui{Project Panels\dots} to restrict dropdown menus to only the panels relevant to the active project.
   \item \textbf{Multi-Level Sorting \& Review Bookmarks:} Hold \key{Shift} while clicking column headers (or click \ui{Multi-Sort\dots}) to sort by up to three columns (e.g.\ \textit{Sample Name} $\rightarrow$ \textit{Panel} $\rightarrow$ \textit{Well}). Tick \ui{Reviewed} (or filter via \ui{Unreviewed only}) to track review progress across large plates.
@@ -213,7 +213,7 @@ Hover your cursor over any button, analysis parameter, checkbox, or table column
   \caption{The \texttt{Genotypes} tab with instant search, \texttt{Flagged only} and \texttt{Mismatches vs.\ Historical} filters, colour-coded review cues, and inline editable comments.}
 \end{figure}
 
-Every locus call receives a \textbf{Genotype Quality} score $\mathrm{GQ} \in [0,1]$, starting at $1.00$ and reduced by weighted penalties for any raised quality flag (Table~\ref{tab:flags}). Manually edited calls are highlighted in soft blue and preserved automatically on re-analysis; mismatches against imported historical genotypes (\textit{File $\rightarrow$ Import Historical Genotypes Table\dots}) are highlighted in soft red.
+Every locus call receives a \textbf{Genotype Quality} score $\mathrm{GQ} \in [0,1]$, starting at $1.00$ and reduced by weighted penalties for any raised quality flag (Table~\ref{tab:flags}). Manually edited calls are highlighted in soft blue and preserved automatically on re-analysis; mismatches against imported historical genotypes (\textit{File $\rightarrow$ Import Historical Genotypes Table\dots}) are highlighted in soft red. For rapid exports without opening Export Studio, click \ui{Quick Export $\blacktriangledown$} (or press \key{Ctrl+E}) directly above the table to save \textbf{Long}, \textbf{Wide Matrix}, or \textbf{Binary 0/1 (AFLP)} tables in \texttt{.txt}/\texttt{.tsv}, \texttt{.csv}, or \texttt{.html}, or copy directly to the clipboard (with an optional \textit{Export currently filtered rows only} toggle).
 
 \begin{table}[htbp]
 \centering
@@ -454,11 +454,13 @@ FragmentMapper combines \textbf{clean-room implementations of published capillar
 
 Candidate peaks in the size-standard channel are matched to nominal ladder lengths via FragmentMapper's \textbf{dynamic-programming matcher}, which minimizes interval changes in electrophoretic mobility rate (scans per nucleotide) while permitting leading/trailing unmatched peaks and modelling capillary end-compression (accurately resolving closely spaced terminal peaks such as 490/500~nt), followed by iterative polynomial outlier refinement.
 
-By default, calibrated fragment lengths $L(m)$ at scan $m$ are computed using the \textbf{Local Southern} reciprocal mobility method \cite{southern1979,elder1983}. For each consecutive triplet of matched standard peaks $(m_i, L_i)$, the exact hyperbola
+By default, calibrated fragment lengths $L(m)$ at scan $m$ are computed using the \textbf{Local Southern} reciprocal mobility method \cite{southern1979,elder1983}. To maintain full IEEE~754 float64 precision even across collinear capillary intervals (zero catastrophic cancellation), FragmentMapper represents each consecutive triplet $(m_1,L_1),(m_2,L_2),(m_3,L_3)$ in algebraically equivalent centered M\"obius form
 \begin{equation}
-  (L - L_0)(m - m_0) = c \quad\Longleftrightarrow\quad L(m) = L_0 + \frac{c}{m - m_0}
+  L(m) = L_2 + \frac{a\,(m - m_2)}{1 + b\,(m - m_2)}, \qquad
+  b = \frac{s_1 - s_3}{L_3 - L_1}, \qquad
+  s_1 = \frac{L_1 - L_2}{m_1 - m_2},\; s_3 = \frac{L_3 - L_2}{m_3 - m_2},
 \end{equation}
-is solved analytically via linear system $m L = m_0 L + L_0 m + (c - L_0 m_0)$. Interior intervals average the overlapping left-shifted and right-shifted triplet curves. Interpolating cubic splines and global 2nd/3rd-order polynomials are also available.
+which matches $(L - L_0)(m - m_0) = c$ identically whenever curvature is non-zero and reduces smoothly to exact linear interpolation ($b = 0$) when $s_1 = s_3$. Interior intervals average the overlapping left- and right-shifted triplet curves. Interpolating cubic splines and global 2nd/3rd-order polynomials are also available, alongside built-in definitions for 500-Orange, 500-Red, 400HD-Red, 500-23frag-Red, and 600-Orange standards (plus automatic \texttt{MTRX(4)} spectral deconvolution for legacy single-capillary Model~310 \texttt{.fsa} files).
 
 FragmentMapper computes a composite \textbf{Sizing Quality} score $\mathrm{SQ} \in [0,1]$ from matched ladder coverage and 4th-degree polynomial smoothness residuals $r_i$ ($n_{\text{matched}} \ge 6$, else $\mathrm{SQ}=0$):
 \begin{equation}
@@ -495,6 +497,47 @@ Adapted from Peccoud \cite{peccoud2025} and generalized to arbitrary ploidy ($1\
   \end{equation}
   \item Performs \textbf{project-wide 1-bp microvariant rescue} across diploid cohorts by comparing each homozygote's $\pm 1\text{ bp}$ peak ratio against $6\times$ the mean $\pm 1\text{ bp}$ adenylation ratio observed across diploid heterozygotes at the same locus.
   \item Supports \textbf{per-project linear marker mobility offsets} $y = a + b x$, fitted via robust per-bin medians without modifying master panel definitions.
+\end{itemize}
+
+\section{External Validation and Performance Benchmarks}
+
+FragmentMapper v0.1.4 was benchmarked reproducibly via \texttt{benchmarks/download\_datasets.py} and \texttt{benchmarks/run\_validation.py} on \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 independent peer-reviewed studies} spanning 3 capillary instrument generations (Models 310, 3200/3500, and 3730), 4- and 5-dye chemistries, and 4 internal size standards, plus 8 public-domain encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{docs/images/09_validation_benchmarks.png}
+  \caption{Cross-study external validation and performance benchmarks across 4,782 publicly archived \texttt{.fsa} traces from 6 peer-reviewed studies and 100,000-sample SQLite archive scaling.}
+  \label{fig:validation}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Zero-touch ABIF parsing, EPT telemetry coverage, and internal size-standard calibration across 6 independent open-access capillary-electrophoresis studies ($n = 4{,}782$ \texttt{.fsa} traces).}
+\label{tab:validation}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X l r r r r@{}}
+\toprule
+\textbf{External Study (DOI)} & \textbf{Standard} & \textbf{Traces} & \textbf{Pass ($\mathrm{SQ}\ge 0.75$)} & \textbf{Med.\ SQ} & \textbf{LOO $|\Delta\mathrm{bp}|$} \\
+\midrule
+Banayo et al.\ (2023) Pigs (\texttt{dryad.b8gtht7gg}) & 400HD-Red & 1,518 & 100.0\% & 1.000 & 0.092 bp \\
+SW Florida Turtles 2013--15 (\texttt{dryad.q2kf0}) & 500(-250)-Orange & 929 & 96.9\% & 0.949 & 0.689 bp \\
+Florida Turtles 2016 Repeats (\texttt{dryad.t38b3k2}) & 500(-250)-Orange & 611 & 94.8\% & 0.942 & 0.588 bp \\
+\textit{Plukenetia} AFLP, Model 310 (\texttt{dryad.j702j}) & 600-Orange & 852 & 99.7\% & 1.000 & 0.229 bp \\
+Poelchau \& Hamrick (2012) AFLP (\texttt{dryad.jr421}) & 500-23frag-Red & 860 & 99.2\% & 1.000 & 0.139 bp \\
+Kuesters et al.\ (2025) \texttt{pooledpeaks} (\texttt{joss.07853}) & 600-Orange & 12 & 100.0\% & 1.000 & 0.151 bp \\
+\midrule
+\textbf{Total (100.0\% parsed \& EPT coverage)} & \textbf{4 standards} & \textbf{4,782} & \textbf{98.52\%} & --- & \textbf{0.184 bp} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Key empirical validation findings:
+\begin{itemize}
+  \item \textbf{Sizing Algorithm Precision ($n = 4{,}711$ calibrated traces, interior LOO cross-validation):} \texttt{local\_southern} achieved the lowest median error (\textbf{0.1837 bp}, IQR 0.3766 bp), ahead of \texttt{poly3} (0.1848 bp, IQR 0.5400 bp), \texttt{cubic\_spline} (0.2219 bp, IQR 0.4874 bp), and \texttt{poly2} (0.7415 bp, IQR 0.8333 bp). All 8 encrypted ABIF v3.00 \texttt{.hid} files were cleanly detected and rejected without crashing.
+  \item \textbf{Diploid Microsatellite Concordance:} On Banayo et al.\ (2023) Philippine pigs (196 individuals $\times$ 20 ISAG--FAO dinucleotide SSRs = 3,761 unseen test genotypes under strict 5-fold CV empirical kit bin calibration), overall concordance reached \textbf{92.69\%} (alleles) / \textbf{87.42\%} (exact diploid genotypes), rising to \textbf{96.71\%} allele / \textbf{94.36\%} exact genotype concordance within the automated $\mathrm{GQ} \ge 0.75$ pass gate (71.2\% of calls; flagged $\mathrm{GQ} < 0.75$ calls enriched discordances $>5\times$). Across 25 independent cross-plate \texttt{S0005} anchor runs, genotype repeatability was \textbf{96.0\%} with \textbf{0.076 bp} primary-allele sizing SD. On SW Florida loggerhead turtles (37 individuals $\times$ 7 tetranucleotide SSRs, 100\% unsupervised \ui{Run Mobility Offset}), the $\mathrm{GQ} \ge 0.75$ pass gate achieved \textbf{92.18\%} allele / \textbf{84.35\%} genotype concordance.
+  \item \textbf{Dominant AFLP \& Multi-Allele Pooled Peaks:} On Poelchau \& Hamrick (2012) \textit{Bursera simaruba} AFLP profiles (588 trees $\times$ 152 loci = 89,376 binary calls, zero-touch nominal bins), concordance was \textbf{79.64\%} (F1 79.44\%, $\kappa = 0.593$) with 73.60\% technical replicate repeatability across 39 \texttt{\_rep\_} pairs. On Kuesters et al.\ (2025) \texttt{pooledpeaks} (6 technical replicate pairs across 2012 Model~3730 and 2022 Model~3200 runs, 122 shared peaks), replicate sizing SD was \textbf{0.0964 bp} (0.0488 bp on Model~3200; median $|\Delta\mathrm{bp}| = 0.0419\text{ bp}$), and pooled \texttt{Shae\_10} peak-height fractions matched published allele frequencies with Pearson $r = \mathbf{0.9999}$ ($\mathrm{MAE} = 0.0017$).
+  \item \textbf{Throughput, Memory \& SQLite Archive Scalability:} End-to-end scoring of all 1,518 Banayo pig traces (4,306 locus calls) completed in \textbf{35.65 s} (\textbf{42.6 traces/s}, \textbf{120.8 calls/s}; peak RSS \textbf{257.7 MB}). Across 1,000 $\rightarrow$ 100,000 indexed SQLite archive samples (68.4 MB DB at 100k), multi-facet search latency remained interactive at \textbf{5.26 ms} (p50) and \textbf{35.67 ms} (p95).
 \end{itemize}
 
 \begin{thebibliography}{9}

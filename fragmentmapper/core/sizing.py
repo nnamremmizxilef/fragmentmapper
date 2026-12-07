@@ -37,6 +37,12 @@ BUILTIN_SIZE_STANDARDS = {
     "Standard_500(-250)_Orange": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
     "Standard_500_Red": [35, 50, 75, 100, 139, 150, 160, 200, 250, 300, 340, 350, 400, 450, 490, 500],
     "Standard_500(-250)_Red": [35, 50, 75, 100, 139, 150, 160, 200, 300, 340, 350, 400, 450, 490, 500],
+    "Standard_400HD_Red": [
+        50, 60, 90, 100, 120, 150, 160, 180, 190, 200, 220, 240, 260, 280, 290, 300, 320, 340, 360, 380, 400,
+    ],
+    "Standard_500_23frag_Red": [
+        70, 80, 90, 100, 120, 140, 160, 180, 190, 200, 220, 240, 260, 280, 300, 320, 340, 360, 380, 400, 450, 490, 500,
+    ],
     "Standard_600_Orange": [
         20, 40, 60, 80, 100, 114, 120, 140, 160, 180, 200, 214, 220, 240, 250, 260,
         280, 300, 314, 320, 340, 360, 380, 400, 414, 420, 440, 460, 480, 500, 514,
@@ -100,6 +106,27 @@ def _southern3(m: np.ndarray, L: np.ndarray):
     return m0, L0, d + L0 * m0
 
 
+def _southern3_stable(m: np.ndarray, L: np.ndarray):
+    """Numerically stable centered Möbius form of Elder & Southern's 3-point hyperbola.
+
+    Represents L(m) = L2 + a*(m - m2) / (1 + b*(m - m2)) passing exactly through
+    (m0, L0), (m1, L1), (m2, L2). Algebraically identical to L0 + c/(m - m0)
+    whenever the 3 points have non-zero curvature, and smoothly reduces to exact
+    linear interpolation (b = 0) with full float64 precision when the 3 points
+    are collinear or nearly collinear (eliminating catastrophic cancellation).
+    """
+    m1, m2, m3 = float(m[0]), float(m[1]), float(m[2])
+    L1, L2, L3 = float(L[0]), float(L[1]), float(L[2])
+    u1, u3 = m1 - m2, m3 - m2
+    if abs(u1) < 1e-12 or abs(u3) < 1e-12 or abs(L3 - L1) < 1e-12:
+        return None
+    s1 = (L1 - L2) / u1
+    s3 = (L3 - L2) / u3
+    b = (s1 - s3) / (L3 - L1)
+    a = 0.5 * (s1 * (1.0 + b * u1) + s3 * (1.0 + b * u3))
+    return (m2, L2, a, b)
+
+
 class Calibrator:
     """Maps scan numbers (float) to fragment size (nt)."""
 
@@ -112,12 +139,7 @@ class Calibrator:
             raise ValueError("at least 4 matched standard peaks are required")
         if method == "local_southern":
             n = len(self.x)
-            self._curves = []
-            for i in range(n - 2):
-                try:
-                    self._curves.append(_southern3(self.x[i : i + 3], self.y[i : i + 3]))
-                except np.linalg.LinAlgError:
-                    self._curves.append(None)
+            self._curves = [_southern3_stable(self.x[i : i + 3], self.y[i : i + 3]) for i in range(n - 2)]
         elif method == "cubic_spline":
             self._spline = CubicSpline(self.x, self.y, extrapolate=True)
         elif method in ("poly2", "poly3"):
@@ -129,9 +151,11 @@ class Calibrator:
     def _eval(curve, m):
         if curve is None:
             return np.full_like(m, np.nan)
-        m0, L0, c = curve
+        m2, L2, a, b = curve
+        u = m - m2
+        denom = 1.0 + b * u
         with np.errstate(divide="ignore", invalid="ignore"):
-            return L0 + c / (m - m0)
+            return np.where(np.abs(denom) > 1e-12, L2 + (a * u) / denom, np.nan)
 
     def size(self, scans, extrapolate: bool = False) -> np.ndarray:
         m = np.atleast_1d(np.asarray(scans, float))
@@ -146,7 +170,15 @@ class Calibrator:
                     vals.append(self._eval(self._curves[i - 1], m[sel]))
                 if i + 2 <= n - 1:
                     vals.append(self._eval(self._curves[i], m[sel]))
-                out[sel] = np.nanmean(np.vstack(vals), axis=0) if vals else np.nan
+                if vals:
+                    stacked = np.vstack(vals)
+                    valid_cols = np.any(np.isfinite(stacked), axis=0)
+                    col_out = np.full(stacked.shape[1], np.nan)
+                    if np.any(valid_cols):
+                        col_out[valid_cols] = np.nanmean(stacked[:, valid_cols], axis=0)
+                    out[sel] = col_out
+                else:
+                    out[sel] = np.nan
         elif self.method == "cubic_spline":
             out = self._spline(m)
         else:
@@ -240,25 +272,40 @@ def refine_match(xm: np.ndarray, sm: np.ndarray, peaks_x: np.ndarray, ladder: Se
 
 
 # --------------------------------------------------------------- matching
-def _candidate_peaks(traces: np.ndarray, std_channel: int, min_height: float, max_candidates: int):
+def _candidate_peaks(
+    traces: np.ndarray,
+    std_channel: int,
+    min_height: float,
+    max_candidates: int,
+    n_expected: int = 16,
+):
     pk = find_trace_peaks(traces[std_channel], min_height=min_height)
     if len(pk.scan) == 0:
         return np.zeros(0), np.zeros(0), np.zeros(0)
     scans, heights = pk.scan.astype(float), pk.height.astype(float)
+    all_scans = scans.copy()
     others = [c for c in range(traces.shape[0]) if c != std_channel]
     tall = heights > 2.0 * np.median(heights)
     bad = np.zeros(len(scans), bool)
     for k, s in enumerate(scans.astype(int)):
-        if not tall[k]:
-            continue
         lo, hi = max(0, s - 2), s + 3
-        n_co = sum(traces[c, lo:hi].max() > 0.5 * heights[k] for c in others)
-        bad[k] = n_co >= 2
-    all_scans = scans[~bad]
+        if heights[k] >= 28000.0:
+            # Saturated dye-front / primer-blob spike across multiple channels
+            n_co = sum(traces[c, lo:hi].max() > 0.5 * heights[k] for c in others)
+            bad[k] = n_co >= 2
+        elif tall[k]:
+            # True strong spectral pull-up from much taller peaks in >=2 other dyes
+            n_co = sum(traces[c, lo:hi].max() > 1.5 * heights[k] for c in others)
+            bad[k] = n_co >= 2
     scans, heights = scans[~bad], heights[~bad]
     if len(heights) > 5:
-        ref = np.median(np.sort(heights)[-max_candidates:])
-        keep = heights <= 4.0 * ref
+        # Estimate typical ladder amplitude from the top n_expected unsaturated peaks
+        # (never diluted by low-amplitude background bumps when many noise peaks exist)
+        unsat = heights[heights < 30000.0]
+        pool = unsat if len(unsat) >= max(4, n_expected // 2) else heights
+        top_k = min(len(pool), max(int(n_expected), 8))
+        ref = float(np.median(np.sort(pool)[-top_k:]))
+        keep = heights <= max(4.0 * ref, 500.0)
         scans, heights = scans[keep], heights[keep]
     if len(scans) > max_candidates:
         top = np.sort(np.argsort(heights)[-max_candidates:])
@@ -327,10 +374,12 @@ def size_sample(traces: np.ndarray, std_channel: int, sizes: Sequence[float],
                 method: str = "local_southern", min_height: float = 50.0) -> SizingResult:
     """Detect, match and calibrate the internal size standard of one sample."""
     sizes = sorted(float(v) for v in sizes)
+    max_cand = min(max(3 * len(sizes), 48), 72)
     cand, _, all_peaks = _candidate_peaks(
-        traces, std_channel, min_height, max_candidates=max(3 * len(sizes), 30)
+        traces, std_channel, min_height, max_candidates=max_cand, n_expected=len(sizes)
     )
-    ms, sz = match_ladder(cand, sizes)
+    end_skip = max(4, len(sizes) // 4)
+    ms, sz = match_ladder(cand, sizes, max_end_skip=end_skip)
     if len(ms) >= 5:
         ms, sz = refine_match(ms, sz, all_peaks, sizes)
     res = SizingResult(ms, sz, method, candidate_scans=all_peaks)

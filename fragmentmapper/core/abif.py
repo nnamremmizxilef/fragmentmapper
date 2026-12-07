@@ -167,6 +167,25 @@ class AbifFile:
             return default
         return data  # unknown / user type: raw bytes
 
+    def _get_str(self, name: str, number: int = 1, default: str = "") -> str:
+        """Decode a metadata tag as a safe string (never leaking raw encrypted bytes)."""
+        v = self.get(name, number, None)
+        if v is None:
+            return default
+        if isinstance(v, str):
+            return v
+        if isinstance(v, (bytes, bytearray)):
+            return default
+        return str(v)
+
+    def is_encrypted(self) -> bool:
+        """Return True if trace DATA tags use encrypted ABIF v3.00 element types (etype >= 28)."""
+        for tag in RAW_TAGS + ANALYSED_TAGS:
+            e = self.entries.get(tag)
+            if e is not None and e.etype >= 28:
+                return True
+        return False
+
     # ------------------------------------------------------------- traces
     def trace_tags(self) -> Tuple[List[Tuple[str, int]], str]:
         tags = [t for t in RAW_TAGS if t in self.entries]
@@ -175,29 +194,63 @@ class AbifFile:
         tags = [t for t in ANALYSED_TAGS if t in self.entries]
         return tags, "analysed"
 
-    def traces(self, kind: str = "auto") -> np.ndarray:
-        """Return an (n_dyes, n_scans) float32 array of fluorescence."""
+    def traces(self, kind: str = "auto", apply_matrix: bool = True) -> np.ndarray:
+        """Return an (n_dyes, n_scans) float32 array of dye-separated fluorescence.
+
+        For legacy single-capillary instruments (e.g. model 310) that store raw
+        CCD filter channels with a positive dark-current baseline alongside a
+        spectral multicomponent matrix ``MTRX(4)``, baseline subtraction and
+        spectral deconvolution are applied automatically when *apply_matrix* is True.
+        """
+        if self.is_encrypted():
+            raise ABIFError(
+                f"{self.path}: encrypted ABIF v{self.version / 100:.2f} .hid trace tags are not "
+                "supported; please export unencrypted .fsa/.hid traces from the instrument"
+            )
         if kind == "raw":
             tags = [t for t in RAW_TAGS if t in self.entries]
+            resolved_kind = "raw"
         elif kind == "analysed":
             tags = [t for t in ANALYSED_TAGS if t in self.entries]
+            resolved_kind = "analysed"
         else:
-            tags, _ = self.trace_tags()
+            tags, resolved_kind = self.trace_tags()
         if not tags:
             raise ABIFError(f"{self.path}: no trace data")
-        arrs = [np.asarray(self.get(*t), dtype=np.float32) for t in tags]
+        arrs = []
+        for t in tags:
+            raw_v = self.get(*t)
+            if isinstance(raw_v, (bytes, bytearray)) or raw_v is None:
+                raise ABIFError(f"{self.path}: unsupported/encrypted trace payload in {t}")
+            arrs.append(np.asarray(raw_v, dtype=np.float32))
         n = min(len(a) for a in arrs)
-        return np.vstack([a[:n] for a in arrs])
+        mat = np.vstack([a[:n] for a in arrs])
+
+        # Apply embedded multicomponent matrix MTRX(4) for un-deconvolved legacy CCD files
+        if apply_matrix and resolved_kind == "raw" and ("MTRX", 4) in self.entries:
+            mtrx_raw = self.get("MTRX", 4)
+            n_ch = mat.shape[0]
+            if (
+                isinstance(mtrx_raw, np.ndarray)
+                and mtrx_raw.size == n_ch * n_ch
+                and all(float(np.median(mat[c])) > 100.0 for c in range(n_ch))
+            ):
+                from .peaks import baseline_correct
+
+                bc = np.vstack([baseline_correct(mat[c], window=101) for c in range(n_ch)]).astype(np.float64)
+                M = mtrx_raw.astype(np.float64).reshape(n_ch, n_ch) / 1000.0
+                mat = np.maximum(0.0, M @ bc).astype(np.float32)
+        return mat
 
     def offscale_scans(self) -> np.ndarray:
         v = self.get("OfSc", 1)
-        if v is None:
+        if v is None or isinstance(v, (bytes, bytearray)):
             return np.zeros(0, dtype=np.int64)
         return np.atleast_1d(np.asarray(v, dtype=np.int64))
 
     def dye_names(self) -> List[str]:
         n = self.get("Dye#", 1) or len(self.trace_tags()[0])
-        return [self.get("DyeN", i, "") or f"Dye{i}" for i in range(1, int(n) + 1)]
+        return [self._get_str("DyeN", i) or f"Dye{i}" for i in range(1, int(n) + 1)]
 
     def ept_telemetry(self) -> Dict[str, np.ndarray]:
         """Return electrophoresis run telemetry arrays (Voltage, Current, Power, Oven Temp) if present."""
@@ -245,19 +298,19 @@ class AbifFile:
         return FsaHeader(
             path=os.path.abspath(self.path),
             file_name=os.path.basename(self.path),
-            sample_name=self.get("SpNm", 1) or self.get("SMPL", 1) or "",
-            well=self.get("TUBE", 1) or "",
-            run_name=self.get("RunN", 1) or "",
-            container=self.get("CTNM", 1) or self.get("CTID", 1) or "",
-            instrument=self.get("MCHN", 1) or "",
-            model=self.get("MODL", 1) or "",
+            sample_name=self._get_str("SpNm", 1) or self._get_str("SMPL", 1),
+            well=self._get_str("TUBE", 1),
+            run_name=self._get_str("RunN", 1),
+            container=self._get_str("CTNM", 1) or self._get_str("CTID", 1),
+            instrument=self._get_str("MCHN", 1),
+            model=self._get_str("MODL", 1),
             run_start=run_start,
-            dye_set=self.get("DySN", 1) or "",
-            size_standard=self.get("StdF", 1) or "",
+            dye_set=self._get_str("DySN", 1),
+            size_standard=self._get_str("StdF", 1),
             dye_names=self.dye_names(),
             n_dyes=len(tags),
             n_scans=int(n_scans),
-            data_kind=kind,
+            data_kind="encrypted" if self.is_encrypted() else kind,
             sha1=hashlib.sha1(self._buf).hexdigest(),
         )
 

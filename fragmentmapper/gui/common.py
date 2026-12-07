@@ -196,6 +196,52 @@ def icon(kind: str) -> QIcon:
         q.drawLine(QPointF(s * 0.42, s * 0.41), QPointF(s * 0.42, s * 0.70))
         q.drawLine(QPointF(s * 0.58, s * 0.41), QPointF(s * 0.58, s * 0.70))
 
+    def undo_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.45))
+        q.setBrush(Qt.NoBrush)
+        q.drawLine(QPointF(s * 0.22, s * 0.42), QPointF(s * 0.38, s * 0.26))
+        q.drawLine(QPointF(s * 0.22, s * 0.42), QPointF(s * 0.38, s * 0.58))
+        path = QPainterPath()
+        path.moveTo(s * 0.24, s * 0.42)
+        path.lineTo(s * 0.62, s * 0.42)
+        path.cubicTo(s * 0.82, s * 0.42, s * 0.82, s * 0.74, s * 0.60, s * 0.74)
+        path.lineTo(s * 0.38, s * 0.74)
+        q.drawPath(path)
+
+    def redo_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.45))
+        q.setBrush(Qt.NoBrush)
+        q.drawLine(QPointF(s * 0.78, s * 0.42), QPointF(s * 0.62, s * 0.26))
+        q.drawLine(QPointF(s * 0.78, s * 0.42), QPointF(s * 0.62, s * 0.58))
+        path = QPainterPath()
+        path.moveTo(s * 0.76, s * 0.42)
+        path.lineTo(s * 0.38, s * 0.42)
+        path.cubicTo(s * 0.18, s * 0.42, s * 0.18, s * 0.74, s * 0.40, s * 0.74)
+        path.lineTo(s * 0.62, s * 0.74)
+        q.drawPath(path)
+
+    def server_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.3))
+        q.setBrush(Qt.NoBrush)
+        q.drawRoundedRect(QRectF(s * 0.14, s * 0.18, s * 0.72, s * 0.26), 2.0, 2.0)
+        q.drawRoundedRect(QRectF(s * 0.14, s * 0.54, s * 0.72, s * 0.26), 2.0, 2.0)
+        q.drawPoint(QPointF(s * 0.28, s * 0.31))
+        q.drawPoint(QPointF(s * 0.28, s * 0.67))
+        q.drawLine(QPointF(s * 0.56, s * 0.31), QPointF(s * 0.74, s * 0.31))
+        q.drawLine(QPointF(s * 0.56, s * 0.67), QPointF(s * 0.74, s * 0.67))
+
+    def offline_ic(q: QPainter, s: float):
+        q.setPen(_pen("#E59400", 1.5))
+        q.setBrush(Qt.NoBrush)
+        path = QPainterPath()
+        path.moveTo(s * 0.50, s * 0.16)
+        path.lineTo(s * 0.86, s * 0.82)
+        path.lineTo(s * 0.14, s * 0.82)
+        path.closeSubpath()
+        q.drawPath(path)
+        q.drawLine(QPointF(s * 0.50, s * 0.40), QPointF(s * 0.50, s * 0.60))
+        q.drawPoint(QPointF(s * 0.50, s * 0.71))
+
     fns = {
         "analyse": play_green,
         "analyse_white": play_green,
@@ -214,6 +260,10 @@ def icon(kind: str) -> QIcon:
         "up": arrow_up_ic,
         "down": arrow_down_ic,
         "trash": trash_ic,
+        "undo": undo_ic,
+        "redo": redo_ic,
+        "server": server_ic,
+        "offline": offline_ic,
     }
     return QIcon(_draw(fns.get(kind, _peaks), 18))
 
