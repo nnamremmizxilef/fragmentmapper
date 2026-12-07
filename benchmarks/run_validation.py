@@ -1767,6 +1767,28 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
         lines.append(
             f"| {sc['n_samples']:,} | {int(sc['index_rate_per_sec']):,} /s | {sc['db_size_mb']:.2f} MB | **{sc['query_p50_ms']:.2f} ms** | {sc['query_p95_ms']:.2f} ms |"
         )
+    peer_json = RESULTS_DIR / "peer_comparison.json"
+    if peer_json.exists():
+        pr = json.loads(peer_json.read_text(encoding="utf-8"))
+        pc = pr["multi_study_calibration"]["totals"]
+        ml = pr["multi_study_calibration"]["matched_loo"]["matched_fm_vs_fragman"]
+        ppig = pr["banayo_pigs_5fold_cv"]
+        ptur = pr["florida_turtles_unsupervised"]
+        pspd = pr["throughput_comparison"]
+        lines.extend(
+            [
+                "",
+                "## 6. Head-to-Head Peer Comparison (Fragman & Fraggler)",
+                "",
+                "Evaluated reproducibly via `benchmarks/run_peer_comparison.py` on identical external `.fsa` traces, size standards, RFU thresholds, and per-tool self-calibrated 5-fold CV folds (full report in [`PEER_COMPARISON.md`](PEER_COMPARISON.md)):",
+                "",
+                f"- **6-Study Zero-Touch Calibration (`n = {pc['n_files']}` traces):** FragmentMapper **{pc['fragmentmapper_pass_pct']:.1f}%** vs. Fragman `{pr['tools']['fragman']['version']}` **{pc['fragman_pass_pct']:.1f}%** vs. Fraggler `{pr['tools']['fraggler']['version']}` **{pc['fraggler_pass_pct']:.1f}%**.",
+                f"- **Matched-Trace LOO Sizing Error (`n = {ml['n_common_traces']}` common traces):** FragmentMapper **{ml['fragmentmapper']['median_bp']:.4f} bp** vs. Fragman **{ml['fragman']['median_bp']:.4f} bp**.",
+                f"- **Banayo Pigs 20-SSR (`n = 3,761` unseen 5-fold CV, self-calibrated):** FragmentMapper **{ppig['fragmentmapper']['genotype_concordance_pct']:.2f}%** exact GT / **{ppig['fragmentmapper']['allele_concordance_pct']:.2f}%** alleles (**{ppig['fragmentmapper']['pass_gate_genotype_concordance_pct']:.2f}%** / **{ppig['fragmentmapper']['pass_gate_allele_concordance_pct']:.2f}%** at `GQ ≥ 0.75`) vs. Fragman **{ppig['fragman']['genotype_concordance_pct']:.2f}%** / **{ppig['fragman']['allele_concordance_pct']:.2f}%** vs. Fraggler **{ppig['fraggler']['genotype_concordance_pct']:.2f}%** / **{ppig['fraggler']['allele_concordance_pct']:.2f}%**.",
+                f"- **Loggerhead Turtles 7-SSR (`n = 259`, 100% unsupervised):** FragmentMapper **{ptur['fragmentmapper_offset']['genotype_concordance_pct']:.2f}%** exact GT / **{ptur['fragmentmapper_offset']['allele_concordance_pct']:.2f}%** alleles (**{ptur['fragmentmapper_offset']['pass_gate_genotype_concordance_pct']:.2f}%** / **{ptur['fragmentmapper_offset']['pass_gate_allele_concordance_pct']:.2f}%** at `GQ ≥ 0.75`) vs. Fragman (unsupervised shifted) **{ptur['fragman_shifted']['genotype_concordance_pct']:.2f}%** / **{ptur['fragman_shifted']['allele_concordance_pct']:.2f}%** vs. Fraggler **{ptur['fraggler_nominal']['genotype_concordance_pct']:.2f}%**.",
+                f"- **Throughput:** 6-study calibration **{pspd['calib_512']['fragmentmapper_tps']:.1f} traces/s** ({pspd['calib_512']['fragmentmapper_tps'] / max(pspd['calib_512']['fragman_tps'], 0.1):.1f}× vs. Fragman, {pspd['calib_512']['fragmentmapper_tps'] / max(pspd['calib_512']['fraggler_tps'], 0.1):.1f}× vs. Fraggler); Banayo 20-SSR cohort **{pspd['pigs_cohort']['fragmentmapper_tps']:.1f} traces/s** ({pspd['pigs_cohort']['fragmentmapper_tps'] / max(pspd['pigs_cohort']['fragman_tps'], 0.1):.1f}× vs. Fragman, {pspd['pigs_cohort']['fragmentmapper_tps'] / max(pspd['pigs_cohort']['fraggler_tps'], 0.1):.1f}× vs. Fraggler).",
+            ]
+        )
     lines.append("")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

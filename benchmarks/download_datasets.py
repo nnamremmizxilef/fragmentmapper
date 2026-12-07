@@ -31,7 +31,7 @@ from typing import Iterable, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = ROOT / "validation_data"
-UA = "FragmentMapper-Validation/0.2.0"
+UA = "FragmentMapper-Validation/0.2.1"
 
 
 def _ctx() -> ssl.SSLContext:

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional Git tag (e.g. v0.2.0) to publish/update a GitHub Release with the built installers"
+        description: "Optional Git tag (e.g. v0.2.1) to publish/update a GitHub Release with the built installers"
         required: false
         default: ""
 

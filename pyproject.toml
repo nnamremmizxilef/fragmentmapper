@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fragmentmapper"
-version = "0.2.0"
+version = "0.2.1"
 authors = [{ name = "Felix Zimmermann" }]
 description = "Open-source capillary-electrophoresis fragment analysis and microsatellite genotyping (.fsa/.hid), cross-platform desktop application"
 readme = "README.md"

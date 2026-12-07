@@ -1,4 +1,4 @@
-% FragmentMapper User Manual & Scientific Reference (v0.2.0)
+% FragmentMapper User Manual & Scientific Reference (v0.2.1)
 % Compile from repository root:
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
@@ -36,7 +36,7 @@
   linkcolor=FMPrimary,
   urlcolor=FMAccent,
   citecolor=FMPrimary,
-  pdftitle={FragmentMapper v0.2.0 User Manual \& Scientific Reference},
+  pdftitle={FragmentMapper v0.2.1 User Manual \& Scientific Reference},
   pdfauthor={Felix Zimmermann},
   pdfsubject={Capillary-Electrophoresis Fragment Analysis and Microsatellite Genotyping}
 }
@@ -57,7 +57,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\color{FMMuted}\leftmark}
-\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.2.0 Manual}
+\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.2.1 Manual}
 \fancyfoot[C]{\small\color{FMMuted}\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -115,7 +115,7 @@ for macOS, Windows, and Linux\par}
 \small
 \renewcommand{\arraystretch}{1.35}
 \begin{tabularx}{\linewidth}{@{}r X@{}}
-\textbf{Software Version:} & \textbf{0.2.0} \\
+\textbf{Software Version:} & \textbf{0.2.1} \\
 \textbf{Author \& License:} & Felix Zimmermann \textbullet{} MIT License (Open Source, Offline, Licence-Free) \\
 \textbf{Source \& Issues:} & \url{https://github.com/nnamremmizxilef/fragmentmapper} \\
 \textbf{Supported Inputs:} & \texttt{.fsa} / \texttt{.hid} (ABIF binary, read-only), \texttt{*\_Panels.txt}, \texttt{*\_Bins.txt} \\
@@ -143,9 +143,9 @@ or endorsed by any commercial instrument or software manufacturer.\\[4pt]
 Pre-built standalone packages for macOS, Windows, and Linux are published on \href{https://github.com/nnamremmizxilef/fragmentmapper/releases/latest}{GitHub Releases}:
 
 \begin{itemize}
-  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.2.0-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
-  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.2.0-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
-  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.2.0-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
+  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.2.1-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
+  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.2.1-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.2.1-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
   \item \textbf{From Source (macOS / Windows / Linux):} Install Python 3.10+, run \texttt{pip install -r requirements.txt}, and launch via \texttt{python -m fragmentmapper} (or double-click the macOS \texttt{.command} / Windows \texttt{.bat} launcher in the repository root).
 \end{itemize}
 
@@ -501,7 +501,7 @@ Adapted from Peccoud \cite{peccoud2025} and generalized to arbitrary ploidy ($1\
 
 \section{External Validation and Performance Benchmarks}
 
-FragmentMapper v0.2.0 was benchmarked reproducibly via \texttt{benchmarks/download\_datasets.py} and \texttt{benchmarks/run\_validation.py} on \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 independent peer-reviewed studies} spanning 3 capillary instrument generations (Models 310, 3200/3500, and 3730), 4- and 5-dye chemistries, and 4 internal size standards, plus 8 public-domain encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
+FragmentMapper v0.2.1 was benchmarked reproducibly via \texttt{benchmarks/download\_datasets.py} and \texttt{benchmarks/run\_validation.py} on \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 independent peer-reviewed studies} spanning 3 capillary instrument generations (Models 310, 3200/3500, and 3730), 4- and 5-dye chemistries, and 4 internal size standards, plus 8 public-domain encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
 
 \begin{figure}[htbp]
   \centering
@@ -539,6 +539,45 @@ Key empirical validation findings:
   \item \textbf{Dominant AFLP \& Multi-Allele Pooled Peaks:} On Poelchau \& Hamrick (2012) \textit{Bursera simaruba} AFLP profiles (588 trees $\times$ 152 loci = 89,376 binary calls, zero-touch nominal bins), concordance was \textbf{79.64\%} (F1 79.44\%, $\kappa = 0.593$) with 73.60\% technical replicate repeatability across 39 \texttt{\_rep\_} pairs. On Kuesters et al.\ (2025) \texttt{pooledpeaks} (6 technical replicate pairs across 2012 Model~3730 and 2022 Model~3200 runs, 122 shared peaks), replicate sizing SD was \textbf{0.0964 bp} (0.0488 bp on Model~3200; median $|\Delta\mathrm{bp}| = 0.0419\text{ bp}$), and pooled \texttt{Shae\_10} peak-height fractions matched published allele frequencies with Pearson $r = \mathbf{0.9999}$ ($\mathrm{MAE} = 0.0017$).
   \item \textbf{Throughput, Memory \& SQLite Archive Scalability:} End-to-end scoring of all 1,518 Banayo pig traces (4,306 locus calls) completed in \textbf{36.74 s} (\textbf{41.3 traces/s}, \textbf{117.2 calls/s}; peak RSS \textbf{233.5 MB}). Across 1,000 $\rightarrow$ 100,000 indexed SQLite archive samples (68.4 MB DB at 100k), multi-facet search latency remained interactive at \textbf{6.08 ms} (p50) and \textbf{37.84 ms} (p95).
 \end{itemize}
+
+\subsection{Head-to-Head Peer Comparison: FragmentMapper vs.\ Fragman and Fraggler}
+
+To contextualize automated performance against established open-source tools, FragmentMapper v0.2.1 was compared directly against \texttt{Fragman 1.1.0} (R/CRAN \cite{covarrubias2016}) and \texttt{Fraggler 3.0.3} (Python/PyPI \cite{rosenbaum2024}) via \texttt{benchmarks/run\_peer\_comparison.py} on the exact same external \texttt{.fsa} traces, size standards, RFU peak thresholds, and 5-fold cross-validation splits (each tool calibrating its own empirical kit bins strictly on its own 4 training folds; Figure~\ref{fig:peer} and Table~\ref{tab:peer}).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{docs/images/10_peer_comparison.png}
+  \caption{Head-to-head comparison of FragmentMapper v0.2.1 against Fragman 1.1.0 (R) and Fraggler 3.0.3 (Python) on identical 6-study calibration traces ($n = 512$), diploid SSR concordance (Banayo pigs $n = 3{,}761$ unseen 5-fold CV; Florida turtles $n = 259$ unsupervised), per-study interior LOO sizing error, and wall-clock throughput.}
+  \label{fig:peer}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Head-to-head benchmark summary comparing FragmentMapper v0.2.1, Fragman 1.1.0 (R), and Fraggler 3.0.3 (Python) on identical external \texttt{.fsa} datasets and workstation hardware.}
+\label{tab:peer}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X c c c@{}}
+\toprule
+\textbf{Benchmark Dimension} & \textbf{FragmentMapper v0.2.1} & \textbf{Fragman 1.1.0 (R)} & \textbf{Fraggler 3.0.3 (Py)} \\
+\midrule
+6-Study Calibration Pass ($n = 512$) & \textbf{98.6\%} (505) & 92.0\% (471) & 27.7\% (142) \\
+Matched LOO $|\Delta\mathrm{bp}|$ ($n = 464$ / $n = 122$) & \textbf{0.234 / 0.106 bp} & 0.886 / 0.381 bp & --- / 0.143 bp \\
+Banayo Pigs 20-SSR (3,761 unseen CV) & \textbf{87.4\% GT / 92.7\% al.} & 55.9\% GT / 67.4\% al. & 43.8\% GT / 64.2\% al. \\
+Banayo Pigs $\mathrm{GQ} \ge 0.75$ Pass (71.2\%) & \textbf{94.4\% GT / 96.7\% al.} & --- & --- \\
+Florida Turtles 7-SSR (259 unsup.) & \textbf{89.6\% GT / 94.2\% al.} & 36.3\% GT / 53.7\% al. & 0.0\% (0/37 cal.) \\
+Florida Turtles $\mathrm{GQ} \ge 0.75$ Pass (68.0\%) & \textbf{94.3\% GT / 97.2\% al.} & --- & --- \\
+6-Study Calibration Speed ($n = 512$) & \textbf{124.0 traces/s} & 4.5 traces/s & 40.7 traces/s \\
+Banayo Cohort Speed ($n = 1{,}324$) & \textbf{41.8 traces/s} & 5.7 traces/s & 32.0 traces/s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Each peer tool was run with its documented idiomatic parameters (\texttt{Fragman}: \texttt{method="iter2"}, \texttt{ladd.init.thresh=100}, \texttt{score.markers(ploidy=2, shift=0.8)}; \texttt{Fraggler}: explicit size-standard channel supplied, \texttt{min\_size\_standard\_height=200}, noting that \texttt{Fraggler} is a general peak-sizing toolkit without dedicated SSR stutter-chain modeling and its \texttt{multiplier=2} distance limit rejects the 200--300\,nt gap of \texttt{Standard\_500(-250)\_Orange}). On \texttt{pooledpeaks}, \texttt{Fragman 1.1.0} read the 2012 Model~3730 traces (6/6) but failed on 2022 Model~3200 \texttt{DATA5}-format traces (0/6), whereas FragmentMapper calibrated 12/12 cleanly.
+
+\section*{Development Acknowledgment}
+\addcontentsline{toc}{section}{Development Acknowledgment}
+FragmentMapper was conceived, designed, directed, and scientifically validated by Felix Zimmermann, with \textbf{Gemini 4 Neon} used as an AI-assisted software development tool during code implementation, testing, and documentation.
 
 \begin{thebibliography}{9}
 \bibitem{peccoud2025}

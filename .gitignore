@@ -6,8 +6,10 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
-# Virtual environments
+# Virtual environments & local peer-benchmark tool installs
 .venv/
+.venv_bench/
+.r_bench_lib/
 venv/
 env/
 

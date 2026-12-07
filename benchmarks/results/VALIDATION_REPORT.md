@@ -1,4 +1,4 @@
-# FragmentMapper v0.2.0 — Independent External Validation & Performance Report
+# FragmentMapper v0.2.1 — Independent External Validation & Performance Report
 
 Generated reproducibly via `benchmarks/download_datasets.py` and `benchmarks/run_validation.py` from **4,782 publicly archived `.fsa` traces** across **6 independent peer-reviewed studies** (plus **8 encrypted ABIF v3.00 `.hid` robustness checks**).
 
@@ -75,3 +75,13 @@ Leave-one-out cross-validation of every interior ladder fragment across all cali
 | 10,000 | 93,247 /s | 6.80 MB | **0.73 ms** | 3.55 ms |
 | 50,000 | 84,588 /s | 33.95 MB | **2.95 ms** | 18.06 ms |
 | 100,000 | 73,511 /s | 68.41 MB | **6.08 ms** | 37.84 ms |
+
+## 6. Head-to-Head Peer Comparison (Fragman & Fraggler)
+
+Evaluated reproducibly via `benchmarks/run_peer_comparison.py` on identical external `.fsa` traces, size standards, RFU thresholds, and per-tool self-calibrated 5-fold CV folds (full report in [`PEER_COMPARISON.md`](PEER_COMPARISON.md)):
+
+- **6-Study Zero-Touch Calibration (`n = 512` traces):** FragmentMapper **98.6%** vs. Fragman `1.1.0` **92.0%** vs. Fraggler `3.0.3` **27.7%**.
+- **Matched-Trace LOO Sizing Error (`n = 464` common traces):** FragmentMapper **0.2341 bp** vs. Fragman **0.8863 bp**.
+- **Banayo Pigs 20-SSR (`n = 3,761` unseen 5-fold CV, self-calibrated):** FragmentMapper **87.42%** exact GT / **92.69%** alleles (**94.36%** / **96.71%** at `GQ ≥ 0.75`) vs. Fragman **55.89%** / **67.44%** vs. Fraggler **43.84%** / **64.22%**.
+- **Loggerhead Turtles 7-SSR (`n = 259`, 100% unsupervised):** FragmentMapper **89.58%** exact GT / **94.21%** alleles (**94.32%** / **97.16%** at `GQ ≥ 0.75`) vs. Fragman (unsupervised shifted) **36.29%** / **53.67%** vs. Fraggler **0.00%**.
+- **Throughput:** 6-study calibration **124.0 traces/s** (27.6× vs. Fragman, 3.0× vs. Fraggler); Banayo 20-SSR cohort **41.8 traces/s** (7.3× vs. Fragman, 1.3× vs. Fraggler).

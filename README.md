@@ -38,9 +38,9 @@ Download the latest pre-built packages from [**GitHub Releases**](https://github
 
 | Platform | Installer / Package | Setup Instructions |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon) | `FragmentMapper-0.2.0-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
-| **Windows 10 / 11** | `FragmentMapper-0.2.0-Setup.exe` | 1. Double-click `FragmentMapper-0.2.0-Setup.exe` *(or extract `FragmentMapper-0.2.0-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
-| **Linux** (`x86_64`) | `FragmentMapper-0.2.0-Linux-x86_64.tar.gz` | Extract with `tar -xzf FragmentMapper-0.2.0-Linux-x86_64.tar.gz` and run `./FragmentMapper/FragmentMapper`. |
+| **macOS** (Apple Silicon) | `FragmentMapper-0.2.1-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
+| **Windows 10 / 11** | `FragmentMapper-0.2.1-Setup.exe` | 1. Double-click `FragmentMapper-0.2.1-Setup.exe` *(or extract `FragmentMapper-0.2.1-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
+| **Linux** (`x86_64`) | `FragmentMapper-0.2.1-Linux-x86_64.tar.gz` | Extract with `tar -xzf FragmentMapper-0.2.1-Linux-x86_64.tar.gz` and run `./FragmentMapper/FragmentMapper`. |
 
 <details>
 <summary>Building installers locally from source (for developers)</summary>
@@ -398,6 +398,23 @@ FragmentMapper was validated reproducibly against **4,782 publicly archived `.fs
 | **50,000** | 84,588 /s | 33.95 MB | **2.95 ms** | 18.06 ms |
 | **100,000** | 73,511 /s | 68.41 MB | **6.08 ms** | 37.84 ms |
 
+#### 4. Head-to-Head Peer Comparison: FragmentMapper vs. `Fragman` (R) & `Fraggler` (Python)
+
+To benchmark FragmentMapper directly against established open-source capillary-electrophoresis tools on identical hardware and data, we evaluated **FragmentMapper `v0.2.1`**, **`Fragman 1.1.0`** (R/CRAN; Covarrubias-Pazaran et al., 2016), and **`Fraggler 3.0.3`** (Python/PyPI; Rosenbaum & Larsson, 2024) on the **exact same external `.fsa` traces, size standards, RFU thresholds, and cross-validation folds** — with each tool calibrating its own empirical kit bins strictly on its own 4 training folds (zero test leakage, zero cross-tool curve-offset bias; reproducible via `python benchmarks/run_peer_comparison.py`, full report in [`benchmarks/results/PEER_COMPARISON.md`](benchmarks/results/PEER_COMPARISON.md)).
+
+![FragmentMapper Head-to-Head Peer Benchmarks](docs/images/10_peer_comparison.png)
+
+| Benchmark Dimension | **FragmentMapper `v0.2.1`** | **`Fragman 1.1.0` (R)** | **`Fraggler 3.0.3` (Python)** |
+| :--- | :---: | :---: | :---: |
+| **6-Study Zero-Touch Calibration** (`n = 512` stratified traces) | **98.6%** (`505/512`, `SQ ≥ 0.75`) | 92.0% (`471/512`, `corr ≥ 0.99`) | 27.7% (`142/512`, spline fit)* |
+| **Matched-Trace LOO Sizing Error** (`n = 464` FM vs. Fragman / `n = 122` all 3) | **0.234 bp** (`0.106 bp` on 3-way) | 0.886 bp (`0.381 bp` on 3-way) | — (`0.143 bp`, P95 `14.24 bp` on 3-way) |
+| **Banayo Pigs 20-SSR (`n = 3,761` unseen 5-fold CV, self-calibrated)** | **87.42% GT / 92.69% alleles**<br>(`GQ ≥ 0.75`: **94.36% GT / 96.71% alleles**) | 55.89% GT / 67.44% alleles | 43.84% GT / 64.22% alleles† |
+| **Florida Turtles 7-SSR (`n = 259`, 100% unsupervised)** | **89.58% GT / 94.21% alleles**<br>(`GQ ≥ 0.75`: **94.32% GT / 97.16% alleles**) | 36.29% GT / 53.67% alleles<br>*(nominal: 18.92% / 40.73%)* | 0.00% *(0/37 calibrated on `500(-250)`)* |
+| **6-Study Calibration Speed** (`n = 512` traces) | **124.0 traces/s** (`4.1 s`) | 4.5 traces/s (`112.9 s`, **27.6× slower**) | 40.7 traces/s (`12.6 s`, **3.0× slower**) |
+| **Banayo 20-SSR Cohort Speed** (`n = 1,324` traces, 5-fold CV) | **41.8 traces/s** (`31.7 s`) | 5.7 traces/s (`230.3 s`, **7.3× slower**) | 32.0 traces/s (`41.4 s`, **1.3× slower**) |
+
+*\*`Fraggler` was given the explicit known size-standard channel (stock auto-channel detection selected the true ladder channel on 60.7% of traces because it also scans EPT channels `DATA5–8`); its hardcoded `multiplier=2` inter-peak distance check rejects the `200 → 300 nt` gap in `Standard_500(-250)_Orange`. `Fragman 1.1.0` reads 2012 Model 3730 `pooledpeaks` traces (`6/6`) but fails on 2022 Model 3200 `DATA5`-format traces (`0/6`). †`Fraggler` is a general fragment-sizing toolkit without dedicated SSR stutter-chain modeling.*
+
 ### Recommended Validation Before Routine Production Use
 
 When migrating an existing marker set into FragmentMapper:
@@ -406,9 +423,10 @@ When migrating an existing marker set into FragmentMapper:
 
 ---
 
-## Citation, Contributing & License
+## Citation, Acknowledgments, Contributing & License
 
 - **Citation:** See [`CITATION.cff`](CITATION.cff) (or click **Cite this repository** in the GitHub sidebar).
+- **Development Acknowledgment:** FragmentMapper was conceived, designed, directed, and scientifically validated by Felix Zimmermann, with **Gemini 4 Neon** used as an AI-assisted development tool during software implementation, testing, and documentation.
 - **Contributing:** Bug reports, validation datasets, and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **License:** Released under the [MIT License](LICENSE) (Copyright © 2026 Felix Zimmermann).
 
