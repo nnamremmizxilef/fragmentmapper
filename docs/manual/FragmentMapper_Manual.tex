@@ -1,4 +1,4 @@
-% FragmentMapper User Manual & Scientific Reference (v0.1.2)
+% FragmentMapper User Manual & Scientific Reference (v0.1.3)
 % Compile from repository root:
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
@@ -36,8 +36,8 @@
   linkcolor=FMPrimary,
   urlcolor=FMAccent,
   citecolor=FMPrimary,
-  pdftitle={FragmentMapper v0.1.2 User Manual \& Scientific Reference},
-  pdfauthor={FragmentMapper Project},
+  pdftitle={FragmentMapper v0.1.3 User Manual \& Scientific Reference},
+  pdfauthor={Felix Zimmermann},
   pdfsubject={Capillary-Electrophoresis Fragment Analysis and Microsatellite Genotyping}
 }
 
@@ -57,7 +57,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\color{FMMuted}\leftmark}
-\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.1.2 Manual}
+\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.1.3 Manual}
 \fancyfoot[C]{\small\color{FMMuted}\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -115,8 +115,8 @@ for macOS, Windows, and Linux\par}
 \small
 \renewcommand{\arraystretch}{1.35}
 \begin{tabularx}{\linewidth}{@{}r X@{}}
-\textbf{Software Version:} & \textbf{0.1.2} \\
-\textbf{License:} & MIT License (Open Source, Offline, Licence-Free) \\
+\textbf{Software Version:} & \textbf{0.1.3} \\
+\textbf{Author \& License:} & Felix Zimmermann \textbullet{} MIT License (Open Source, Offline, Licence-Free) \\
 \textbf{Source \& Issues:} & \url{https://github.com/nnamremmizxilef/fragmentmapper} \\
 \textbf{Supported Inputs:} & \texttt{.fsa} / \texttt{.hid} (ABIF binary, read-only), \texttt{*\_Panels.txt}, \texttt{*\_Bins.txt} \\
 \textbf{Primary Outputs:} & Long / Wide / Binary 0--1 Tables, Vector PDF/SVG Figures, Full PDF/HTML Reports \\
@@ -140,11 +140,12 @@ or endorsed by any commercial instrument or software manufacturer.\\[4pt]
 
 \section{Installation and Launching}
 
-Pre-built standalone installers for macOS and Windows are published on \href{https://github.com/nnamremmizxilef/fragmentmapper/releases/latest}{GitHub Releases}:
+Pre-built standalone packages for macOS, Windows, and Linux are published on \href{https://github.com/nnamremmizxilef/fragmentmapper/releases/latest}{GitHub Releases}:
 
 \begin{itemize}
-  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.1.2-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
-  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.1.2-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.1.3-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
+  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.1.3-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.1.3-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
   \item \textbf{From Source (macOS / Windows / Linux):} Install Python 3.10+, run \texttt{pip install -r requirements.txt}, and launch via \texttt{python -m fragmentmapper} (or double-click the macOS \texttt{.command} / Windows \texttt{.bat} launcher in the repository root).
 \end{itemize}
 
@@ -197,6 +198,7 @@ Hover your cursor over any button, analysis parameter, checkbox, or table column
 \end{figure}
 
 \begin{itemize}
+  \item \textbf{Projects Folder Organizer:} Group projects into nested folders (\ui{+Folder}), reorder projects or folders via drag-and-drop or the header \ui{$\uparrow$ / $\downarrow$} controls, rename items (\key{F2} or right-click), or remove items from the viewer (\key{Delete} or trash icon). Removing a project or folder only updates FragmentMapper's local SQLite workspace and \textbf{never deletes or alters raw \texttt{.fsa}/\texttt{.hid} files on disk}.
   \item \textbf{Spreadsheet-Speed Table Editing:} Double-clicking \textit{Sample Type}, \textit{Panel}, \textit{Size Standard}, or \textit{Analysis Method} opens the dropdown immediately and propagates your choice across all selected rows. Standard \key{Ctrl+C}/\key{Ctrl+V} copies and pastes cells or rectangular blocks, and \key{Ctrl+D} fills the top value down. All edits support multi-step \ui{Undo / Redo} (\key{Ctrl+Z}/\key{Ctrl+Y}).
   \item \textbf{Project Panels Filter:} On shared lab computers with dozens of installed panels, click \ui{Project Panels\dots} to restrict dropdown menus to only the panels relevant to the active project.
   \item \textbf{Multi-Level Sorting \& Review Bookmarks:} Hold \key{Shift} while clicking column headers (or click \ui{Multi-Sort\dots}) to sort by up to three columns (e.g.\ \textit{Sample Name} $\rightarrow$ \textit{Panel} $\rightarrow$ \textit{Well}). Tick \ui{Reviewed} (or filter via \ui{Unreviewed only}) to track review progress across large plates.
@@ -396,7 +398,7 @@ Right-click any sample in the \ui{Samples} table or \ui{Samples Plot} and choose
 
 \section{Multi-Faceted Archive Browser \& Saved Smart Filters}
 
-Open \textit{Tools $\rightarrow$ Archive Browser} (\key{Ctrl+F}) to search across tens or hundreds of thousands of indexed \texttt{.fsa} files stored in the SQLite archive:
+Open \textit{Tools $\rightarrow$ Archive Browser} (\key{Ctrl+F}) to search across large multi-year collections of indexed \texttt{.fsa} and \texttt{.hid} files stored in the local SQLite archive:
 \begin{itemize}
   \item \textbf{Saved Smart Filters:} Apply built-in one-click presets (\textit{Recent 30 Days}, \textit{Unassigned Samples}, \textit{Flagged Calls}, \textit{Off-Bin Calls}, \textit{Manually Edited Calls}) or click \ui{Save Filter\dots} to store your own multi-facet queries persistently.
   \item \textbf{Combined Facets:} Filter simultaneously by multi-token keywords, run date range, run name, plate, instrument, project membership, marker, exact allele or numeric size range (e.g.\ \texttt{110-130}), and call quality status. Add results directly to the active project, create a new project, or export matching metadata to CSV.
@@ -419,7 +421,7 @@ Open via \ui{Export / Report\dots} (\key{Ctrl+P}). The right-hand \textbf{Live P
 
 \section{Appearance, Layout \& Hover Tooltip Preferences}
 
-Customize workspace ergonomics via the \ui{View} menu or \ui{Settings\dots} (\key{Cmd+,} / \textit{View $\rightarrow$ Appearance \& Layout\dots}): choose from 4 themes (\textit{Neutral Mist}, \textit{Pure Light}, \textit{Warm Paper}, \textit{Slate Dark}), 5 accents, 3 dye palettes, text size, table row density, sidebar/toolbar/statusbar visibility, default plot settings, default Operator/Laboratory metadata, and the global \ui{Show Hover Tooltips} switch.
+Customize workspace ergonomics via the \ui{View} menu or \ui{Settings\dots} (\key{Cmd+,} / \textit{View $\rightarrow$ Appearance \& Layout\dots}): FragmentMapper defaults to \textit{Slate Dark} with the \textit{Graphite} accent (matching the application icon) and hides the bottom status bar by default for a clean workspace (toggleable anytime via \textit{View $\rightarrow$ Show Status Bar}). Four themes (\textit{Slate Dark}, \textit{Neutral Mist}, \textit{Pure Light}, \textit{Warm Paper}), 5 accents, 3 dye palettes, text size, table density, default plot settings, Operator/Laboratory metadata, and the global \ui{Show Hover Tooltips} switch persist across restarts.
 
 % ==================================================================== CH 7: CLI
 \chapter{Command-Line Interface}
@@ -446,17 +448,23 @@ python -m fragmentmapper.cli demo --archive demo.sqlite
 % ==================================================================== CH 8: SCIENTIFIC METHODS
 \chapter{Scientific Methods \& References}
 
-FragmentMapper relies strictly on transparent, inspectable, peer-reviewed algorithms.
+FragmentMapper combines \textbf{clean-room implementations of published capillary electrophoresis methods} (implemented from peer-reviewed methods descriptions under the MIT License) with \textbf{original algorithmic components} (DP internal ladder matching, composite \texttt{SQ}/\texttt{GQ} metrics, and empirical AFLP panel clustering). It complements existing open-source tools---including STRyper (macOS GUI, GPL \cite{peccoud2025}), Fragman (R \cite{covarrubias2016}), Fraggler (Python CLI \cite{rosenbaum2024}), pooledpeaks (R \cite{kuesters2025}), OSIRIS, and FragalyseQt---by unifying cross-platform GUI and CLI workflows, SQLite archiving, and diploid/polyploid SSR and AFLP scoring.
 
-\section{Internal Size-Standard Matching \& Local Southern Calibration}
+\section{Internal Size-Standard Matching, Calibration \& \texttt{SQ} Score}
 
-Candidate peaks in the size-standard channel are matched to nominal ladder lengths via \textbf{dynamic programming} minimizing changes in local electrophoretic mobility rate (scans per nucleotide) between consecutive intervals while permitting leading/trailing unmatched peaks and modelling capillary end-compression (accurately resolving closely spaced terminal peaks such as 490/500~nt).
+Candidate peaks in the size-standard channel are matched to nominal ladder lengths via FragmentMapper's \textbf{dynamic-programming matcher}, which minimizes interval changes in electrophoretic mobility rate (scans per nucleotide) while permitting leading/trailing unmatched peaks and modelling capillary end-compression (accurately resolving closely spaced terminal peaks such as 490/500~nt), followed by iterative polynomial outlier refinement.
 
 By default, calibrated fragment lengths $L(m)$ at scan $m$ are computed using the \textbf{Local Southern} reciprocal mobility method \cite{southern1979,elder1983}. For each consecutive triplet of matched standard peaks $(m_i, L_i)$, the exact hyperbola
 \begin{equation}
   (L - L_0)(m - m_0) = c \quad\Longleftrightarrow\quad L(m) = L_0 + \frac{c}{m - m_0}
 \end{equation}
 is solved analytically via linear system $m L = m_0 L + L_0 m + (c - L_0 m_0)$. Interior intervals average the overlapping left-shifted and right-shifted triplet curves. Interpolating cubic splines and global 2nd/3rd-order polynomials are also available.
+
+FragmentMapper computes a composite \textbf{Sizing Quality} score $\mathrm{SQ} \in [0,1]$ from matched ladder coverage and 4th-degree polynomial smoothness residuals $r_i$ ($n_{\text{matched}} \ge 6$, else $\mathrm{SQ}=0$):
+\begin{equation}
+  \mathrm{SQ} = \frac{n_{\text{matched}}}{n_{\text{in-range}}} \cdot \operatorname{clip}\!\left(1 - \frac{\max\!\bigl(0,\; \operatorname{median}_i |r_i| - 0.5\text{ nt}\bigr)}{1.0\text{ nt}},\; 0,\; 1\right).
+\end{equation}
+Downstream, each called locus receives a composite \textbf{Genotype Quality} score $\mathrm{GQ} = \operatorname{clip}\!\bigl(1 - \sum_{f \in \mathcal{F}} w_f,\; 0,\; 1\bigr)$ over the unique diagnostic flags $\mathcal{F}$ raised at that marker (Table~\ref{tab:flags}).
 
 \section{Three-Pass Peak-Preserving Baseline Subtraction}
 
@@ -493,7 +501,7 @@ Adapted from Peccoud \cite{peccoud2025} and generalized to arbitrary ploidy ($1\
 \bibitem{peccoud2025}
 Peccoud J (2025).
 STRyper: a macOS application for microsatellite genotyping and chromatogram management.
-\textit{PLOS ONE}, 20(3): e0318806.
+\textit{PLOS ONE}, 20(2): e0318806.
 \url{https://doi.org/10.1371/journal.pone.0318806}
 
 \bibitem{elder1983}
@@ -513,6 +521,18 @@ Covarrubias-Pazaran G, Diaz-Garcia L, Schlautman B, Salazar W, Zalapa J (2016).
 Fragman: an R package for fragment analysis.
 \textit{BMC Genetics}, 17: 62.
 \url{https://doi.org/10.1186/s12863-016-0365-6}
+
+\bibitem{rosenbaum2024}
+Rosenbaum W, Larsson P (2024).
+Fraggler: A Python Package and CLI Tool for Automated Fragment Analysis.
+\textit{Journal of Open Source Software}, 9(100): 6869.
+\url{https://doi.org/10.21105/joss.06869}
+
+\bibitem{kuesters2025}
+Kuesters KM, Blanton JM, Kovach JD, Blank WA, et al. (2025).
+pooledpeaks: Open-Source Fragment Scoring and Analysis Workflow for Population Genetic Analyses of Microsatellite Markers in Pooled Samples.
+\textit{Journal of Open Source Software}, 10(109): 7853.
+\url{https://doi.org/10.21105/joss.07853}
 \end{thebibliography}
 
 % ==================================================================== APPENDIX A

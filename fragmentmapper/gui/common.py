@@ -156,6 +156,46 @@ def icon(kind: str) -> QIcon:
         q.drawLine(QPointF(s * 0.38, s * 0.22), QPointF(s * 0.66, s * 0.50))
         q.drawLine(QPointF(s * 0.66, s * 0.50), QPointF(s * 0.38, s * 0.78))
 
+    def folder_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.35))
+        q.setBrush(Qt.NoBrush)
+        path = QPainterPath()
+        path.moveTo(s * 0.12, s * 0.26)
+        path.lineTo(s * 0.40, s * 0.26)
+        path.lineTo(s * 0.48, s * 0.35)
+        path.lineTo(s * 0.88, s * 0.35)
+        path.lineTo(s * 0.88, s * 0.78)
+        path.lineTo(s * 0.12, s * 0.78)
+        path.closeSubpath()
+        q.drawPath(path)
+
+    def folder_add_ic(q: QPainter, s: float):
+        folder_ic(q, s)
+        q.setPen(_pen(stroke, 1.35))
+        q.drawLine(QPointF(s * 0.50, s * 0.46), QPointF(s * 0.50, s * 0.68))
+        q.drawLine(QPointF(s * 0.39, s * 0.57), QPointF(s * 0.61, s * 0.57))
+
+    def arrow_up_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.55))
+        q.drawLine(QPointF(s * 0.24, s * 0.62), QPointF(s * 0.50, s * 0.34))
+        q.drawLine(QPointF(s * 0.50, s * 0.34), QPointF(s * 0.76, s * 0.62))
+
+    def arrow_down_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.55))
+        q.drawLine(QPointF(s * 0.24, s * 0.38), QPointF(s * 0.50, s * 0.66))
+        q.drawLine(QPointF(s * 0.50, s * 0.66), QPointF(s * 0.76, s * 0.38))
+
+    def trash_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.35))
+        q.setBrush(Qt.NoBrush)
+        q.drawLine(QPointF(s * 0.18, s * 0.28), QPointF(s * 0.82, s * 0.28))
+        q.drawLine(QPointF(s * 0.38, s * 0.28), QPointF(s * 0.41, s * 0.18))
+        q.drawLine(QPointF(s * 0.41, s * 0.18), QPointF(s * 0.59, s * 0.18))
+        q.drawLine(QPointF(s * 0.59, s * 0.18), QPointF(s * 0.62, s * 0.28))
+        q.drawRoundedRect(QRectF(s * 0.25, s * 0.28, s * 0.50, s * 0.54), 1.8, 1.8)
+        q.drawLine(QPointF(s * 0.42, s * 0.41), QPointF(s * 0.42, s * 0.70))
+        q.drawLine(QPointF(s * 0.58, s * 0.41), QPointF(s * 0.58, s * 0.70))
+
     fns = {
         "analyse": play_green,
         "analyse_white": play_green,
@@ -169,6 +209,11 @@ def icon(kind: str) -> QIcon:
         "region": zoom_region,
         "back": nav_back,
         "forward": nav_fwd,
+        "folder": folder_ic,
+        "folder_add": folder_add_ic,
+        "up": arrow_up_ic,
+        "down": arrow_down_ic,
+        "trash": trash_ic,
     }
     return QIcon(_draw(fns.get(kind, _peaks), 18))
 

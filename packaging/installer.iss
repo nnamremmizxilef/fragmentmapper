@@ -1,12 +1,12 @@
-; Inno Setup script for the Windows standalone installer (FragmentMapper-0.1.2-Setup.exe).
+; Inno Setup script for the Windows standalone installer (FragmentMapper-0.1.3-Setup.exe).
 ; Build after PyInstaller:  iscc packaging\installer.iss
-#define AppVersion "0.1.2"
+#define AppVersion "0.1.3"
 
 [Setup]
 AppId={{8E4C7A1F-5D2B-4E91-B63A-9C1D7F2E8B40}
 AppName=FragmentMapper
 AppVersion={#AppVersion}
-AppPublisher=FragmentMapper Contributors
+AppPublisher=Felix Zimmermann
 DefaultDirName={autopf}\FragmentMapper
 DefaultGroupName=FragmentMapper
 OutputDir=..\dist

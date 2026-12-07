@@ -615,12 +615,12 @@ class PlotWindow(QMainWindow):
         self.marker_bp_chk.toggled.connect(self._refresh_marker_header_texts)
         tb2.addWidget(self.marker_bp_chk)
 
-        self.pullup_chk = QCheckBox("Pull-Up")
+        self.pullup_chk = QCheckBox("Pull-Up Shading")
         self.pullup_chk.setChecked(True)
         self.pullup_chk.setToolTip(
-            "Shade detected spectral crosstalk (pull-up) peaks in the offending dye channel's colour"
+            "Shade detected spectral crosstalk (pull-up) peaks in the offending dye channel's colour (does not alter allele calls or label positions)"
         )
-        self.pullup_chk.toggled.connect(lambda _: self.redraw_curves())
+        self.pullup_chk.toggled.connect(self._toggle_pullup_shading)
         tb2.addWidget(self.pullup_chk)
 
         self.edit_bins_btn = QToolButton()
@@ -861,6 +861,7 @@ class PlotWindow(QMainWindow):
         self.status.showMessage(
             "Drag box zooms · Wheel zooms X (Shift+Wheel scales Y) · Alt+Drag pans · Click Auto Y to refit Y · Right-click to edit alleles, bins, or markers."
         )
+        self.status.setVisible(prefs.show_statusbar)
 
     def _style_dye_buttons(self):
         tok = active_theme_tokens()
@@ -875,7 +876,9 @@ class PlotWindow(QMainWindow):
 
     def apply_appearance(self, prefs: Optional[UiPreferences] = None):
         """Re-apply theme, dye palette, gridlines, trace line width, and overlay tints live."""
-        tok = active_theme_tokens(prefs)
+        p = prefs if prefs is not None else current_preferences()
+        tok = active_theme_tokens(p)
+        self.status.setVisible(p.show_statusbar)
         self.glw.setBackground(str(tok["plot_bg"]))
         self._style_dye_buttons()
         self.a_reg.setIcon(icon("region"))
@@ -1497,7 +1500,6 @@ class PlotWindow(QMainWindow):
                 self.panes.append(pane)
                 self._rebuild_pane_overlays(pane)
                 self.redraw_curves(pane)
-                self.draw_labels(pane)
 
             if self.edit_bins_btn.isChecked() and self.panes:
                 self._install_interactive_bin_editors(self.panes[0])
@@ -1523,6 +1525,8 @@ class PlotWindow(QMainWindow):
                     if bounds:
                         first.setXRange(*bounds, padding=0)
             self.auto_fit_y()
+            for pn in self.panes:
+                self.draw_labels(pn)
         finally:
             self._rebuilding_page = False
         if not preserve_x:
@@ -1975,8 +1979,6 @@ class PlotWindow(QMainWindow):
                 ys = pn.cached.y_bp if bp else pn.cached.y_scan
                 if len(x) == 0:
                     continue
-                show_pu = self.pullup_chk.isChecked()
-                n_scans = pn.ana.signal.shape[1]
                 for d in self.pane_Visible_dyes(pn):
                     if d >= len(ys):
                         continue
@@ -1988,50 +1990,72 @@ class PlotWindow(QMainWindow):
                     c.setClipToView(True)
                     pn.curves.append(c)
 
-                    # Shade detected spectral crosstalk (pull-up) peaks in the offending dye channel's colour
-                    if show_pu and d < len(pn.ana.pullup_source) and d < len(pn.ana.peaks):
-                        pu_src = pn.ana.pullup_source[d]
-                        pt = pn.ana.peaks[d]
-                        for j in np.where(pu_src >= 0)[0]:
-                            src_d = int(pu_src[j])
-                            if src_d < 0 or src_d >= len(DYE_COLOURS):
-                                continue
-                            l_sc = max(0, int(np.floor(pt.left[j])))
-                            r_sc = min(n_scans - 1, int(np.ceil(pt.right[j])))
-                            if r_sc <= l_sc:
-                                continue
-                            seg_y = np.maximum(0.0, pn.ana.signal[d, l_sc : r_sc + 1].astype(np.float64))
-                            if bp:
-                                seg_x = pn.ana.sizes[l_sc : r_sc + 1].astype(np.float64)
-                                ok_m = np.isfinite(seg_x)
-                                seg_x, seg_y = seg_x[ok_m], seg_y[ok_m]
-                                if len(seg_x) < 2:
-                                    continue
-                                ord_i = np.argsort(seg_x)
-                                seg_x, seg_y = seg_x[ord_i], seg_y[ord_i]
-                            else:
-                                seg_x = np.arange(l_sc, r_sc + 1, dtype=np.float64)
-                            src_hex = theme_dye_hex(src_d)
-                            fill_col = QColor(src_hex)
-                            fill_col.setAlpha(95)
-                            edge_col = QColor(src_hex)
-                            edge_col.setAlpha(185)
-                            fi = pg.PlotCurveItem(
-                                seg_x,
-                                seg_y,
-                                pen=pg.mkPen(edge_col, width=1.0, style=Qt.DotLine),
-                                fillLevel=0.0,
-                                brush=pg.mkBrush(fill_col),
-                            )
-                            fi.setZValue(0.5)
-                            pn.plot.addItem(fi)
-                            pn.pullup_fills.append(fi)
+                self._draw_pullup_fills(pn)
             if not pane:
                 self.draw_labels(pn)
         if not pane:
             self.auto_fit_y()
         if self.peak_table_btn.isChecked():
             self._pt_timer.start()
+
+    def _draw_pullup_fills(self, pn: Pane):
+        """Render spectral crosstalk (pull-up) shading polygons for *pn* without altering labels or axis ranges."""
+        if pn.plot is None:
+            return
+        for pf in pn.pullup_fills:
+            try:
+                pn.plot.removeItem(pf)
+            except Exception:
+                pass
+        pn.pullup_fills = []
+        if pn.cached is None or pn.is_overlay or not self.pullup_chk.isChecked():
+            return
+        bp = pn.ana.sizing.ok
+        n_scans = pn.ana.signal.shape[1]
+        for d in self.pane_Visible_dyes(pn):
+            if d >= len(pn.ana.pullup_source) or d >= len(pn.ana.peaks):
+                continue
+            pu_src = pn.ana.pullup_source[d]
+            pt = pn.ana.peaks[d]
+            for j in np.where(pu_src >= 0)[0]:
+                src_d = int(pu_src[j])
+                if src_d < 0 or src_d >= len(DYE_COLOURS):
+                    continue
+                l_sc = max(0, int(np.floor(pt.left[j])))
+                r_sc = min(n_scans - 1, int(np.ceil(pt.right[j])))
+                if r_sc <= l_sc:
+                    continue
+                seg_y = np.maximum(0.0, pn.ana.signal[d, l_sc : r_sc + 1].astype(np.float64))
+                if bp:
+                    seg_x = pn.ana.sizes[l_sc : r_sc + 1].astype(np.float64)
+                    ok_m = np.isfinite(seg_x)
+                    seg_x, seg_y = seg_x[ok_m], seg_y[ok_m]
+                    if len(seg_x) < 2:
+                        continue
+                    ord_i = np.argsort(seg_x)
+                    seg_x, seg_y = seg_x[ord_i], seg_y[ord_i]
+                else:
+                    seg_x = np.arange(l_sc, r_sc + 1, dtype=np.float64)
+                src_hex = theme_dye_hex(src_d)
+                fill_col = QColor(src_hex)
+                fill_col.setAlpha(95)
+                edge_col = QColor(src_hex)
+                edge_col.setAlpha(185)
+                fi = pg.PlotCurveItem(
+                    seg_x,
+                    seg_y,
+                    pen=pg.mkPen(edge_col, width=1.0, style=Qt.DotLine),
+                    fillLevel=0.0,
+                    brush=pg.mkBrush(fill_col),
+                )
+                fi.setZValue(0.5)
+                pn.plot.addItem(fi, ignoreBounds=True)
+                pn.pullup_fills.append(fi)
+
+    def _toggle_pullup_shading(self, _checked: bool = False):
+        """Toggle pull-up shading polygons in-place without moving labels or changing the current view range."""
+        for pn in self.panes:
+            self._draw_pullup_fills(pn)
 
     def draw_labels(self, pane: Pane):
         if pane.plot is None:
@@ -2060,16 +2084,20 @@ class PlotWindow(QMainWindow):
         entries.sort(key=lambda e: e[0])
 
         ppx = self._px_per_x(pane)
+        _, (y0_v, y1_v) = pane.plot.vb.viewRange()
+        y_span = max(1.0, float(y1_v - y0_v))
         prev_px = -1e9
+        prev_y = -1e9
         stagger = 0
 
         for x, mname, c, k, a in entries:
             cur_px = x * ppx
-            if cur_px - prev_px < 26.0:
+            if cur_px - prev_px < 26.0 and abs(float(a.height) - prev_y) < 0.22 * y_span:
                 stagger = (stagger + 1) % 2
             else:
                 stagger = 0
             prev_px = cur_px
+            prev_y = float(a.height)
 
             dcol = theme_dye_hex(c.dye)
             dark = is_dark_theme()

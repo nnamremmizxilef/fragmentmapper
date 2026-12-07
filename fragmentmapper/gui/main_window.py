@@ -7,7 +7,7 @@ import os
 import shutil
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -38,6 +38,8 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QToolBar,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -230,6 +232,55 @@ class MultiSortDialog(QDialog):
         return out
 
 
+class ProjectTreeWidget(QTreeWidget):
+    """Draggable, folder-capable project organizer tree for the left sidebar."""
+
+    ROLE_KIND = Qt.UserRole
+    ROLE_ID = Qt.UserRole + 1
+
+    structureChanged = Signal()
+    deleteRequested = Signal()
+    renameRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("SidebarTree")
+        self.setHeaderHidden(True)
+        self.setColumnCount(1)
+        self.setIndentation(14)
+        self.setAnimated(True)
+        self.setIconSize(QSize(15, 15))
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setExpandsOnDoubleClick(False)
+
+    def dropEvent(self, ev):
+        # Prevent dropping directly onto a project item (projects cannot hold children)
+        target = self.itemAt(ev.position().toPoint())
+        if target is not None and target.data(0, self.ROLE_KIND) == "project":
+            if self.dropIndicatorPosition() == QAbstractItemView.OnItem:
+                ev.ignore()
+                return
+        super().dropEvent(ev)
+        self.structureChanged.emit()
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            if self.currentItem() is not None:
+                self.deleteRequested.emit()
+                return
+        elif ev.key() == Qt.Key_F2:
+            if self.currentItem() is not None:
+                self.renameRequested.emit()
+                return
+        super().keyPressEvent(ev)
+
+
 class SamplesTableView(QTableView):
     """QTableView that preserves multi-row target list when double-clicking a selected dropdown cell."""
 
@@ -292,10 +343,11 @@ class MainWindow(QMainWindow):
 
         f = mb.addMenu("&File")
         act(f, "New Project...", self.new_project, "Ctrl+N")
+        act(f, "New Project Folder...", self.new_project_folder)
         act(f, "Load Demo Project (Mock Data)", self.load_demo, "Ctrl+Shift+D", "plot")
         act(f, "Project Panels Filter...", self.configure_project_panels)
         act(f, "Rename Project...", self.rename_project)
-        act(f, "Delete Project...", self.delete_project)
+        act(f, "Remove Project from Viewer...", self.delete_project)
         f.addSeparator()
         self.a_add = act(f, "Add Samples...", self.add_samples, "Ctrl+K", "add")
         act(f, "Add Folder to Project...", self.add_folder)
@@ -499,14 +551,53 @@ class MainWindow(QMainWindow):
         dl.setContentsMargins(10, 12, 10, 10)
         dl.setSpacing(6)
 
+        proj_hdr_row = QHBoxLayout()
+        proj_hdr_row.setContentsMargins(0, 0, 0, 0)
+        proj_hdr_row.setSpacing(2)
         proj_hdr = QLabel("PROJECTS")
         proj_hdr.setObjectName("SidebarTitle")
-        dl.addWidget(proj_hdr)
+        proj_hdr_row.addWidget(proj_hdr)
+        proj_hdr_row.addStretch(1)
 
-        self.proj_list = QListWidget()
-        self.proj_list.setObjectName("SidebarList")
-        self.proj_list.itemClicked.connect(lambda it: self.open_project(it.data(Qt.UserRole)))
-        dl.addWidget(self.proj_list, 1)
+        def _mini_btn(ic_name: str, tip: str, slot):
+            b = QToolButton()
+            b.setAutoRaise(True)
+            b.setIcon(icon(ic_name))
+            b.setIconSize(QSize(15, 15))
+            b.setFixedSize(24, 24)
+            b.setStyleSheet(
+                "QToolButton { padding: 2px; border: none; border-radius: 4px; background: transparent; }"
+            )
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            return b
+
+        self.btn_proj_folder = _mini_btn("folder_add", "Create a new folder in the Projects organizer", self.new_project_folder)
+        self.btn_proj_up = _mini_btn("up", "Move selected project or folder up", lambda: self.move_selected_project_item(-1))
+        self.btn_proj_down = _mini_btn("down", "Move selected project or folder down", lambda: self.move_selected_project_item(1))
+        self.btn_proj_del = _mini_btn(
+            "trash",
+            "Remove selected project or folder from the viewer (never deletes .fsa files on disk)",
+            self.remove_selected_project_item,
+        )
+        for mb_btn in (self.btn_proj_folder, self.btn_proj_up, self.btn_proj_down, self.btn_proj_del):
+            proj_hdr_row.addWidget(mb_btn)
+        dl.addLayout(proj_hdr_row)
+
+        self.proj_tree = ProjectTreeWidget()
+        self.proj_tree.setToolTip(
+            "Organize projects into folders, drag-and-drop to move or reorder, "
+            "or right-click to rename or remove from the viewer (files on disk are never touched)."
+        )
+        self.proj_tree.itemClicked.connect(self._on_project_tree_clicked)
+        self.proj_tree.itemDoubleClicked.connect(self._on_project_tree_dclicked)
+        self.proj_tree.itemExpanded.connect(lambda it: self._on_folder_expanded(it, True))
+        self.proj_tree.itemCollapsed.connect(lambda it: self._on_folder_expanded(it, False))
+        self.proj_tree.structureChanged.connect(self._persist_project_tree_structure)
+        self.proj_tree.customContextMenuRequested.connect(self._project_tree_context_menu)
+        self.proj_tree.deleteRequested.connect(self.remove_selected_project_item)
+        self.proj_tree.renameRequested.connect(self._rename_selected_tree_item)
+        dl.addWidget(self.proj_tree, 1)
 
         btn_new = QPushButton("+  New Project")
         btn_new.setObjectName("PrimaryButton")
@@ -698,6 +789,13 @@ class MainWindow(QMainWindow):
         self.a_archive.setIcon(icon("search"))
         self.a_exp_tb.setIcon(icon("export"))
         self.a_export_studio.setIcon(icon("report"))
+        if hasattr(self, "btn_proj_folder"):
+            self.btn_proj_folder.setIcon(icon("folder_add"))
+            self.btn_proj_up.setIcon(icon("up"))
+            self.btn_proj_down.setIcon(icon("down"))
+            self.btn_proj_del.setIcon(icon("trash"))
+        if hasattr(self, "proj_tree"):
+            self.refresh_projects()
 
     def _apply_preferences(self, prefs: UiPreferences, save: bool = True, retheme_app: bool = True):
         self.prefs = prefs
@@ -1074,16 +1172,336 @@ class MainWindow(QMainWindow):
         self.archive_label.setToolTip(self.ar.db_path)
         self._update_project_panels_btn()
 
-    # -------------------------------------------------------- projects
+    # -------------------------------------------------------- projects & folders
     def refresh_projects(self):
-        self.proj_list.clear()
-        for r in self.ar.projects():
-            it = QListWidgetItem(f"{r['name']}   ({r['n']})")
-            it.setData(Qt.UserRole, r["id"])
-            it.setToolTip(f"Last modified: {r['modified']}")
-            self.proj_list.addItem(it)
-            if r["id"] == self.pid:
-                it.setSelected(True)
+        """Rebuild the hierarchical Projects sidebar tree from SQLite."""
+        self.proj_tree.blockSignals(True)
+        try:
+            self.proj_tree.clear()
+            folders = list(self.ar.project_folders())
+            projs = list(self.ar.projects())
+
+            folder_ic = icon("folder")
+            proj_ic = icon("plot")
+
+            # Group children by parent_folder_id (None = root), merging folders and projects by sort_order
+            children_by_parent: dict[Optional[int], List[Tuple[int, int, str, object]]] = {}
+            for f in folders:
+                pfid = f["parent_id"]
+                children_by_parent.setdefault(pfid, []).append((int(f["sort_order"] or 0), 0, "folder", f))
+            for p in projs:
+                pfid = p["folder_id"]
+                children_by_parent.setdefault(pfid, []).append((int(p["sort_order"] or 0), 1, "project", p))
+
+            valid_fids = {int(f["id"]) for f in folders}
+            # Any orphaned project/folder referencing a missing parent falls back to root
+            for pfid in list(children_by_parent.keys()):
+                if pfid is not None and pfid not in valid_fids:
+                    children_by_parent.setdefault(None, []).extend(children_by_parent.pop(pfid))
+
+            selected_item: Optional[QTreeWidgetItem] = None
+
+            def _populate(parent_widget_or_item, parent_fid: Optional[int]):
+                nonlocal selected_item
+                entries = sorted(children_by_parent.get(parent_fid, []), key=lambda x: (x[0], x[1]))
+                for _ord, _tie, kind, row in entries:
+                    if kind == "folder":
+                        it = QTreeWidgetItem([str(row["name"])])
+                        it.setData(0, ProjectTreeWidget.ROLE_KIND, "folder")
+                        it.setData(0, ProjectTreeWidget.ROLE_ID, int(row["id"]))
+                        it.setIcon(0, folder_ic)
+                        it.setFlags(
+                            Qt.ItemIsEnabled
+                            | Qt.ItemIsSelectable
+                            | Qt.ItemIsDragEnabled
+                            | Qt.ItemIsDropEnabled
+                        )
+                        it.setToolTip(0, f"Folder: {row['name']} (drag projects or subfolders here)")
+                        if parent_widget_or_item is self.proj_tree:
+                            self.proj_tree.addTopLevelItem(it)
+                        else:
+                            parent_widget_or_item.addChild(it)
+                        _populate(it, int(row["id"]))
+                        it.setExpanded(bool(row["expanded"]))
+                    else:
+                        it = QTreeWidgetItem([f"{row['name']}   ({row['n']})"])
+                        it.setData(0, ProjectTreeWidget.ROLE_KIND, "project")
+                        it.setData(0, ProjectTreeWidget.ROLE_ID, int(row["id"]))
+                        it.setIcon(0, proj_ic)
+                        it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
+                        it.setToolTip(0, f"Project: {row['name']}\nSamples: {row['n']}\nLast modified: {row['modified']}")
+                        if parent_widget_or_item is self.proj_tree:
+                            self.proj_tree.addTopLevelItem(it)
+                        else:
+                            parent_widget_or_item.addChild(it)
+                        if int(row["id"]) == self.pid:
+                            selected_item = it
+
+            _populate(self.proj_tree, None)
+
+            if selected_item is not None:
+                # Ensure ancestor folders are expanded so the active project is visible
+                par = selected_item.parent()
+                while par is not None:
+                    par.setExpanded(True)
+                    par = par.parent()
+                selected_item.setSelected(True)
+                self.proj_tree.setCurrentItem(selected_item)
+        finally:
+            self.proj_tree.blockSignals(False)
+
+    def _on_project_tree_clicked(self, item: QTreeWidgetItem, _col: int = 0):
+        if item is None:
+            return
+        kind = item.data(0, ProjectTreeWidget.ROLE_KIND)
+        item_id = item.data(0, ProjectTreeWidget.ROLE_ID)
+        if kind == "project" and item_id is not None:
+            if int(item_id) != self.pid:
+                self.open_project(int(item_id))
+
+    def _on_project_tree_dclicked(self, item: QTreeWidgetItem, _col: int = 0):
+        if item is None:
+            return
+        if item.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+            item.setExpanded(not item.isExpanded())
+
+    def _on_folder_expanded(self, item: QTreeWidgetItem, expanded: bool):
+        if item is not None and item.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+            fid = item.data(0, ProjectTreeWidget.ROLE_ID)
+            if fid is not None:
+                self.ar.set_folder_expanded(int(fid), expanded)
+
+    def _persist_project_tree_structure(self):
+        """Walk the Projects tree after drag-and-drop or reordering and save hierarchy + sort_order."""
+
+        def _walk(parent_item: Optional[QTreeWidgetItem], parent_fid: Optional[int]):
+            count = self.proj_tree.topLevelItemCount() if parent_item is None else parent_item.childCount()
+            ordered: List[Tuple[str, int]] = []
+            for i in range(count):
+                ch = self.proj_tree.topLevelItem(i) if parent_item is None else parent_item.child(i)
+                kind = ch.data(0, ProjectTreeWidget.ROLE_KIND)
+                item_id = int(ch.data(0, ProjectTreeWidget.ROLE_ID))
+                ordered.append((str(kind), item_id))
+            self.ar.reorder_project_items(parent_fid, ordered)
+            for i in range(count):
+                ch = self.proj_tree.topLevelItem(i) if parent_item is None else parent_item.child(i)
+                if ch.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+                    _walk(ch, int(ch.data(0, ProjectTreeWidget.ROLE_ID)))
+
+        _walk(None, None)
+
+    def _selected_folder_context(self) -> Optional[int]:
+        """Return the folder ID of the currently selected folder (or parent folder of selected project)."""
+        it = self.proj_tree.currentItem()
+        if it is None:
+            return None
+        if it.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+            return int(it.data(0, ProjectTreeWidget.ROLE_ID))
+        par = it.parent()
+        if par is not None and par.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+            return int(par.data(0, ProjectTreeWidget.ROLE_ID))
+        return None
+
+    def new_project_folder(self, parent_id: Optional[int] = None):
+        if isinstance(parent_id, bool):
+            parent_id = None
+        if parent_id is None:
+            it = self.proj_tree.currentItem()
+            if it is not None and it.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+                parent_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
+        name, ok = QInputDialog.getText(self, "New Project Folder", "Folder name:")
+        if ok and name.strip():
+            fid = self.ar.create_project_folder(name.strip(), parent_id=parent_id)
+            self.refresh_projects()
+            self._select_tree_item("folder", fid)
+
+    def _select_tree_item(self, kind: str, item_id: int):
+        def _find(parent_item: Optional[QTreeWidgetItem]):
+            n = self.proj_tree.topLevelItemCount() if parent_item is None else parent_item.childCount()
+            for i in range(n):
+                ch = self.proj_tree.topLevelItem(i) if parent_item is None else parent_item.child(i)
+                if ch.data(0, ProjectTreeWidget.ROLE_KIND) == kind and int(ch.data(0, ProjectTreeWidget.ROLE_ID)) == item_id:
+                    return ch
+                hit = _find(ch)
+                if hit is not None:
+                    return hit
+            return None
+
+        target = _find(None)
+        if target is not None:
+            self.proj_tree.setCurrentItem(target)
+
+    def move_selected_project_item(self, delta: int):
+        """Move the currently selected project or folder up (-1) or down (+1) among its siblings."""
+        it = self.proj_tree.currentItem()
+        if it is None:
+            return
+        kind = str(it.data(0, ProjectTreeWidget.ROLE_KIND))
+        item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
+        par = it.parent()
+        if par is None:
+            idx = self.proj_tree.indexOfTopLevelItem(it)
+            new_idx = idx + delta
+            if not (0 <= new_idx < self.proj_tree.topLevelItemCount()):
+                return
+            taken = self.proj_tree.takeTopLevelItem(idx)
+            self.proj_tree.insertTopLevelItem(new_idx, taken)
+            self.proj_tree.setCurrentItem(taken)
+        else:
+            idx = par.indexOfChild(it)
+            new_idx = idx + delta
+            if not (0 <= new_idx < par.childCount()):
+                return
+            taken = par.takeChild(idx)
+            par.insertChild(new_idx, taken)
+            self.proj_tree.setCurrentItem(taken)
+        self._persist_project_tree_structure()
+        self._select_tree_item(kind, item_id)
+
+    def _rename_selected_tree_item(self):
+        it = self.proj_tree.currentItem()
+        if it is None:
+            return
+        kind = it.data(0, ProjectTreeWidget.ROLE_KIND)
+        item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
+        if kind == "folder":
+            self.rename_project_folder(item_id)
+        else:
+            self.rename_project(item_id)
+
+    def rename_project_folder(self, folder_id: int):
+        r = self.ar.con.execute("SELECT name FROM project_folders WHERE id=?", (folder_id,)).fetchone()
+        cur_name = r["name"] if r else ""
+        name, ok = QInputDialog.getText(self, "Rename Folder", "New folder name:", text=cur_name)
+        if ok and name.strip():
+            self.ar.rename_project_folder(folder_id, name.strip())
+            self.refresh_projects()
+            self._select_tree_item("folder", folder_id)
+
+    def remove_selected_project_item(self):
+        it = self.proj_tree.currentItem()
+        if it is None:
+            if self.pid is not None:
+                self.delete_project(self.pid)
+            return
+        kind = it.data(0, ProjectTreeWidget.ROLE_KIND)
+        item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
+        if kind == "folder":
+            self.delete_project_folder(item_id)
+        else:
+            self.delete_project(item_id)
+
+    def delete_project_folder(self, folder_id: int):
+        r = self.ar.con.execute("SELECT name FROM project_folders WHERE id=?", (folder_id,)).fetchone()
+        if not r:
+            return
+        fname = r["name"]
+        has_kids = bool(
+            self.ar.con.execute("SELECT 1 FROM projects WHERE folder_id=? LIMIT 1", (folder_id,)).fetchone()
+            or self.ar.con.execute("SELECT 1 FROM project_folders WHERE parent_id=? LIMIT 1", (folder_id,)).fetchone()
+        )
+        if not has_kids:
+            ans = QMessageBox.question(
+                self,
+                "Remove Folder from Viewer",
+                f"Remove empty folder <b>{fname}</b> from the Projects panel?<br><br>"
+                "<i>No files on disk (Finder / Explorer) are affected.</i>",
+            )
+            if ans == QMessageBox.Yes:
+                self.ar.delete_project_folder(folder_id, remove_projects=False)
+                self.refresh_projects()
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Remove Folder from Viewer")
+        dlg.setMinimumWidth(440)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+        lbl = QLabel(
+            f"Folder <b>{fname}</b> contains projects or subfolders.<br><br>"
+            "<b>Your original <code>.fsa</code> / <code>.hid</code> files in Finder / Explorer will NEVER be deleted or modified.</b><br><br>"
+            "Choose how to remove this folder from FragmentMapper:"
+        )
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        btn_row = QHBoxLayout()
+        btn_keep = QPushButton("Remove Folder Only (Keep Projects)")
+        btn_keep.setObjectName("PrimaryButton")
+        btn_all = QPushButton("Remove Folder && Projects")
+        btn_cancel = QPushButton("Cancel")
+        choice = {"mode": None}
+        btn_keep.clicked.connect(lambda: (choice.update(mode="keep"), dlg.accept()))
+        btn_all.clicked.connect(lambda: (choice.update(mode="all"), dlg.accept()))
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_row.addWidget(btn_keep)
+        btn_row.addWidget(btn_all)
+        btn_row.addWidget(btn_cancel)
+        lay.addLayout(btn_row)
+
+        if dlg.exec() != QDialog.Accepted or not choice["mode"]:
+            return
+        removed_pids = self.ar.delete_project_folder(folder_id, remove_projects=(choice["mode"] == "all"))
+        if self.pid in removed_pids:
+            self._clear_or_switch_after_project_delete()
+        else:
+            self.refresh_projects()
+
+    def _project_tree_context_menu(self, pos: QPoint):
+        it = self.proj_tree.itemAt(pos)
+        menu = QMenu(self)
+        if it is None:
+            menu.addAction("New Project...", lambda: self.new_project(folder_id=None))
+            menu.addAction("New Folder...", lambda: self.new_project_folder(parent_id=None))
+            menu.exec(self.proj_tree.viewport().mapToGlobal(pos))
+            return
+
+        self.proj_tree.setCurrentItem(it)
+        kind = it.data(0, ProjectTreeWidget.ROLE_KIND)
+        item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
+
+        if kind == "folder":
+            menu.addAction("New Project in Folder...", lambda: self.new_project(folder_id=item_id))
+            menu.addAction("New Subfolder...", lambda: self.new_project_folder(parent_id=item_id))
+            menu.addSeparator()
+            menu.addAction("Rename Folder...", lambda: self.rename_project_folder(item_id))
+            menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
+            menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
+            mv_menu = menu.addMenu("Move Folder To")
+            mv_menu.addAction("(Top Level)", lambda: (self.ar.move_project_folder(item_id, None), self.refresh_projects()))
+            for f in self.ar.project_folders():
+                fid = int(f["id"])
+                if fid != item_id and not self.ar._is_folder_descendant(fid, item_id):
+                    mv_menu.addAction(
+                        str(f["name"]),
+                        lambda _=False, target_fid=fid: (
+                            self.ar.move_project_folder(item_id, target_fid),
+                            self.refresh_projects(),
+                        ),
+                    )
+            menu.addSeparator()
+            menu.addAction("Remove Folder from Viewer...", lambda: self.delete_project_folder(item_id))
+        else:
+            menu.addAction("Open Project", lambda: self.open_project(item_id))
+            menu.addAction("Rename Project...", lambda: self.rename_project(item_id))
+            menu.addSeparator()
+            menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
+            menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
+            mv_menu = menu.addMenu("Move to Folder")
+            mv_menu.addAction("(Top Level)", lambda: (self.ar.move_project(item_id, None), self.refresh_projects()))
+            for f in self.ar.project_folders():
+                fid = int(f["id"])
+                mv_menu.addAction(
+                    str(f["name"]),
+                    lambda _=False, target_fid=fid: (
+                        self.ar.move_project(item_id, target_fid),
+                        self.refresh_projects(),
+                    ),
+                )
+            menu.addSeparator()
+            menu.addAction("Remove Project from Viewer...", lambda: self.delete_project(item_id))
+
+        menu.exec(self.proj_tree.viewport().mapToGlobal(pos))
 
     def open_project(self, pid):
         if not self.ar.con.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
@@ -1097,11 +1515,15 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.refresh_projects()
 
-    def new_project(self):
+    def new_project(self, folder_id: Optional[int] = None):
+        if isinstance(folder_id, bool):
+            folder_id = None
+        if folder_id is None:
+            folder_id = self._selected_folder_context()
         name, ok = QInputDialog.getText(self, "New Project", "Project name:")
         if ok and name.strip():
             try:
-                pid = self.ar.create_project(name.strip())
+                pid = self.ar.create_project(name.strip(), folder_id=folder_id)
             except Exception as e:
                 QMessageBox.warning(self, "New Project", str(e))
                 return
@@ -1130,31 +1552,76 @@ class MainWindow(QMainWindow):
 
         self._run(job, "Generating demo traces & scoring project...", done)
 
-    def rename_project(self):
-        if self.pid is None:
+    def rename_project(self, pid: Optional[int] = None):
+        if isinstance(pid, bool) or pid is None:
+            pid = self.pid
+        if pid is None:
             return
-        name, ok = QInputDialog.getText(self, "Rename Project", "New name:")
+        r = self.ar.con.execute("SELECT name FROM projects WHERE id=?", (pid,)).fetchone()
+        cur_name = r["name"] if r else ""
+        name, ok = QInputDialog.getText(self, "Rename Project", "New name:", text=cur_name)
         if ok and name.strip():
-            self.ar.rename_project(self.pid, name.strip())
+            try:
+                self.ar.rename_project(pid, name.strip())
+            except Exception as e:
+                QMessageBox.warning(self, "Rename Project", str(e))
+                return
             self.refresh_projects()
             self._update_title()
 
-    def delete_project(self):
-        if self.pid is None:
-            return
-        ans = QMessageBox.question(
-            self,
-            "Delete Project",
-            "Delete this project?\n\nOriginal sample files and the archive index are kept; "
-            "only calls and edits inside this project are removed.",
-        )
-        if ans == QMessageBox.Yes:
-            self.ar.delete_project(self.pid)
+    def _clear_or_switch_after_project_delete(self):
+        remaining = self.ar.projects()
+        if remaining:
+            self.open_project(int(remaining[0]["id"]))
+        else:
             self.pid = None
+            self.ar.set_setting("last_project", None)
             self.sm.load(None)
             self.gm.load(None)
             self.refresh_projects()
             self._update_title()
+
+    def delete_project(self, pid: Optional[int] = None):
+        if isinstance(pid, bool) or pid is None:
+            pid = self.pid
+        if pid is None:
+            return
+        r = self.ar.con.execute("SELECT name FROM projects WHERE id=?", (pid,)).fetchone()
+        pname = r["name"] if r else "this project"
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Remove Project from Viewer")
+        dlg.setMinimumWidth(440)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+        lbl = QLabel(
+            f"Remove project <b>{pname}</b> from FragmentMapper?<br><br>"
+            "<b>Your original <code>.fsa</code> / <code>.hid</code> files in Finder / Explorer will NOT be deleted or modified.</b><br>"
+            "Only the project view and its scoring/edit records inside FragmentMapper's workspace are removed."
+        )
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        chk_purge = QCheckBox(
+            "Also remove sample entries no longer used by any other project from the Archive index (disk files are never touched)"
+        )
+        chk_purge.setChecked(False)
+        lay.addWidget(chk_purge)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Yes | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Yes).setText("Remove from Viewer")
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+
+        if dlg.exec() == QDialog.Accepted:
+            was_active = pid == self.pid
+            self.ar.delete_project(pid, purge_unreferenced_samples=chk_purge.isChecked())
+            if was_active:
+                self._clear_or_switch_after_project_delete()
+            else:
+                self.refresh_projects()
+                self._update_title()
 
     def _need_project(self) -> bool:
         if self.pid is None:
@@ -1599,7 +2066,7 @@ class MainWindow(QMainWindow):
             "• Works completely offline — network access is only used when you click Check for Updates.<br>"
             "• Reads <code>.fsa</code> / <code>.hid</code> trace files strictly read-only.<br>"
             "• Calibration: Local Southern (Elder &amp; Southern, 1983), cubic spline, and polynomial fits.<br>"
-            "• High-capacity SQLite archive indexing tens to hundreds of thousands of historical traces.<br><br>"
+            "• Local SQLite archive indexing historical capillary runs for fast multi-facet search.<br><br>"
             f"<span style='color:{tok['text_muted']}; font-size:11px;'>Independent open-source software project, not affiliated "
             "with or endorsed by any commercial instrument or software vendor.</span>"
         )

@@ -17,11 +17,12 @@ from fragmentmapper.core.archive import Archive
 from fragmentmapper.core.mockdata import DEMO_PANEL_NAME, load_demo_project
 from fragmentmapper.core.panels import Bin, Marker, Panel
 from fragmentmapper.gui.export_studio import ExportStudioDialog
+from fragmentmapper.gui.inspector import SampleInspectorDialog
 from fragmentmapper.gui.library import LibraryManager
 from fragmentmapper.gui.main_window import MainWindow
 from fragmentmapper.gui.plotwindow import PlotWindow
 from fragmentmapper.gui.sizematch import SizeMatchEditor
-from fragmentmapper.gui.theme import apply_desktop_theme
+from fragmentmapper.gui.theme import UiPreferences, apply_desktop_theme
 
 OUT_DIR = os.path.join(ROOT, "docs", "images")
 
@@ -55,8 +56,8 @@ def grab_annotated(widget: QWidget, out_path: str, callouts=()):
         r = 12
         fnt = _badge_font(13)
         for num, x, y in callouts:
-            d.ellipse([x - r - 2, y - r - 2, x + r + 2, y + r + 2], fill=(255, 255, 255, 240))
-            d.ellipse([x - r, y - r, x + r, y + r], fill=(44, 44, 46, 255))
+            d.ellipse([x - r - 2, y - r - 2, x + r + 2, y + r + 2], fill=(236, 238, 242, 235))
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(46, 50, 62, 255))
             txt = str(num)
             bb = d.textbbox((0, 0), txt, font=fnt)
             tw, th = bb[2] - bb[0], bb[3] - bb[1]
@@ -96,8 +97,9 @@ def main():
             )
             ar.save_panel(ep)
 
-        ar.create_project("2025_Beech_Provenance")
-        ar.create_project("2026_Spruce_Transect")
+        fid_field = ar.create_project_folder("Field Campaigns 2026")
+        ar.create_project("2025_Beech_Provenance", folder_id=fid_field)
+        ar.create_project("2026_Spruce_Transect", folder_id=fid_field)
         info = load_demo_project(ar)
         pid = info["project_id"]
 
@@ -115,10 +117,12 @@ def main():
             ar.edit_call(pid, a01_sid, DEMO_PANEL_NAME, mc, "verify allele")
 
         app = QApplication.instance() or QApplication(sys.argv[:1])
-        apply_desktop_theme(app)
+        prefs = UiPreferences(theme="Slate Dark", accent="Graphite", show_statusbar=False)
+        apply_desktop_theme(app, prefs)
 
         # 1. Main Window — Samples tab
         win = MainWindow(ar)
+        win._apply_preferences(prefs, save=False, retheme_app=True)
         win.resize(1480, 640)
         win.open_project(pid)
         win.show()
@@ -229,6 +233,24 @@ def main():
             ],
         )
         es.close()
+
+        # 7. Analysis Methods Editor (with live "When to use" guidance banner)
+        lm_meth = LibraryManager(ar, lambda: pid, tab=2)
+        lm_meth.resize(1160, 740)
+        lm_meth.show()
+        QApplication.processEvents()
+        grab_annotated(lm_meth, os.path.join(OUT_DIR, "07_method_editor.png"))
+        lm_meth.close()
+
+        # 8. Sample Inspector (EPT Run Telemetry 2x2 diagnostic plots)
+        insp = SampleInspectorDialog(ar, a01_sid, parent=win)
+        insp.resize(1120, 720)
+        insp.tabs.setCurrentIndex(2)
+        insp.show()
+        QApplication.processEvents()
+        grab_annotated(insp, os.path.join(OUT_DIR, "08_sample_inspector_ept.png"))
+        insp.close()
+
         win.close()
     print(f"Screenshots written to {OUT_DIR}")
 

@@ -27,7 +27,7 @@ _PSTRING = 18
 
 DEMO_PROJECT_NAME = "Demo_Microsatellite_Run"
 DEMO_PANEL_NAME = "ForestSSR_Multiplex_v1"
-DEMO_KIT_NAME = "WSL_Demo_Kit"
+DEMO_KIT_NAME = "ForestSSR_Demo_Kit"
 
 
 def _pack_pstring(text: str) -> Tuple[int, int, int, bytes]:

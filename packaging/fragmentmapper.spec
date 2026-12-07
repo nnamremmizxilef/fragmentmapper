@@ -80,11 +80,11 @@ if sys.platform == "darwin":
         coll,
         name="FragmentMapper.app",
         icon=icon_file,
-        bundle_identifier="ch.wsl.fragmentmapper",
+        bundle_identifier="io.github.nnamremmizxilef.fragmentmapper",
         info_plist={
             "CFBundleName": "FragmentMapper",
             "CFBundleDisplayName": "FragmentMapper",
-            "CFBundleShortVersionString": "0.1.2",
+            "CFBundleShortVersionString": "0.1.3",
             "NSHighResolutionCapable": True,
             "CFBundleDocumentTypes": [
                 {

@@ -24,7 +24,7 @@
 - **Fast interactive electropherograms:** Inspect stacked multi-dye traces or split channels into individual dye panes, pan and zoom smoothly across large sample sets, edit allele calls and bin/marker boundaries directly on the trace, and track your progress with synced **Reviewed** bookmarks.
 - **Reliable size-standard calibration:** Automatic dynamic-programming ladder matching with Local Southern, cubic spline, and polynomial calibration curves, backed by an interactive **Size Match Editor** for inspecting residuals and curating difficult traces.
 - **Unified Export & Print Studio:** Style multi-pane electropherograms, customize sample/file names, format Long or Wide (locus-matrix) genotype tables, and export or print complete multi-page **PDF / HTML Analysis Reports** directly.
-- **Scalable local archive:** Index tens to hundreds of thousands of `.fsa` files in a lightweight SQLite database and search across years of runs by sample, plate, run date, marker, allele range, or quality flag.
+- **Searchable local archive:** Index large multi-year collections of `.fsa` and `.hid` files in a lightweight SQLite database and search runs by sample, plate, run date, marker, allele range, or quality flag.
 
 ---
 
@@ -32,20 +32,22 @@
 
 FragmentMapper can be installed as a standalone desktop application (bundling Python and all libraries inside the app), launched directly from this folder, or run from the command line.
 
-### Option A — Standalone Desktop Installers (macOS & Windows)
+### Option A — Standalone Desktop Installers (macOS, Windows & Linux)
 
-Download the latest pre-built installers from [**GitHub Releases**](https://github.com/nnamremmizxilef/fragmentmapper/releases/latest):
+Download the latest pre-built packages from [**GitHub Releases**](https://github.com/nnamremmizxilef/fragmentmapper/releases/latest):
 
-| Platform | Installer File | Setup Instructions |
+| Platform | Installer / Package | Setup Instructions |
 | :--- | :--- | :--- |
-| **macOS** (Apple Silicon) | `FragmentMapper-0.1.2-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
-| **Windows 10 / 11** | `FragmentMapper-0.1.2-Setup.exe` | 1. Double-click `FragmentMapper-0.1.2-Setup.exe` *(or extract `FragmentMapper-0.1.2-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
+| **macOS** (Apple Silicon) | `FragmentMapper-0.1.3-macos-arm64.dmg` | 1. Double-click the `.dmg` file and drag **FragmentMapper** into **Applications**.<br>2. **First launch only:** Because the app is not commercially Apple-notarised, **right-click** (or Control-click) **FragmentMapper** in Applications &rarr; click **Open** &rarr; confirm **Open**.<br>*(On macOS Sequoia 15+, if blocked, open **System Settings &rarr; Privacy & Security**, scroll down, and click **Open Anyway**.)* After the first launch, open normally from Applications or the Dock. |
+| **Windows 10 / 11** | `FragmentMapper-0.1.3-Setup.exe` | 1. Double-click `FragmentMapper-0.1.3-Setup.exe` *(or extract `FragmentMapper-0.1.3-Windows-Portable.zip`)*.<br>2. **First launch only:** If Windows SmartScreen appears, click **More info** &rarr; **Run anyway**.<br>3. Complete the installer to add Desktop and Start Menu shortcuts. |
+| **Linux** (`x86_64`) | `FragmentMapper-0.1.3-Linux-x86_64.tar.gz` | Extract with `tar -xzf FragmentMapper-0.1.3-Linux-x86_64.tar.gz` and run `./FragmentMapper/FragmentMapper`. |
 
 <details>
 <summary>Building installers locally from source (for developers)</summary>
 
 - **macOS:** `bash packaging/build_macos.sh` &rarr; writes `dist/FragmentMapper.app` and `dist/FragmentMapper-<version>-macos-<arch>.dmg`.
 - **Windows:** `packaging\build_windows.bat` &rarr; writes `dist\FragmentMapper-<version>-Setup.exe` (or Portable `.zip`).
+- **Linux:** `python packaging/make_icons.py && python -m PyInstaller packaging/fragmentmapper.spec --noconfirm` &rarr; writes `dist/FragmentMapper/`.
 
 </details>
 
@@ -100,7 +102,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 
 ![FragmentMapper Samples Tab](docs/images/01_samples_tab.png)
 
-1. **Projects Sidebar:** Switch between projects, create a new project, or load the offline demo dataset. The **Archive** summary at the bottom shows how many `.fsa` trace files and historical reference calls are indexed locally.
+1. **Projects Sidebar Organizer:** Organize projects into **nested folders** (`+Folder`), reorder projects or folders via **drag-and-drop** or the **`↑` / `↓`** controls, rename items (`F2` or right-click), or **Remove from Viewer** (`Delete` or trash button — strictly removing only the project entry from FragmentMapper's workspace while **never deleting or modifying original `.fsa`/`.hid` files on disk**). The **Archive** card at the bottom tracks indexed trace files and historical reference calls.
 2. **Analyze (`Ctrl+R`):** Runs size calibration and allele calling across the active project. Manual allele edits and manual size-standard calibrations are preserved automatically when re-analyzing (*Analysis &rarr; Re-analyze All* forces fresh automatic sizing if needed).
 3. **`Reviewed` Bookmark Column & `Unreviewed only` Filter:** Tick **Reviewed** in the table — or press **&#10003; Mark Reviewed** inside `Samples Plot` — to bookmark completed samples with a subtle green row tint. If you are interrupted mid-plate on a large dataset, tick **Unreviewed only** to pick up right where you left off.
 4. **Fast Table Editing, Filtering & Multi-Level Sorting:**
@@ -124,7 +126,7 @@ No `.fsa` files on hand yet? Click **Load Demo Project** in the left sidebar (`C
 3. **Marker Overlays, Pull-Up Shading, Run Mobility Offsets & Direct In-Plot Bin Editing:**
    - **`Bins`:** Shows shaded vertical allele bin corridors (dashed/lighter shading indicates virtual bins). In multi-dye overview zoom, overlapping bins from different dyes are hidden automatically until you zoom into a region (`<= 145 bp`) or view a single dye.
    - **`Marker bp`:** Optionally displays each marker's exact `min–max bp` boundaries inside its coloured top bar (e.g. `Fsyl_02 (168.0–232.0 bp)`).
-   - **`Pull-Up`:** Shades detected spectral crosstalk (pull-up) peaks in the **offending dye channel's colour** (e.g., blue fill inside a green bleed-through peak) and names the causing dye in the status bar on hover.
+   - **`Pull-Up Shading`:** Shades detected spectral crosstalk (pull-up) peaks in the **offending dye channel's colour** (e.g., blue fill inside a green bleed-through peak) and names the causing dye in the status bar on hover — toggling shading on or off never alters allele calls, label positions, or Y-axis zoom.
    - **Per-Project `Run Mobility Offset`:** Right-click any marker &rarr; **`Run Mobility Offset`** to **Auto-Align Marker Offset to Bins** (robust linear fit `y = a + b·x`), set a manual shift/slope, or reset to `0`. This corrects polymer, capillary, or temperature drift for the active project **without altering master panel definitions**, shifts visual bin overlays live, and supports full Undo/Redo.
    - **`Edit Bins/Markers` Mode:** Activates draggable handles directly on the top trace so you can drag marker `min_bp` / `max_bp` edges or widen/narrow individual allele bins visually with the mouse.
    - **Right-Click Binning & Marker Menu (Available Anytime):** No special mode is needed to add or edit bins — simply **right-click** inside any marker on the plot to choose **`Add Bin Here...`**, **`Edit Bin...`**, **`Widen Bin (+0.2 bp)`**, **`Narrow Bin (-0.2 bp)`**, **`Delete Bin`**, or **`Edit Marker Range (min–max bp)...`**. Saving updates the panel and immediately re-calls that marker across your project.
@@ -239,17 +241,17 @@ Open via **Export / Report...** (`Ctrl+P`) in the main toolbar or **Export Plots
 
 Personalise FragmentMapper's look and workspace ergonomics at any time via the **`View`** menu or **`FragmentMapper` &rarr; `Settings...`** (`Cmd+,` on macOS / **`View` &rarr; `Appearance & Layout...`** on all platforms). Preferences persist automatically across restarts:
 
-- **Themes & Accent Colours:** Switch instantly between **Neutral Mist** (default cool greyscale), **Pure Light**, **Warm Paper** (low-glare warm alabaster), and **Slate Dark** (dark studio mode with high-contrast traces), paired with 5 accent colours (*Ocean Blue*, *Graphite*, *Forest Teal*, *Indigo*, *Burgundy*).
+- **Themes & Accent Colours:** Ships in **Slate Dark** with **Graphite** accent by default to match the app icon, and switches live between **Slate Dark**, **Neutral Mist**, **Pure Light**, and **Warm Paper**, paired with 5 accent colours (*Graphite*, *Ocean Blue*, *Forest Teal*, *Indigo*, *Burgundy*).
 - **Dye Channel Palettes:** Choose *Standard Capillary*, *High Contrast*, or *Colourblind-Safe* channel colours across traces and headers.
 - **Typography & Table Density:** Adjust interface text size (*Compact*, *Standard*, *Comfortable*, *Large*) and table row spacing (*Compact*, *Standard*, *Spacious*).
-- **Workspace Layout & Toggleable Hover Tooltips:** Toggle the left Projects sidebar (`Ctrl+B` / `Cmd+B`), switch toolbar style (*Icons & Text*, *Icons Only*, *Text Only*), toggle the bottom status bar, turn interactive hover help explanations on or off globally (**`View` &rarr; `Show Hover Tooltips`** or in `Settings...`), set default **Operator / Laboratory** report metadata, choose the default startup tab, and remember window geometry & splitter widths across sessions.
+- **Workspace Layout & Toggleable Hover Tooltips:** Toggle the left Projects sidebar (`Ctrl+B` / `Cmd+B`), switch toolbar style (*Icons & Text*, *Icons Only*, *Text Only*), optionally enable the bottom status bar (**`View` &rarr; `Show Status Bar`**, hidden by default for a cleaner workspace), turn interactive hover help explanations on or off globally (**`View` &rarr; `Show Hover Tooltips`** or in `Settings...`), set default **Operator / Laboratory** report metadata, choose the default startup tab, and remember window geometry & splitter widths across sessions.
 - **Plot Defaults:** Configure default `Samples/Page` (`1–16`), default drag tool (`Zoom Box` vs `Pan`), default allele label format, trace line thickness, multi-pane scroll height, background gridlines, default `Bins` / `Marker bp` visibility, and overlay channel background tinting — or reset everything in one click via **`View` &rarr; `Reset Appearance & Layout to Defaults`**.
 
 ---
 
 ## Multi-Faceted Archive Browser (`Tools` &rarr; `Archive Browser`)
 
-FragmentMapper indexes `.fsa` metadata and genotype calls in SQLite without copying bulky trace arrays into RAM, allowing instant search across tens or hundreds of thousands of runs (`Ctrl+F`):
+FragmentMapper indexes `.fsa` metadata and genotype calls in SQLite without copying bulky trace arrays into RAM, allowing fast multi-facet search across large historical run archives (`Ctrl+F`):
 
 - **Saved Smart Filters (`SMART FILTERS`):** One-click built-in presets (*Recent 30 Days*, *Unassigned Samples*, *Flagged Calls*, *Off-Bin Calls*, *Manually Edited Calls*) plus **`Save Filter...`** / **`Delete`** to persist your own recurring multi-facet queries in the archive database.
 - **Multi-keyword search** across sample names, file names, run names, plate/container IDs, wells, and notes.
@@ -329,22 +331,29 @@ python -m fragmentmapper.cli demo --archive demo.sqlite
 | Genotype tables | `.txt`, `.tsv`, `.csv`, `.html` | **Long & Wide formats** + historical reference table import. |
 | Analysis reports & figures | `.pdf`, `.svg`, `.png`, `.tiff`, `.jpg`, `.html` | **Vector & high-DPI raster** export + direct OS printing. |
 
-### Scientific Methods & References
+### Scientific Methods, Provenance & Open-Source Ecosystem
 
-FragmentMapper implements transparent, peer-reviewed signal-processing and genotyping methods:
+FragmentMapper combines **clean-room implementations of published capillary-electrophoresis methods** with **FragmentMapper's own algorithmic components**, documented in full in [`docs/FragmentMapper_Manual.pdf`](docs/FragmentMapper_Manual.pdf):
 
-- **Internal Size-Standard Matching & Calibration:** Matches observed ladder peaks via dynamic programming with local-slope and endpoint-compression modelling (accurately resolving closely spaced terminal peaks such as `490` / `500 nt`), then calibrates scan positions to base pairs using **Local Southern** reciprocal mobility curves averaged over overlapping triplets (Southern, 1979; Elder & Southern, 1983), with cubic spline and global 2nd/3rd-order polynomial curves also selectable. Built-in standards include `Standard_500_Orange`, `Standard_500(-250)_Orange`, `Standard_500_Red`, `Standard_500(-250)_Red`, and `Standard_600_Orange`, plus custom standards under *Tools &rarr; Size Standards*.
-- **Baseline Subtraction:** Offers both fast rolling-minimum subtraction (`rolling_min`) and a **3-pass peak-preserving linear baseline algorithm** (`peak_preserving`, adapted from Peccoud, 2025) that iteratively delineates contiguous peaks (`r = 0.7, 0.7, 0.5`) and removes sloped background down to 0 RFU while preserving true peak apex heights.
-- **Spectral Crosstalk (Pull-Up) Detection:** Identifies saturated fluorescence spans (determining the causing dye at the first saturated scan before clipping), saturation-edge "crater" artefacts, and non-saturated bleed-through peaks via scaled shape intersection-over-union (`IoU >= 30%`), horizontal alignment (`< 30%` sign-flipped area difference), and cross-trace ratio consistency (adapted from Peccoud, 2025). Detected crosstalk peaks are shaded in the causing dye channel's colour inside `Samples Plot`.
-- **Enhanced Microsatellite Allele Calling (1–8n):** Ranks candidate peaks by saturation width and height, clusters cascading stutter chains (`-n × repeat`) with a 1-repeat heterozygote guard, suppresses `±1 bp` incomplete plus-A adenylation shoulders, rescues longer alleles affected by short-allele dominance (`ratio × Δbp > 4`), flags substantial supplementary peaks (`XP`), and performs project-wide 1-bp microvariant vs. adenylation rescue across diploid cohorts (adapted from Peccoud, 2025, generalized to arbitrary ploidy `1–8n`).
-- **Per-Project Linear Marker Mobility Offset (`y = a + b·x`):** Aligns run-specific capillary or polymer mobility drift to existing panel bins via robust per-bin shift/linear regression without altering shared panel definitions (adapted from Peccoud, 2025).
+- **Literature-Adapted Methods (Clean-Room Implementations from Published Descriptions):**
+  - **Local Southern Calibration:** Reciprocal hyperbolic mobility curves averaged over overlapping consecutive triplets (Southern, 1979; Elder & Southern, 1983), alongside interpolating cubic splines and 2nd/3rd-order polynomials.
+  - **3-Pass Peak-Preserving Baseline Subtraction (`peak_preserving`):** Iteratively delineates contiguous peaks (`r = 0.7, 0.7, 0.5`) and subtracts sloped background down to 0 RFU while preserving peak apex heights (adapted from Peccoud, 2025).
+  - **Spectral Crosstalk (Pull-Up) Detection:** Identifies saturated spans (attributing the causing dye at the first saturated scan), saturation-edge "crater" artefacts, and non-saturated bleed-through peaks via scaled shape overlap (`IoU >= 30%`, horizontal alignment `< 30%`, and cross-trace ratio consistency; adapted from Peccoud, 2025).
+  - **Enhanced Microsatellite Calling (1–8n) & Per-Project Mobility Offset (`y = a + b·x`):** Cascading stutter clustering with a 1-repeat heterozygote guard, `±1 bp` plus-A shoulder filtering, short-allele dominance rescue (`ratio × Δbp > 4`), diploid cohort 1-bp microvariant rescue, and robust per-project linear mobility offsets (adapted from Peccoud, 2025, generalized to arbitrary ploidy `1–8n`; all written cleanly from the published methods description under the MIT License).
+- **FragmentMapper Original Formulations:**
+  - **Dynamic-Programming Internal Ladder Matcher:** Matches observed size-standard peaks to nominal fragment lengths by minimizing interval mobility-rate changes with endpoint-compression modelling (resolving closely spaced terminal peaks such as `490` / `500 nt`) and iterative polynomial outlier refinement.
+  - **Composite Quality Metrics (`SQ` & `GQ`):** Sizing Quality (`SQ = coverage × polynomial-smoothness`) and additive flag-weighted Genotype Quality (`GQ = clip(1 - Σ w_f, 0, 1)`), with full equations in Chapter 8 of the User Manual.
+  - **Empirical AFLP Panel Generator:** Pools non-pull-up peaks across calibrated samples and clusters recurring bands into non-overlapping presence–absence bins (`aflp` unlimited-bin calling + Binary 0/1 matrix export).
+- **Related Open-Source Tools:** FragmentMapper complements existing open-source fragment-analysis tools — including **STRyper** (macOS desktop GUI, GPL; Peccoud, 2025), **Fragman** (R package; Covarrubias-Pazaran et al., 2016), **Fraggler** (Python CLI/package; Rosenbaum & Larsson, 2024), **pooledpeaks** (R package for pooled samples; Kuesters et al., 2025), **OSIRIS** (forensic STR analysis), and **FragalyseQt** — by providing a unified cross-platform GUI + CLI, SQLite laboratory archive, and diploid/polyploid SSR + AFLP workflows under an MIT license.
 
 #### References
 
-1. Peccoud J (2025). STRyper: a macOS application for microsatellite genotyping and chromatogram management. *PLOS ONE*, 20(3), e0318806. https://doi.org/10.1371/journal.pone.0318806
+1. Peccoud J (2025). STRyper: a macOS application for microsatellite genotyping and chromatogram management. *PLOS ONE*, 20(2), e0318806. https://doi.org/10.1371/journal.pone.0318806
 2. Elder JK, Southern EM (1983). Measurement of DNA length by gel electrophoresis II: comparison of methods for relating mobility to fragment length. *Analytical Biochemistry*, 128(1), 227–231. https://doi.org/10.1016/0003-2697(83)90369-X
 3. Southern EM (1979). Measurement of DNA length by gel electrophoresis. *Analytical Biochemistry*, 100(2), 319–323. https://doi.org/10.1016/0003-2697(79)90235-5
 4. Covarrubias-Pazaran G, Diaz-Garcia L, Schlautman B, Salazar W, Zalapa J (2016). Fragman: an R package for fragment analysis. *BMC Genetics*, 17, 62. https://doi.org/10.1186/s12863-016-0365-6
+5. Rosenbaum W, Larsson P (2024). Fraggler: A Python Package and CLI Tool for Automated Fragment Analysis. *Journal of Open Source Software*, 9(100), 6869. https://doi.org/10.21105/joss.06869
+6. Kuesters KM, Blanton JM, Kovach JD, Blank WA, et al. (2025). pooledpeaks: Open-Source Fragment Scoring and Analysis Workflow for Population Genetic Analyses of Microsatellite Markers in Pooled Samples. *Journal of Open Source Software*, 10(109), 7853. https://doi.org/10.21105/joss.07853
 
 ### Recommended Validation Before Routine Production Use
 
@@ -354,8 +363,10 @@ When migrating an existing marker set into FragmentMapper:
 
 ---
 
-## License
+## Citation, Contributing & License
 
-Released under the [MIT License](LICENSE).
+- **Citation:** See [`CITATION.cff`](CITATION.cff) (or click **Cite this repository** in the GitHub sidebar).
+- **Contributing:** Bug reports, validation datasets, and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **License:** Released under the [MIT License](LICENSE) (Copyright © 2026 Felix Zimmermann).
 
 *FragmentMapper is an independent open-source software project and is not affiliated with or endorsed by any commercial instrument or software manufacturer.*

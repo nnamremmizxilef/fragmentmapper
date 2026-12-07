@@ -11,7 +11,7 @@ GQ = 1 - sum(weights of raised flags), clipped to 0..1.
 Enhanced microsatellite calling incorporates stutter-chain clustering, plus-A
 adenylation suppression, saturation-aware peak ranking, short-allele dominance
 rescue, and project-wide 1-bp heterozygote vs. adenylation rescue adapted from
-Peccoud (2025, PLOS ONE 20(3): e0318806), generalized to arbitrary ploidy (1-8n).
+Peccoud (2025, PLOS ONE 20(2): e0318806), generalized to arbitrary ploidy (1-8n).
 """
 from __future__ import annotations
 

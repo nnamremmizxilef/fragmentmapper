@@ -551,6 +551,46 @@ def test_updater_version_comparison_asset_selection_and_offline_handling(monkeyp
         raise urllib.error.URLError("nodename nor servname provided")
 
     monkeypatch.setattr(updater, "_http_get_json", _offline)
-    res_off = updater.check_for_updates("0.1.2")
+    res_off = updater.check_for_updates("0.1.3")
     assert res_off.update_available is False
     assert "offline" in res_off.error.lower() or "reach github" in res_off.error.lower()
+
+
+def test_project_folders_reordering_and_non_destructive_delete(tmp_path):
+    """Nested project folders, reordering, cycle guard, and non-destructive project removal never touch disk files."""
+    ar = Archive(str(tmp_path / "folders.sqlite"))
+    info = load_demo_project(ar)
+    pid_demo = info["project_id"]
+    disk_files = [s["path"] for s in ar.project_samples(pid_demo)]
+    assert len(disk_files) == 8 and all(os.path.exists(p) for p in disk_files)
+
+    f_root = ar.create_project_folder("Field 2026")
+    f_sub = ar.create_project_folder("Beech", parent_id=f_root)
+    pid_a = ar.create_project("Run_A", folder_id=f_sub)
+    pid_b = ar.create_project("Run_B", folder_id=f_sub)
+
+    # Cycle guard prevents moving parent folder into its own descendant
+    ar.move_project_folder(f_root, f_sub)
+    row_root = ar.con.execute("SELECT parent_id FROM project_folders WHERE id=?", (f_root,)).fetchone()
+    assert row_root["parent_id"] is None
+
+    # Reorder siblings inside f_sub: Run_B before Run_A
+    ar.reorder_project_items(f_sub, [("project", pid_b), ("project", pid_a)])
+    sub_projs = [p["id"] for p in ar.projects() if p["folder_id"] == f_sub]
+    assert sub_projs == [pid_b, pid_a]
+
+    # Deleting folder with remove_projects=False moves contained projects up to parent folder
+    ar.delete_project_folder(f_sub, remove_projects=False)
+    assert all(p["folder_id"] == f_root for p in ar.projects() if p["id"] in (pid_a, pid_b))
+
+    # Non-destructive project deletion removes DB project but leaves original .fsa files untouched on disk
+    ar.delete_project(pid_demo, purge_unreferenced_samples=False)
+    assert all(p["id"] != pid_demo for p in ar.projects())
+    assert ar.count_samples() == 8  # archive index kept when purge=False
+    assert all(os.path.exists(p) for p in disk_files)
+
+    # Deleting folder with remove_projects=True removes subtree projects from viewer only
+    removed = ar.delete_project_folder(f_root, remove_projects=True, purge_unreferenced_samples=True)
+    assert set(removed) == {pid_a, pid_b}
+    assert ar.projects() == [] and ar.project_folders() == []
+    assert all(os.path.exists(p) for p in disk_files)

@@ -244,16 +244,36 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
         assert pw.panes[0].calls["Fsyl_02"].alleles[0].allele == "192"
         pw.act_undo.trigger()
 
-    # Pull-Up toggle & coloured crosstalk fill rendering (toggle off/on cleanly)
+    # Pull-Up Shading toggle: only toggles shading polygons (never jumps labels or resets Y zoom!)
     assert pw.pullup_chk.isChecked()
     pw.reset_default_layout()
     qapp.processEvents()
-    # Demo sample A05 (page 2 or check all) has a saturated peak; verify Pull-Up toggle works cleanly across pages
+    pw.panes[0].plot.vb.setYRange(-100.0, 2200.0, padding=0)
+    qapp.processEvents()
+    y_before = pw.panes[0].plot.vb.viewRange()[1]
+    lbl_before = [
+        (round(t.pos().x(), 4), round(t.pos().y(), 4), round(t.anchor.y(), 4))
+        for t, *_ in pw.panes[0].labels
+    ]
     pw.pullup_chk.setChecked(False)
     qapp.processEvents()
     assert all(len(pn.pullup_fills) == 0 for pn in pw.panes)
+    y_after_off = pw.panes[0].plot.vb.viewRange()[1]
+    lbl_after_off = [
+        (round(t.pos().x(), 4), round(t.pos().y(), 4), round(t.anchor.y(), 4))
+        for t, *_ in pw.panes[0].labels
+    ]
+    assert lbl_after_off == lbl_before
+    assert abs(y_after_off[1] - y_before[1]) < 1.0
     pw.pullup_chk.setChecked(True)
     qapp.processEvents()
+    y_after_on = pw.panes[0].plot.vb.viewRange()[1]
+    lbl_after_on = [
+        (round(t.pos().x(), 4), round(t.pos().y(), 4), round(t.anchor.y(), 4))
+        for t, *_ in pw.panes[0].labels
+    ]
+    assert lbl_after_on == lbl_before
+    assert abs(y_after_on[1] - y_before[1]) < 1.0
 
     # Per-project Marker Mobility Offset with Undo / Redo
     pw.undo.push(EditMarkerOffsetCommand(pw, "Fsyl_02", (0.0, 1.0), (0.65, 1.0), "test offset"))
@@ -486,35 +506,61 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     es.close()
     es_all.close()
 
-    # Appearance & Layout Preferences: live theme/layout switching, global tooltip toggle & restoration
+    # Default theme is Slate Dark + Graphite with Status Bar hidden by default
+    defaults = UiPreferences()
+    assert defaults.theme == "Slate Dark"
+    assert defaults.accent == "Graphite"
+    assert defaults.show_statusbar is False
+
+    # Appearance & Layout Preferences: live theme/layout switching, statusbar toggle, global tooltip toggle & restoration
     orig_prefs = win.prefs
     dlg_p = AppearancePreferencesDialog(orig_prefs, parent=win)
     qapp.processEvents()
-    dark_prefs = UiPreferences(
-        theme="Slate Dark",
+    light_prefs = UiPreferences(
+        theme="Pure Light",
         accent="Forest Teal",
         table_density="Spacious",
         show_sidebar=False,
+        show_statusbar=True,
         show_tooltips=False,
         toolbar_style="Icons Only",
         plot_grid="X Grid",
     )
-    win._apply_preferences(dark_prefs, save=False, retheme_app=True)
+    win._apply_preferences(light_prefs, save=False, retheme_app=True)
     qapp.processEvents()
-    assert is_dark_theme()
+    assert not is_dark_theme()
     assert win.sidebar.isHidden()
+    assert not win.statusBar().isHidden()
+    assert win.a_show_statusbar.isChecked()
     assert not win.a_show_tooltips.isChecked()
     assert win.sv.verticalHeader().defaultSectionSize() == 32
     # Global tooltip blocker suppresses ToolTip events when show_tooltips is False
     from fragmentmapper.gui import theme as _theme
     assert _theme._TOOLTIP_FILTER is not None
     assert _theme._TOOLTIP_FILTER.eventFilter(win, QEvent(QEvent.ToolTip)) is True
-    win._apply_preferences(orig_prefs, save=False, retheme_app=True)
-    assert not is_dark_theme()
+    dark_default = UiPreferences()
+    win._apply_preferences(dark_default, save=False, retheme_app=True)
+    assert is_dark_theme()
     assert not win.sidebar.isHidden()
+    assert win.statusBar().isHidden()
+    assert not win.a_show_statusbar.isChecked()
     assert win.a_show_tooltips.isChecked()
     assert _theme._TOOLTIP_FILTER.eventFilter(win, QEvent(QEvent.ToolTip)) is False
+    win._apply_preferences(orig_prefs, save=False, retheme_app=True)
     dlg_p.close()
+
+    # Projects sidebar tree organizer: folders, nested projects & up/down reordering
+    fid_gui = ar.create_project_folder("GUI Folder")
+    pid_p1 = ar.create_project("Proj_One", folder_id=fid_gui)
+    pid_p2 = ar.create_project("Proj_Two", folder_id=fid_gui)
+    win.refresh_projects()
+    qapp.processEvents()
+    win._select_tree_item("project", pid_p2)
+    win.move_selected_project_item(-1)  # move Proj_Two above Proj_One inside GUI Folder
+    reordered = [p["id"] for p in ar.projects() if p["folder_id"] == fid_gui]
+    assert reordered == [pid_p2, pid_p1]
+    ar.delete_project_folder(fid_gui, remove_projects=True)
+    win.refresh_projects()
 
     # Offline-safe Check for Updates dialog (no network call; tests UI states directly)
     from fragmentmapper.core.updater import ReleaseAsset, ReleaseInfo, UpdateCheckResult
@@ -528,18 +574,18 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
         name="FragmentMapper v0.2.0",
         body="New release notes",
         html_url="https://github.com/nnamremmizxilef/fragmentmapper/releases/tag/v0.2.0",
-        published_at="2026-12-05T10:00:00Z",
+        published_at="2026-12-07T10:00:00Z",
         assets=[ReleaseAsset("FragmentMapper-0.2.0-Setup.exe", "https://example.org/setup.exe", size=50_000_000)],
     )
     upd_dlg.display_result(
-        UpdateCheckResult(current_version="0.1.2", latest=rel_new, update_available=True, recommended_asset=rel_new.assets[0])
+        UpdateCheckResult(current_version="0.1.3", latest=rel_new, update_available=True, recommended_asset=rel_new.assets[0])
     )
     qapp.processEvents()
     assert not upd_dlg.btn_install.isHidden()
     assert "New release notes" in upd_dlg.notes_edit.toPlainText()
-    upd_dlg.display_result(UpdateCheckResult(current_version="0.1.2", latest=rel_new, update_available=False))
+    upd_dlg.display_result(UpdateCheckResult(current_version="0.1.3", latest=rel_new, update_available=False))
     assert upd_dlg.btn_install.isHidden()
-    upd_dlg.display_result(UpdateCheckResult(current_version="0.1.2", error="Offline test error"))
+    upd_dlg.display_result(UpdateCheckResult(current_version="0.1.3", error="Offline test error"))
     assert upd_dlg.btn_install.isHidden()
     upd_dlg.close()
 

@@ -327,8 +327,8 @@ class UiPreferences:
     """User-customizable desktop appearance and workspace layout preferences."""
 
     # Look & Theme
-    theme: str = "Neutral Mist"
-    accent: str = "Ocean Blue"
+    theme: str = "Slate Dark"
+    accent: str = "Graphite"
     font_scale: str = "Standard"
     table_density: str = "Standard"
     dye_palette: str = "Standard Capillary"
@@ -336,7 +336,7 @@ class UiPreferences:
     # Main Window Layout & Guidance
     show_sidebar: bool = True
     toolbar_style: str = "Icons & Text"  # "Icons & Text", "Icons Only", "Text Only"
-    show_statusbar: bool = True
+    show_statusbar: bool = False
     show_tooltips: bool = True
     default_tab: int = 0  # 0 = Samples, 1 = Genotypes
     remember_geometry: bool = True
@@ -750,25 +750,28 @@ QLabel#SidebarTitle {
     letter-spacing: 0.5px;
     padding: 4px 4px 2px 4px;
 }
-QListWidget#SidebarList {
+QListWidget#SidebarList, QTreeWidget#SidebarTree {
     background-color: {bg_sidebar};
     border: none;
     outline: none;
     padding: 1px;
 }
-QListWidget#SidebarList::item {
-    padding: 5px 8px;
+QListWidget#SidebarList::item, QTreeWidget#SidebarTree::item {
+    padding: 4px 6px;
     margin: 1px 0px;
     border-radius: 5px;
     color: {text};
 }
-QListWidget#SidebarList::item:hover {
+QListWidget#SidebarList::item:hover, QTreeWidget#SidebarTree::item:hover {
     background-color: {bg_sidebar_hover};
 }
-QListWidget#SidebarList::item:selected {
+QListWidget#SidebarList::item:selected, QTreeWidget#SidebarTree::item:selected {
     background-color: {bg_sidebar_sel};
     color: {text};
     font-weight: 600;
+}
+QTreeWidget#SidebarTree::branch {
+    background: transparent;
 }
 QFrame#ArchiveCard, QFrame#SurfaceCard {
     background-color: {bg_card};

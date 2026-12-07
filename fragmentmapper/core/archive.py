@@ -3,7 +3,7 @@
 Design: fluorescence traces are NOT stored in the database. Original .fsa
 files stay where they are (or in a managed archive folder) and are read on
 demand; the database holds metadata, sizing, calls and the edit history.
-This keeps the database small enough to index hundreds of thousands of
+This keeps the database lightweight for indexing large multi-year collections of
 samples while keeping raw trace files untouched on disk.
 """
 from __future__ import annotations
@@ -39,9 +39,14 @@ CREATE TABLE IF NOT EXISTS samples (
 CREATE INDEX IF NOT EXISTS ix_samples_name ON samples(sample_name);
 CREATE INDEX IF NOT EXISTS ix_samples_file ON samples(file_name);
 CREATE INDEX IF NOT EXISTS ix_samples_run ON samples(run_start);
+CREATE TABLE IF NOT EXISTS project_folders (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, parent_id INTEGER DEFAULT NULL,
+    sort_order INTEGER DEFAULT 0, expanded INTEGER DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY, name TEXT UNIQUE, created TEXT, modified TEXT,
-    notes TEXT DEFAULT '', allowed_panels TEXT DEFAULT '[]'
+    notes TEXT DEFAULT '', allowed_panels TEXT DEFAULT '[]',
+    folder_id INTEGER DEFAULT NULL, sort_order INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS project_samples (
     project_id INTEGER, sample_id INTEGER, sample_type TEXT DEFAULT 'Sample',
@@ -123,6 +128,12 @@ class Archive:
         if "allowed_panels" not in p_cols:
             with self.con:
                 self.con.execute("ALTER TABLE projects ADD COLUMN allowed_panels TEXT DEFAULT '[]'")
+        if "folder_id" not in p_cols:
+            with self.con:
+                self.con.execute("ALTER TABLE projects ADD COLUMN folder_id INTEGER DEFAULT NULL")
+        if "sort_order" not in p_cols:
+            with self.con:
+                self.con.execute("ALTER TABLE projects ADD COLUMN sort_order INTEGER DEFAULT 0")
         ps_cols = {r[1] for r in self.con.execute("PRAGMA table_info(project_samples)")}
         if "reviewed" not in ps_cols:
             with self.con:
@@ -384,18 +395,131 @@ class Archive:
         with self.con:
             self.con.execute("DELETE FROM methods WHERE name=?", (name,))
 
-    # ------------------------------------------------------------ projects
+    # ------------------------------------------------------------ projects & folders
+    def _next_sort_order(self, folder_id: Optional[int]) -> int:
+        if folder_id is None:
+            f_max = self.con.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM project_folders WHERE parent_id IS NULL"
+            ).fetchone()[0]
+            p_max = self.con.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM projects WHERE folder_id IS NULL"
+            ).fetchone()[0]
+        else:
+            f_max = self.con.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM project_folders WHERE parent_id=?", (folder_id,)
+            ).fetchone()[0]
+            p_max = self.con.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM projects WHERE folder_id=?", (folder_id,)
+            ).fetchone()[0]
+        return int(max(f_max, p_max)) + 1
+
+    def project_folders(self) -> List[sqlite3.Row]:
+        return self.con.execute(
+            "SELECT * FROM project_folders ORDER BY sort_order ASC, name COLLATE NOCASE ASC, id ASC"
+        ).fetchall()
+
+    def create_project_folder(self, name: str, parent_id: Optional[int] = None) -> int:
+        order = self._next_sort_order(parent_id)
+        with self.con:
+            cur = self.con.execute(
+                "INSERT INTO project_folders (name, parent_id, sort_order, expanded) VALUES (?,?,?,1)",
+                (name.strip(), parent_id, order),
+            )
+        return int(cur.lastrowid)
+
+    def rename_project_folder(self, folder_id: int, name: str) -> None:
+        with self.con:
+            self.con.execute("UPDATE project_folders SET name=? WHERE id=?", (name.strip(), folder_id))
+
+    def set_folder_expanded(self, folder_id: int, expanded: bool) -> None:
+        with self.con:
+            self.con.execute("UPDATE project_folders SET expanded=? WHERE id=?", (1 if expanded else 0, folder_id))
+
+    def _is_folder_descendant(self, candidate_parent_id: Optional[int], folder_id: int) -> bool:
+        cur = candidate_parent_id
+        seen = set()
+        while cur is not None:
+            if cur == folder_id:
+                return True
+            if cur in seen:
+                break
+            seen.add(cur)
+            r = self.con.execute("SELECT parent_id FROM project_folders WHERE id=?", (cur,)).fetchone()
+            cur = r["parent_id"] if r else None
+        return False
+
+    def move_project_folder(
+        self, folder_id: int, parent_id: Optional[int], sort_order: Optional[int] = None
+    ) -> None:
+        if self._is_folder_descendant(parent_id, folder_id):
+            return
+        if sort_order is None:
+            sort_order = self._next_sort_order(parent_id)
+        with self.con:
+            self.con.execute(
+                "UPDATE project_folders SET parent_id=?, sort_order=? WHERE id=?",
+                (parent_id, int(sort_order), folder_id),
+            )
+
+    def delete_project_folder(
+        self,
+        folder_id: int,
+        remove_projects: bool = False,
+        purge_unreferenced_samples: bool = False,
+    ) -> List[int]:
+        """Remove a project folder from the workspace viewer (never touches files on disk).
+
+        If *remove_projects* is False, child folders and projects are moved up to the
+        folder's parent. If True, all nested folders and projects inside are removed
+        from the SQLite workspace. Returns IDs of any deleted projects.
+        """
+        row = self.con.execute("SELECT parent_id FROM project_folders WHERE id=?", (folder_id,)).fetchone()
+        if not row:
+            return []
+        parent_id = row["parent_id"]
+        if not remove_projects:
+            with self.con:
+                self.con.execute("UPDATE project_folders SET parent_id=? WHERE parent_id=?", (parent_id, folder_id))
+                self.con.execute("UPDATE projects SET folder_id=? WHERE folder_id=?", (parent_id, folder_id))
+                self.con.execute("DELETE FROM project_folders WHERE id=?", (folder_id,))
+            return []
+
+        # Collect entire descendant folder subtree
+        to_visit = [folder_id]
+        all_fids: List[int] = []
+        while to_visit:
+            fid = to_visit.pop()
+            all_fids.append(fid)
+            kids = self.con.execute("SELECT id FROM project_folders WHERE parent_id=?", (fid,)).fetchall()
+            to_visit.extend(int(k["id"]) for k in kids)
+
+        placeholders = ",".join("?" for _ in all_fids)
+        pids = [
+            int(r["id"])
+            for r in self.con.execute(f"SELECT id FROM projects WHERE folder_id IN ({placeholders})", all_fids)
+        ]
+        for pid in pids:
+            self.delete_project(pid, purge_unreferenced_samples=False)
+        with self.con:
+            self.con.execute(f"DELETE FROM project_folders WHERE id IN ({placeholders})", all_fids)
+            if purge_unreferenced_samples:
+                self.con.execute(
+                    "DELETE FROM samples WHERE id NOT IN (SELECT DISTINCT sample_id FROM project_samples)"
+                )
+        return pids
+
     def projects(self) -> List[sqlite3.Row]:
         return self.con.execute(
             """SELECT p.*, (SELECT COUNT(*) FROM project_samples ps WHERE ps.project_id=p.id) AS n
-               FROM projects p ORDER BY modified DESC"""
+               FROM projects p ORDER BY p.sort_order ASC, p.modified DESC, p.id ASC"""
         ).fetchall()
 
-    def create_project(self, name: str) -> int:
+    def create_project(self, name: str, folder_id: Optional[int] = None) -> int:
+        order = self._next_sort_order(folder_id)
         with self.con:
             cur = self.con.execute(
-                "INSERT INTO projects (name, created, modified) VALUES (?,?,?)",
-                (name, _now(), _now()),
+                "INSERT INTO projects (name, created, modified, folder_id, sort_order) VALUES (?,?,?,?,?)",
+                (name, _now(), _now(), folder_id, order),
             )
         return cur.lastrowid
 
@@ -403,11 +527,43 @@ class Archive:
         with self.con:
             self.con.execute("UPDATE projects SET name=?, modified=? WHERE id=?", (name, _now(), pid))
 
-    def delete_project(self, pid: int) -> None:
+    def move_project(self, pid: int, folder_id: Optional[int], sort_order: Optional[int] = None) -> None:
+        if sort_order is None:
+            sort_order = self._next_sort_order(folder_id)
         with self.con:
-            for t in ("project_samples", "calls", "marker_offsets"):
+            self.con.execute(
+                "UPDATE projects SET folder_id=?, sort_order=? WHERE id=?",
+                (folder_id, int(sort_order), pid),
+            )
+
+    def reorder_project_items(
+        self, parent_folder_id: Optional[int], ordered_items: List[Tuple[str, int]]
+    ) -> None:
+        """Persist exact sibling order (folders and projects mixed) under *parent_folder_id*."""
+        with self.con:
+            for idx, (kind, item_id) in enumerate(ordered_items):
+                if kind == "folder":
+                    if not self._is_folder_descendant(parent_folder_id, item_id):
+                        self.con.execute(
+                            "UPDATE project_folders SET parent_id=?, sort_order=? WHERE id=?",
+                            (parent_folder_id, idx, item_id),
+                        )
+                elif kind == "project":
+                    self.con.execute(
+                        "UPDATE projects SET folder_id=?, sort_order=? WHERE id=?",
+                        (parent_folder_id, idx, item_id),
+                    )
+
+    def delete_project(self, pid: int, purge_unreferenced_samples: bool = False) -> None:
+        """Remove a project from the local SQLite workspace (never deletes raw files on disk)."""
+        with self.con:
+            for t in ("project_samples", "calls", "edits", "marker_offsets"):
                 self.con.execute(f"DELETE FROM {t} WHERE project_id=?", (pid,))
             self.con.execute("DELETE FROM projects WHERE id=?", (pid,))
+            if purge_unreferenced_samples:
+                self.con.execute(
+                    "DELETE FROM samples WHERE id NOT IN (SELECT DISTINCT sample_id FROM project_samples)"
+                )
 
     def touch(self, pid: int) -> None:
         with self.con:

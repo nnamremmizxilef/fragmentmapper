@@ -171,7 +171,7 @@ class AppearancePreferencesDialog(QDialog):
         self.operator_ed.setPlaceholderText("e.g. Dr. Jane Doe (auto-filled in Analysis Reports)")
         self.operator_ed.setToolTip("Default operator / analyst name automatically inserted into exported Analysis Reports")
         self.lab_ed = QLineEdit()
-        self.lab_ed.setPlaceholderText("e.g. Molecular Ecology Lab, WSL")
+        self.lab_ed.setPlaceholderText("e.g. Molecular Ecology Laboratory")
         self.lab_ed.setToolTip("Default laboratory or institution name included in Analysis Report headers")
         idf.addRow("Operator / Analyst:", self.operator_ed)
         idf.addRow("Laboratory / Unit:", self.lab_ed)

@@ -2,7 +2,7 @@
 
 Includes:
   - Rolling-minimum baseline subtraction (default) and 3-pass peak-preserving
-    baseline subtraction (Peccoud, 2025, PLOS ONE 20(3): e0318806).
+    baseline subtraction (Peccoud, 2025, PLOS ONE 20(2): e0318806).
   - Saturation-aware and shape-overlap spectral crosstalk detection identifying
     the offending dye channel (Peccoud, 2025, S1 Text).
 """

@@ -14,7 +14,7 @@ def main() -> None:
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ch.wsl.fragmentmapper")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("io.github.nnamremmizxilef.fragmentmapper")
         except Exception:
             pass
 

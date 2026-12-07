@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional Git tag (e.g. v0.1.2) to publish/update a GitHub Release with the built installers"
+        description: "Optional Git tag (e.g. v0.1.3) to publish/update a GitHub Release with the built installers"
         required: false
         default: ""
 
@@ -121,9 +121,54 @@ jobs:
           path: dist/FragmentMapper-*-macos-*.dmg
           if-no-files-found: error
 
+  build-linux:
+    name: Linux Standalone Bundle (.tar.gz x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install headless Qt and packaging system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libxcb-cursor0 binutils
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.6" pillow pytest
+
+      - name: Run automated test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest -v
+
+      - name: Build FragmentMapper Linux bundle (.tar.gz)
+        run: |
+          python packaging/make_icons.py
+          export PYINSTALLER_CONFIG_DIR="$PWD/build/.pyinstaller_cache"
+          mkdir -p "$PYINSTALLER_CONFIG_DIR"
+          python -m PyInstaller packaging/fragmentmapper.spec --noconfirm --clean
+          VER=$(python -c "import fragmentmapper; print(fragmentmapper.__version__)")
+          tar -C dist -czf "dist/FragmentMapper-${VER}-Linux-x86_64.tar.gz" FragmentMapper
+          ls -lh dist/
+
+      - name: Upload Linux bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-bundle
+          path: dist/FragmentMapper-*-Linux-*.tar.gz
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     steps:
