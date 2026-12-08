@@ -47,7 +47,10 @@ import json
 import math
 import os
 import re
-import resource
+try:
+    import resource
+except ImportError:  # Windows has no POSIX resource module
+    resource = None  # type: ignore[assignment]
 import sys
 import tempfile
 import time
@@ -130,6 +133,8 @@ def _read_xlsx_sheet(xlsx_path: Path, sheet_index: int = 1) -> List[List[str]]:
 
 
 def _peak_rss_mb() -> float:
+    if resource is None:
+        return 0.0
     ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return float(ru) / (1024 * 1024) if sys.platform == "darwin" else float(ru) / 1024.0
 
