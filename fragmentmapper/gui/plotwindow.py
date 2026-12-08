@@ -326,30 +326,45 @@ class OverlayRegionsItem(pg.GraphicsObject):
         x_lo, x_hi = r.left(), r.right()
         span = x_hi - x_lo
 
-        if self.show_bins and (self.n_vis_dyes <= 1 or span <= 145.0):
-            solid_rects = []
-            virt_rects = []
+        if self.show_bins:
             y_top_bins = r.top() + r.height() * (0.82 if self.markers else 1.0)
             bh = max(0.0, y_top_bins - r.top())
-            for blist in self.bins_by_dye.values():
-                for b0, b1, virt in blist:
-                    if b1 < x_lo or b0 > x_hi:
-                        continue
-                    rc = QRectF(b0, r.top(), b1 - b0, bh)
-                    (virt_rects if virt else solid_rects).append(rc)
             dark = is_dark_theme()
-            if solid_rects:
-                if dark:
-                    p.setPen(QPen(QColor(135, 145, 165, 85), 0))
-                    p.setBrush(QColor(150, 160, 185, 36))
-                else:
-                    p.setPen(QPen(QColor(190, 195, 204, 110), 0))
-                    p.setBrush(QColor(226, 229, 235, 110))
-                p.drawRects(solid_rects)
-            if virt_rects:
+            if self.n_vis_dyes <= 1 or span <= 145.0:
+                solid_rects = []
+                virt_rects = []
+                for blist in self.bins_by_dye.values():
+                    for b0, b1, virt in blist:
+                        if b1 < x_lo or b0 > x_hi:
+                            continue
+                        rc = QRectF(b0, r.top(), b1 - b0, bh)
+                        (virt_rects if virt else solid_rects).append(rc)
+                if solid_rects:
+                    if dark:
+                        p.setPen(QPen(QColor(135, 145, 165, 85), 0))
+                        p.setBrush(QColor(150, 160, 185, 36))
+                    else:
+                        p.setPen(QPen(QColor(190, 195, 204, 110), 0))
+                        p.setBrush(QColor(226, 229, 235, 110))
+                    p.drawRects(solid_rects)
+                if virt_rects:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(150, 160, 185, 20) if dark else QColor(232, 235, 240, 65))
+                    p.drawRects(virt_rects)
+            else:
+                # Zoomed-out multi-dye overview: subtle dye-tinted bands so toggling Bins always gives visible feedback
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(150, 160, 185, 20) if dark else QColor(232, 235, 240, 65))
-                p.drawRects(virt_rects)
+                for dye_idx, blist in self.bins_by_dye.items():
+                    rects = []
+                    for b0, b1, _virt in blist:
+                        if b1 < x_lo or b0 > x_hi:
+                            continue
+                        rects.append(QRectF(b0, r.top(), b1 - b0, bh))
+                    if rects:
+                        tint = QColor(theme_dye_hex(dye_idx))
+                        tint.setAlpha(24 if dark else 28)
+                        p.setBrush(tint)
+                        p.drawRects(rects)
 
         if self.markers:
             top = r.top() + r.height()
@@ -578,17 +593,20 @@ class PlotWindow(QMainWindow):
         tb.addSeparator()
         self.a_reg = QAction(icon("region"), "Genotyping Region", self)
         self.a_reg.setShortcut("Ctrl+G")
+        self.a_reg.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.a_reg.setToolTip("Zoom X axis to the active panel's genotyping marker range (Ctrl+G)")
         self.a_reg.triggered.connect(self.zoom_genotyping_region)
         tb.addAction(self.a_reg)
 
         a_full = QAction("Full Trace", self)
         a_full.setShortcut("Ctrl+0")
+        a_full.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         a_full.triggered.connect(self.zoom_full_trace)
         tb.addAction(a_full)
 
         a_reset = QAction("Default Layout", self)
         a_reset.setShortcut("Ctrl+Shift+0")
+        a_reset.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         a_reset.setToolTip(
             "Restore default dye channels, sample selection, overlays, Split Dyes off, and Genotyping Region zoom (Ctrl+Shift+0)"
         )
@@ -602,6 +620,7 @@ class PlotWindow(QMainWindow):
         ):
             a = QAction(text, self)
             a.setShortcut(key)
+            a.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             a.triggered.connect(fn)
             tb.addAction(a)
 
@@ -645,6 +664,7 @@ class PlotWindow(QMainWindow):
         tb2.addSeparator()
         self.act_autoy = QAction("Auto Y", self)
         self.act_autoy.setShortcut("Ctrl+Shift+Y")
+        self.act_autoy.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.act_autoy.setToolTip("Fit the Y-axis (RFU) on all visible panes to the peaks inside the current X window (Ctrl+Shift+Y)")
         self.act_autoy.triggered.connect(self.auto_fit_y)
         tb2.addAction(self.act_autoy)
@@ -657,6 +677,7 @@ class PlotWindow(QMainWindow):
 
         self.act_zoom_to = QAction("Zoom To...", self)
         self.act_zoom_to.setShortcut("Ctrl+Shift+G")
+        self.act_zoom_to.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.act_zoom_to.setToolTip("Zoom to an exact X (bp) and optional Y (RFU) range (Ctrl+Shift+G)")
         self.act_zoom_to.triggered.connect(self.zoom_to_dialog)
         self.addAction(self.act_zoom_to)
@@ -701,6 +722,7 @@ class PlotWindow(QMainWindow):
         # Separate Zoom / Pan navigation history arrows (does not mix with data Undo/Redo)
         self.act_zoom_back = QAction(icon("back"), "", self)
         self.act_zoom_back.setShortcuts([QKeySequence("Alt+Left"), QKeySequence("[")])
+        self.act_zoom_back.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.act_zoom_back.setToolTip("Zoom / Pan Back (Alt+Left or [)")
         self.act_zoom_back.setEnabled(False)
         self.act_zoom_back.triggered.connect(self.zoom_back)
@@ -708,6 +730,7 @@ class PlotWindow(QMainWindow):
 
         self.act_zoom_fwd = QAction(icon("forward"), "", self)
         self.act_zoom_fwd.setShortcuts([QKeySequence("Alt+Right"), QKeySequence("]")])
+        self.act_zoom_fwd.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.act_zoom_fwd.setToolTip("Zoom / Pan Forward (Alt+Right or ])")
         self.act_zoom_fwd.setEnabled(False)
         self.act_zoom_fwd.triggered.connect(self.zoom_forward)
@@ -716,6 +739,7 @@ class PlotWindow(QMainWindow):
         for text, key, step in (("Prev Marker", Qt.Key_Left, -1), ("Next Marker", Qt.Key_Right, 1)):
             a = QAction(text, self)
             a.setShortcut(QKeySequence(key))
+            a.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             a.triggered.connect(lambda _=None, s=step: self.step_marker(s))
             self.addAction(a)
 
@@ -723,6 +747,7 @@ class PlotWindow(QMainWindow):
         for text, key, frac in (("Pan Left", "Shift+Left", -0.25), ("Pan Right", "Shift+Right", 0.25)):
             a = QAction(text, self)
             a.setShortcut(QKeySequence(key))
+            a.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             a.triggered.connect(lambda _=None, f=frac: self.pan_horizontal(f))
             self.addAction(a)
 
@@ -734,7 +759,9 @@ class PlotWindow(QMainWindow):
         if self.parent() is None:
             # Standalone window without MainWindow menu bar owns shortcuts directly
             self.act_undo.setShortcut(QKeySequence.Undo)
+            self.act_undo.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             self.act_redo.setShortcuts([QKeySequence.Redo, QKeySequence("Ctrl+Y")])
+            self.act_redo.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self._sync_undo_actions()
         self.undo.canUndoChanged.connect(lambda *_: self._sync_undo_actions())
         self.undo.canRedoChanged.connect(lambda *_: self._sync_undo_actions())
@@ -746,6 +773,7 @@ class PlotWindow(QMainWindow):
         tb2.addSeparator()
         a_rev = QAction("✓ Mark Reviewed", self)
         a_rev.setShortcut("Ctrl+Shift+R")
+        a_rev.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         a_rev.setToolTip(
             "Mark/unmark all checked samples in the left list as Reviewed (synced with Samples table, Ctrl+Shift+R)"
         )
@@ -754,11 +782,13 @@ class PlotWindow(QMainWindow):
 
         self.a_exp = QAction(icon("export"), "Export Plots...", self)
         self.a_exp.setShortcut("Ctrl+P")
+        self.a_exp.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.a_exp.triggered.connect(self.export_plots_dialog)
         tb2.addAction(self.a_exp)
 
         d = QAction("Delete Allele", self)
         d.setShortcuts([QKeySequence.Delete, QKeySequence(Qt.Key_Backspace)])
+        d.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         d.triggered.connect(self.delete_selected)
         self.addAction(d)
 
@@ -1287,8 +1317,11 @@ class PlotWindow(QMainWindow):
     def export_plots_dialog(self):
         cur_marker = self.marker_cb.currentText() if self.marker_cb.currentIndex() >= 2 else ""
         xr = self.panes[0].plot.vb.viewRange()[0] if self.panes and self.panes[0].plot else None
-        if self.parent() is not None and hasattr(self.parent(), "open_export_studio"):
-            self.parent().open_export_studio(
+        owner = self.parent()
+        while owner is not None and not hasattr(owner, "open_export_studio"):
+            owner = owner.parent()
+        if owner is not None and hasattr(owner, "open_export_studio"):
+            owner.open_export_studio(
                 initial_tab=0,
                 sample_rows=self.rows or self.all_rows,
                 marker=cur_marker,

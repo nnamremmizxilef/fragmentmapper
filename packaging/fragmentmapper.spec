@@ -10,7 +10,11 @@ icon_file = os.path.join(ROOT, "packaging", "icon.icns" if sys.platform == "darw
 a = Analysis(
     [os.path.join(ROOT, "packaging", "launch.py")],
     pathex=[ROOT],
-    datas=[(os.path.join(ROOT, "fragmentmapper", "resources"), "fragmentmapper/resources")],
+    datas=[
+        (os.path.join(ROOT, "fragmentmapper", "resources"), "fragmentmapper/resources"),
+        (os.path.join(ROOT, "LICENSE"), "."),
+        (os.path.join(ROOT, "THIRD_PARTY_NOTICES.md"), "."),
+    ],
     hiddenimports=[
         "scipy.signal",
         "scipy.ndimage",
@@ -84,7 +88,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "FragmentMapper",
             "CFBundleDisplayName": "FragmentMapper",
-            "CFBundleShortVersionString": "0.2.1",
+            "CFBundleShortVersionString": "0.3.0",
             "NSHighResolutionCapable": True,
             "CFBundleDocumentTypes": [
                 {

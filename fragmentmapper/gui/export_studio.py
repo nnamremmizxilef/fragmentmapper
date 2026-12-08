@@ -64,6 +64,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -74,15 +75,16 @@ from ..core.analysis import MarkerCall
 from ..core.archive import Archive
 from ..core.panels import DYE_COLOURS, DYE_HEX
 from ..core.project import ProjectAnalyser
+from ..core.tables import _call_flags, _sample_sizing_valid
 from .common import app_icon
 from .theme import current_preferences, is_dark_theme, save_preferences, ui_font_family
 
 COLOUR_PRESETS: Dict[str, Dict[str, str]] = {
-    "Standard Capillary": dict(DYE_HEX),
+    "Standard Capillary": {**DYE_HEX, "yellow": "#D99B00"},
     "Okabe-Ito (Colorblind-Safe)": {
         "blue": "#0072B2",
         "green": "#009E73",
-        "yellow": "#333333",
+        "yellow": "#C89D00",
         "red": "#D55E00",
         "orange": "#E69F00",
         "purple": "#CC79A7",
@@ -94,6 +96,41 @@ COLOUR_PRESETS: Dict[str, Dict[str, str]] = {
         "red": "#2C2C2E",
         "orange": "#8E8E93",
         "purple": "#3A3A3C",
+    },
+}
+
+LAYOUT_PRESETS: Dict[str, dict] = {
+    "Lab Review Sheet (A4 Portrait, 4 stacked, 300 DPI)": {
+        "page_size": "A4 Portrait (210 × 297 mm)",
+        "panes": 4,
+        "cols": 1,
+        "split_dyes": False,
+        "fmt": "PNG (Raster)",
+        "dpi": 300,
+    },
+    "Publication Figure (Journal Double-Col, 2 stacked, 600 DPI, PDF)": {
+        "page_size": "Journal Double-Column (175 × 130 mm)",
+        "panes": 2,
+        "cols": 1,
+        "split_dyes": False,
+        "fmt": "PDF (Multi-Page Vector)",
+        "dpi": 600,
+    },
+    "Presentation Slide (16:9 Landscape, 2×2 grid, 300 DPI)": {
+        "page_size": "Presentation 16:9 (280 × 158 mm)",
+        "panes": 4,
+        "cols": 2,
+        "split_dyes": False,
+        "fmt": "PNG (Raster)",
+        "dpi": 300,
+    },
+    "Split-Dye Diagnostics (A4 Portrait, Split Dyes, 4 panes/page)": {
+        "page_size": "A4 Portrait (210 × 297 mm)",
+        "panes": 4,
+        "cols": 1,
+        "split_dyes": True,
+        "fmt": "PDF (Multi-Page Vector)",
+        "dpi": 300,
     },
 }
 
@@ -132,7 +169,7 @@ class ExportStudioDialog(QDialog):
         self.all_rows = all_proj_rows
         self.initial_sids = selected_sids or {r["sample_id"] for r in all_proj_rows}
         self._ana_cache = {}
-        self.colours: Dict[str, str] = dict(DYE_HEX)
+        self.colours: Dict[str, str] = dict(COLOUR_PRESETS["Standard Capillary"])
         self.preview_page = 0
         self._preview_zoom = 1.0
         self._preview_page_count = 1
@@ -177,15 +214,17 @@ class ExportStudioDialog(QDialog):
         pbar.addWidget(self.lbl_page)
         pbar.addStretch()
 
-        self.btn_zoom_out = QPushButton("−")
-        self.btn_zoom_out.setFixedWidth(28)
+        self.btn_zoom_out = QToolButton()
+        self.btn_zoom_out.setText("−")
+        self.btn_zoom_out.setFixedSize(28, 26)
         self.btn_zoom_out.setToolTip("Zoom preview pages out")
         self.btn_zoom_out.clicked.connect(lambda: self._set_preview_zoom(self._preview_zoom - 0.15))
         self.lbl_zoom = QLabel("100%")
         self.lbl_zoom.setStyleSheet("color: #515154; min-width: 40px;")
         self.lbl_zoom.setAlignment(Qt.AlignCenter)
-        self.btn_zoom_in = QPushButton("+")
-        self.btn_zoom_in.setFixedWidth(28)
+        self.btn_zoom_in = QToolButton()
+        self.btn_zoom_in.setText("+")
+        self.btn_zoom_in.setFixedSize(28, 26)
         self.btn_zoom_in.setToolTip("Zoom preview pages in")
         self.btn_zoom_in.clicked.connect(lambda: self._set_preview_zoom(self._preview_zoom + 0.15))
         self.btn_zoom_fit = QPushButton("Reset Zoom")
@@ -238,6 +277,15 @@ class ExportStudioDialog(QDialog):
         g_lay = QGroupBox("Page Layout && Region")
         fl = QFormLayout(g_lay)
         fl.setSpacing(7)
+
+        self.layout_preset_cb = QComboBox()
+        self.layout_preset_cb.addItem("Custom")
+        self.layout_preset_cb.addItems(list(LAYOUT_PRESETS.keys()))
+        self.layout_preset_cb.setToolTip(
+            "One-click export presets configuring page dimensions, pane grid, Split Dyes, file format, and DPI"
+        )
+        self.layout_preset_cb.currentTextChanged.connect(self._apply_layout_preset)
+        fl.addRow("Layout Preset:", self.layout_preset_cb)
 
         self.page_size_cb = QComboBox()
         self.page_size_cb.addItems(list(PAGE_PRESETS.keys()))
@@ -325,13 +373,19 @@ class ExportStudioDialog(QDialog):
 
             cb_btn = QPushButton()
             cb_btn.setFixedSize(20, 20)
-            cb_btn.setToolTip(f"Choose colour for {dname} channel")
+            if dname == "yellow":
+                cb_btn.setToolTip(
+                    "Choose colour for yellow channel (defaults to high-contrast amber-gold #D99B00 "
+                    "for clear visibility on both white print pages and dark screens)"
+                )
+            else:
+                cb_btn.setToolTip(f"Choose colour for {dname} channel")
             cb_btn.clicked.connect(lambda _=False, dn=dname: self._pick_dye_colour(dn))
             self.dye_col_btns[dname] = cb_btn
             dye_row.addWidget(cb_btn)
         dye_row.addStretch()
         self._refresh_swatch_buttons()
-        sf.addRow("Channels & Swatches:", dye_row)
+        sf.addRow("Channels:", dye_row)
 
         num_row = QHBoxLayout()
         self.lw_sb = QDoubleSpinBox()
@@ -488,17 +542,18 @@ class ExportStudioDialog(QDialog):
         self.tbl_ploidy_sb.valueChanged.connect(self.refresh_preview)
         self.tbl_missing_cb = QComboBox()
         self.tbl_missing_cb.addItems(["(blank)", "0", "-9", "NA"])
-        self.tbl_missing_cb.setToolTip("Placeholder code written for missing / uncalled alleles")
+        self.tbl_missing_cb.setToolTip("Placeholder code written for missing / uncalled alleles or unanalysed AFLP entries")
         self.tbl_missing_cb.currentIndexChanged.connect(self.refresh_preview)
         self.tbl_delim_cb = QComboBox()
         self.tbl_delim_cb.addItems(["Tab-Delimited (.txt / .tsv)", "Comma-Separated (.csv)", "Styled HTML Table (.html)"])
         self.tbl_delim_cb.setToolTip("Output file format for the exported genotype table")
         p_row.addWidget(QLabel("Alleles:"))
         p_row.addWidget(self.tbl_ploidy_sb)
+        p_row.addSpacing(8)
         p_row.addWidget(QLabel("Missing:"))
-        p_row.addWidget(self.tbl_missing_cb)
-        p_row.addWidget(self.tbl_delim_cb, 1)
-        tf.addRow("Columns & Format:", p_row)
+        p_row.addWidget(self.tbl_missing_cb, 1)
+        tf.addRow("Alleles & Missing:", p_row)
+        tf.addRow("Output Format:", self.tbl_delim_cb)
 
         col_row = QHBoxLayout()
         self.chk_sizes = QCheckBox("Sizes")
@@ -617,9 +672,38 @@ class ExportStudioDialog(QDialog):
     def _on_table_shape_changed(self):
         is_bin = self.tbl_shape_cb.currentIndex() == 2
         self.tbl_ploidy_sb.setEnabled(not is_bin)
+        if is_bin and self.tbl_missing_cb.currentIndex() in (0, 1):
+            self.tbl_missing_cb.blockSignals(True)
+            self.tbl_missing_cb.setCurrentText("NA")
+            self.tbl_missing_cb.blockSignals(False)
         for c in (self.chk_sizes, self.chk_heights, self.chk_gq, self.chk_hist, self.chk_comm):
             c.setEnabled(self.tbl_shape_cb.currentIndex() == 0)
         self.refresh_preview()
+
+    def _apply_layout_preset(self, name: str):
+        cfg = LAYOUT_PRESETS.get(name)
+        if not cfg:
+            return
+        widgets = (self.page_size_cb, self.panes_cb, self.cols_cb, self.exp_split_dyes_chk, self.plot_fmt_cb, self.dpi_cb)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self.page_size_cb.setCurrentText(cfg["page_size"])
+            ip = self.panes_cb.findData(cfg["panes"])
+            if ip >= 0:
+                self.panes_cb.setCurrentIndex(ip)
+            ic = self.cols_cb.findData(cfg["cols"])
+            if ic >= 0:
+                self.cols_cb.setCurrentIndex(ic)
+            self.exp_split_dyes_chk.setChecked(bool(cfg["split_dyes"]))
+            self.plot_fmt_cb.setCurrentText(cfg["fmt"])
+            idpi = self.dpi_cb.findData(cfg["dpi"])
+            if idpi >= 0:
+                self.dpi_cb.setCurrentIndex(idpi)
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self._reset_and_preview()
 
     def _set_preview_zoom(self, zoom: float):
         self._preview_zoom = max(0.5, min(1.8, round(float(zoom), 2)))
@@ -645,9 +729,10 @@ class ExportStudioDialog(QDialog):
             self.refresh_preview()
 
     def _refresh_swatch_buttons(self):
+        border = "1.5px solid #CBD5E1" if is_dark_theme() else "1px solid #6E6E73"
         for dname, btn in self.dye_col_btns.items():
             c = self.colours.get(dname, "#333333")
-            btn.setStyleSheet(f"background-color: {c}; border: 1px solid #8E8E93; border-radius: 3px;")
+            btn.setStyleSheet(f"background-color: {c}; border: {border}; border-radius: 3px;")
 
     def _check_sample_rows(self, checked: bool):
         self.samp_table.blockSignals(True)
@@ -1330,6 +1415,7 @@ class ExportStudioDialog(QDialog):
                         seen_cols.add(key)
                         bin_cols.append(key)
 
+            bin_miss = miss if miss not in ("", "0") else "NA"
             head = ["Export Label", "Sample File", "Sample Name", "Status", "SQ"] + [
                 f"{m}_{al}" for m, al in bin_cols
             ]
@@ -1339,9 +1425,22 @@ class ExportStudioDialog(QDialog):
                 sz = json.loads(r["sizing_json"]) if r.get("sizing_json") else None
                 sq_s = f"{sz['sq']:.2f}" if sz else ""
                 line = [lbl, r["file_name"], r.get("sample_name") or "", r.get("status") or "", sq_s]
+                sample_ok = _sample_sizing_valid(r)
+                p_obj = panels_db.get(r.get("panel") or "")
+                panel_markers = (
+                    {mk.name for mk in p_obj.markers}
+                    if p_obj is not None
+                    else (set() if r.get("panel") else None)
+                )
                 for m, al_name in bin_cols:
+                    if not sample_ok or (panel_markers is not None and m not in panel_markers):
+                        line.append(bin_miss)
+                        continue
                     c = calls_by_sid[sid].get(m)
-                    called = {a["allele"] for a in c.get("alleles", [])} if c else set()
+                    if c is None or "SQ" in _call_flags(c):
+                        line.append(bin_miss)
+                        continue
+                    called = {a["allele"] for a in c.get("alleles", [])}
                     line.append("1" if al_name in called else "0")
                 rows_out.append(line)
             return head, rows_out
@@ -1360,7 +1459,7 @@ class ExportStudioDialog(QDialog):
                 for m in markers_order:
                     c = calls_by_sid[sid].get(m)
                     al = [a["allele"] for a in c.get("alleles", [])] if c else []
-                    if len(al) == 1 and ploidy >= 2:
+                    if len(al) == 1 and ploidy == 2:
                         al = al * 2
                     vals = al[:ploidy] + [miss] * max(0, ploidy - len(al[:ploidy]))
                     line.extend(vals)
@@ -1390,7 +1489,7 @@ class ExportStudioDialog(QDialog):
                 if not c:
                     continue
                 al_objs = c.get("alleles", [])
-                if len(al_objs) == 1 and ploidy >= 2:
+                if len(al_objs) == 1 and ploidy == 2:
                     al_objs = al_objs * 2
                 names = [a["allele"] for a in al_objs[:ploidy]]
                 names += [miss] * (ploidy - len(names))

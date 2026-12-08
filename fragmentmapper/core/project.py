@@ -8,15 +8,18 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .analysis import SampleAnalysis, analyse_traces, apply_project_1bp_rescue, quality_class
 from .archive import Archive
-from .panels import DYE_COLOURS
+from .panels import DYE_COLOURS, validate_dye
 
 
 def std_channel(dye: str, n_dyes: int) -> int:
-    try:
-        idx = DYE_COLOURS.index(dye)
-    except ValueError:
-        idx = n_dyes - 1
-    return min(idx, n_dyes - 1)
+    norm = validate_dye(dye)
+    idx = DYE_COLOURS.index(norm)
+    if n_dyes <= 0 or idx >= n_dyes:
+        raise ValueError(
+            f"Size-standard dye {dye!r} maps to channel {idx}, "
+            f"but trace only has {n_dyes} dye channel(s)."
+        )
+    return idx
 
 
 class ProjectAnalyser:
@@ -42,9 +45,11 @@ class ProjectAnalyser:
         if self._panels is None:
             self.reload_library()
         sid = row["sample_id"]
-        std = self._stds.get(row["size_standard"] or "")
+        std_name = row["size_standard"] or ""
+        panel_name = row["panel"] or ""
+        std = self._stds.get(std_name)
         method = self._methods.get(row["method"] or "") or next(iter(self._methods.values()))
-        panel = self._panels.get(row["panel"] or "")
+        panel = self._panels.get(panel_name)
         traces, offscale = self.ar.traces(sid)
         if std is None:
             return None
@@ -64,14 +69,23 @@ class ProjectAnalyser:
         )
         if persist:
             status = quality_class(res.sizing.sq, method.sq_pass, method.sq_low)
+            cfg_hash = self.ar.sample_config_hash(pid, panel_name, std_name, method.name)
             self.ar.update_project_sample(
                 pid,
                 sid,
                 sizing_json=json.dumps(res.sizing.to_dict()),
                 status=status,
+                config_hash=cfg_hash,
             )
             if panel is not None:
-                self.ar.save_calls(pid, sid, panel.name, res.calls)
+                self.ar.save_calls(
+                    pid,
+                    sid,
+                    panel.name,
+                    res.calls,
+                    ploidy=method.ploidy,
+                    config_hash=cfg_hash,
+                )
         return res
 
     def analyse_project(
@@ -87,6 +101,7 @@ class ProjectAnalyser:
         offsets = self.ar.project_marker_offsets(pid)
         stats = {"analysed": 0, "skipped": 0, "failed": 0, "rescued_1bp": 0}
         records: List[Tuple[int, str, str, SampleAnalysis, Set[str]]] = []
+        cfg_by_sid: Dict[int, Tuple[int, str]] = {}
 
         # Collect manually edited markers so project-wide 1-bp rescue never overrides manual curation
         edited_by_sid: Dict[int, Set[str]] = {}
@@ -99,8 +114,15 @@ class ProjectAnalyser:
                 if res is not None:
                     stats["analysed"] += 1
                     pname = r["panel"] or ""
-                    mname = r["method"] or next(iter(self._methods.keys()))
-                    records.append((int(r["sample_id"]), pname, mname, res, edited_by_sid.get(int(r["sample_id"]), set())))
+                    std_name = r["size_standard"] or ""
+                    meth_obj = self._methods.get(r["method"] or "") or next(iter(self._methods.values()))
+                    mname = meth_obj.name
+                    sid_i = int(r["sample_id"])
+                    cfg_by_sid[sid_i] = (
+                        meth_obj.ploidy,
+                        self.ar.sample_config_hash(pid, pname, std_name, mname),
+                    )
+                    records.append((sid_i, pname, mname, res, edited_by_sid.get(sid_i, set())))
                 else:
                     stats["skipped"] += 1
             except Exception as e:
@@ -115,7 +137,8 @@ class ProjectAnalyser:
             if promoted:
                 with self.ar.con:
                     for sid, pname, _mname, new_mc in promoted:
-                        self.ar._write_call(pid, sid, pname, new_mc)
+                        ploidy, cfg_hash = cfg_by_sid.get(sid, (2, ""))
+                        self.ar._write_call(pid, sid, pname, new_mc, ploidy=ploidy, config_hash=cfg_hash)
                 stats["rescued_1bp"] = len(promoted)
 
         self.ar.touch(pid)

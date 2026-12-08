@@ -39,6 +39,7 @@ FLAG_WEIGHTS = {
     "PU": 0.3,
     "CC": 0.6,
     "CM": 0.6,
+    "STALE": 0.3,
 }
 
 
@@ -57,7 +58,7 @@ class AnalysisMethod:
     )
     size_std_min_height: float = 50.0
     sizing_method: str = "local_southern"
-    baseline_method: str = "rolling_min"   # rolling_min | peak_preserving (Peccoud 2025)
+    baseline_method: str = "peak_preserving"  # peak_preserving (Peccoud 2025) | rolling_min
     baseline_window: int = 51              # scans for rolling_min; 0 = off
     smoothing: str = "light"               # none | light | heavy
     min_fwhm: float = 1.0                  # scans
@@ -94,10 +95,27 @@ def builtin_methods() -> List[AnalysisMethod]:
     return [
         AnalysisMethod(
             name="Microsatellite Default",
+            baseline_method="peak_preserving",
             description=(
                 "Recommended default for routine diploid SSR / STR genotyping (2–6 bp repeats). "
-                "Uses Local Southern calibration, rolling-minimum baseline subtraction, enhanced shape-overlap "
-                "crosstalk detection, and stutter-chain / plus-A / short-allele-dominance calling."
+                "Uses Local Southern calibration, 3-pass peak-preserving baseline subtraction (Peccoud, 2025), "
+                "enhanced shape-overlap crosstalk detection, and stutter-chain / plus-A / short-allele-dominance calling."
+            ),
+        ),
+        AnalysisMethod(
+            name="Microsatellite (Rolling-Minimum Baseline)",
+            baseline_method="rolling_min",
+            baseline_window=51,
+            smoothing="light",
+            calling_mode="enhanced",
+            crosstalk_mode="enhanced",
+            plus_a_filter=True,
+            short_allele_dominance=True,
+            project_1bp_rescue=True,
+            description=(
+                "Fast rolling-minimum baseline alternative for clean, flat-baseline capillary runs. "
+                "Uses Local Southern calibration and enhanced stutter-chain / crosstalk calling with a 51-scan "
+                "rolling-minimum baseline filter."
             ),
         ),
         AnalysisMethod(
@@ -110,13 +128,12 @@ def builtin_methods() -> List[AnalysisMethod]:
             short_allele_dominance=True,
             project_1bp_rescue=True,
             description=(
-                "Best for runs with sloped, drifting, or elevated fluorescence baselines (e.g. strong dye-blob "
-                "tails or noisy capillaries). Applies 3-pass peak-preserving linear baseline subtraction "
-                "(Peccoud, 2025) to flatten troughs to 0 RFU while preserving true peak apex heights."
+                "Explicit 3-pass peak-preserving linear baseline preset (Peccoud, 2025) for runs with sloped, "
+                "drifting, or elevated fluorescence baselines. Flattens troughs to 0 RFU while preserving peak apex heights."
             ),
         ),
         AnalysisMethod(
-            name="Polyploid Microsatellite (4n)",
+            name="Multi-Allelic Microsatellite (up to 4 alleles)",
             ploidy=4,
             min_height={d: 40.0 for d in DYE_COLOURS},
             min_het_ratio=0.15,
@@ -125,9 +142,9 @@ def builtin_methods() -> List[AnalysisMethod]:
             calling_mode="enhanced",
             project_1bp_rescue=False,
             description=(
-                "Use for tetraploid plants, crops, or polyploid organisms where up to 4 alleles can appear at "
-                "one locus. Relaxes the heterozygote peak-height ratio (0.15) to retain minor-dosage alleles "
-                "(e.g. 3:1 or 2:1:1 copy ratios)."
+                "Configurable multi-allelic fragment scoring (up to 4 alleles per locus; no polyploid allele-dosage "
+                "inference). Relaxes the secondary peak-height ratio (0.15) to retain lower-amplitude alleles alongside "
+                "major peaks without duplicating single peaks."
             ),
         ),
         AnalysisMethod(
@@ -161,6 +178,7 @@ def builtin_methods() -> List[AnalysisMethod]:
             name="Dominant / AFLP (Presence-Absence)",
             ploidy=8,
             sizing_method="cubic_spline",
+            baseline_method="rolling_min",
             min_height={d: 50.0 for d in DYE_COLOURS},
             min_het_ratio=0.10,
             stutter_filter=False,
@@ -169,9 +187,9 @@ def builtin_methods() -> List[AnalysisMethod]:
             short_allele_dominance=False,
             project_1bp_rescue=False,
             description=(
-                "Use for dominant multi-band assays (AFLP, ISSR, RAPD). Scores every defined bin containing a "
-                "non-pull-up peak ≥ 50 RFU with no ploidy cap or stutter removal. Pair with 'Generate AFLP "
-                "Panel...' in Panel Manager and 'Binary 0/1 Matrix' in Export Studio."
+                "Experimental dominant presence–absence scoring for AFLP profiles. Scores every defined bin containing a "
+                "non-pull-up peak ≥ 50 RFU with no ploidy cap or stutter removal. Requires manual bin and per-locus RFU "
+                "curation; pair with 'Generate AFLP Panel...' in Panel Manager and 'Binary 0/1 Matrix' in Export Studio."
             ),
         ),
     ]
@@ -199,8 +217,8 @@ class MarkerCall:
 
     def allele_names(self, ploidy: int = 2) -> List[str]:
         names = [a.allele for a in self.alleles]
-        if len(names) == 1 and ploidy >= 2:
-            names = names * 2  # diploid homozygote shown as A/A
+        if len(names) == 1 and ploidy == 2:
+            names = names * 2  # diploid homozygote convention (A/A); never invent polyploid dosage
         return names
 
     def to_dict(self):
@@ -339,13 +357,26 @@ def analyse_traces(
             sizing.manual,
             sizing.unmatched_sizes,
             sq_override=sizing.sq_override,
+            monotonic=sizing.monotonic,
         )
-    elif sizing.sq_override and sizing.sq < 1.0:
+        if len(sizing.ladder_scans) >= 4:
+            try:
+                sizing.monotonic = sizing.calibrator().monotonic
+            except Exception:
+                sizing.monotonic = False
+            if not sizing.monotonic:
+                sizing.sq = 0.0
+    elif sizing.sq_override and sizing.ok and sizing.sq < 1.0:
         sizing.sq = 1.0
     n = sig.shape[1]
     if sizing.ok:
         cal = sizing.calibrator()
-        sizes = cal.size(np.arange(n))
+        if not cal.monotonic:
+            sizing.monotonic = False
+            sizing.sq = 0.0
+            cal, sizes = None, np.full(n, np.nan)
+        else:
+            sizes = cal.size(np.arange(n))
     else:
         cal, sizes = None, np.full(n, np.nan)
     peaks, psizes = [], []
@@ -529,13 +560,36 @@ def _apply_control_qc(mc: MarkerCall, m: Marker, method: AnalysisMethod, sample_
     elif stype == "positive control" and m.control_alleles.strip():
         exp = [tok for tok in re.split(r"[,;/\s]+", m.control_alleles.strip()) if tok]
         if exp:
-            if len(exp) == 1 and method.ploidy >= 2:
+            if len(exp) == 1 and method.ploidy == 2:
                 exp = exp * 2
             got = sorted(mc.allele_names(method.ploidy))
             if got != sorted(exp):
                 mc.flags = sorted(set(mc.flags) | {"CM"})
                 mc.gq = gq_from_flags(mc.flags)
     return mc
+
+
+def _marker_outside_calibrated_span(
+    res: SampleAnalysis,
+    m: Marker,
+    offset: Tuple[float, float],
+    called_sizes: Sequence[float] = (),
+) -> bool:
+    """Return True if marker [min_bp, max_bp] or any called peak extends beyond calibrated ladder span."""
+    cal_lo, cal_hi = res.sizing.cal_min_bp, res.sizing.cal_max_bp
+    if not (np.isfinite(cal_lo) and np.isfinite(cal_hi)):
+        return True
+    a_off, b_off = offset
+    eff_lo = a_off + b_off * cal_lo
+    eff_hi = a_off + b_off * cal_hi
+    if eff_lo > eff_hi:
+        eff_lo, eff_hi = eff_hi, eff_lo
+    if m.min_bp < eff_lo - 1e-6 or m.max_bp > eff_hi + 1e-6:
+        return True
+    for sz in called_sizes:
+        if not np.isfinite(sz) or sz < eff_lo - 1e-6 or sz > eff_hi + 1e-6:
+            return True
+    return False
 
 
 def _finalize_marker_call(
@@ -548,6 +602,7 @@ def _finalize_marker_call(
     pullup_in_range: bool,
     sample_type: str = "Sample",
     is_aflp: bool = False,
+    offset: Tuple[float, float] = (0.0, 1.0),
 ) -> MarkerCall:
     d = m.dye_index
     pt = res.peaks[d]
@@ -571,7 +626,9 @@ def _finalize_marker_call(
         flags.append("LP")
     if pullup_in_range and not mc.alleles:
         flags.append("PU")
-    if res.sizing.sq < method.sq_pass:
+    if res.sizing.sq < method.sq_pass or _marker_outside_calibrated_span(
+        res, m, offset, [a.size for a in mc.alleles]
+    ):
         flags.append("SQ")
     mc.flags = sorted(set(flags))
     mc.gq = gq_from_flags(mc.flags)
@@ -595,12 +652,17 @@ def call_marker(
     off = offset if offset is not None else res.marker_offsets.get(m.name, (0.0, 1.0))
     a_off, b_off = off
     eff_ps = a_off + b_off * ps
+    span_bad = _marker_outside_calibrated_span(res, m, off)
 
     in_win = np.isfinite(eff_ps) & (eff_ps >= m.min_bp) & (eff_ps <= m.max_bp)
     sel = np.where(in_win & ~pu)[0]
     pullup_in_range = bool(np.any(in_win & pu))
     if len(sel) == 0:
-        mc.flags = ["NC"] + (["SQ"] if res.sizing.sq < method.sq_low else []) + (["PU"] if pullup_in_range else [])
+        mc.flags = (
+            ["NC"]
+            + (["SQ"] if (res.sizing.sq < method.sq_low or span_bad) else [])
+            + (["PU"] if pullup_in_range else [])
+        )
         mc.gq = 0.0
         return _apply_control_qc(mc, m, method, sample_type)
 
@@ -618,15 +680,17 @@ def call_marker(
         else:
             keep = sel
         if len(keep) == 0:
-            mc.flags = ["NC"] + (["SQ"] if res.sizing.sq < method.sq_low else [])
+            mc.flags = ["NC"] + (["SQ"] if (res.sizing.sq < method.sq_low or span_bad) else [])
             mc.gq = 0.0
             return _apply_control_qc(mc, m, method, sample_type)
         keep = keep[np.argsort(eff_ps[keep])]
-        return _finalize_marker_call(res, m, method, keep, eff_ps, False, pullup_in_range, sample_type, is_aflp=True)
+        return _finalize_marker_call(
+            res, m, method, keep, eff_ps, False, pullup_in_range, sample_type, is_aflp=True, offset=off
+        )
 
     if method.calling_mode == "enhanced" and method.stutter_filter:
         keep, extra_xp = _call_marker_enhanced(pt, eff_ps, sel, m, method)
-        return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range, sample_type)
+        return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range, sample_type, offset=off)
 
     # Classic calling mode (simple single-step stutter filter + flat ratio)
     keep_list = []
@@ -648,7 +712,7 @@ def call_marker(
     extra_xp = len(keep) > method.ploidy
     keep = keep[np.argsort(-pt.height[keep])][: method.ploidy]
     keep = keep[np.argsort(eff_ps[keep])]
-    return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range, sample_type)
+    return _finalize_marker_call(res, m, method, keep, eff_ps, extra_xp, pullup_in_range, sample_type, offset=off)
 
 
 def apply_project_1bp_rescue(
@@ -760,7 +824,8 @@ def apply_project_1bp_rescue(
             in_win_pu = bool(
                 np.any(np.isfinite(eff_ps) & (eff_ps >= m.min_bp) & (eff_ps <= m.max_bp) & ana.pullup[m.dye_index])
             )
-            new_mc = _finalize_marker_call(ana, m, r["method"], keep, eff_ps, "XP" in r["mc"].flags, in_win_pu)
+            off = offsets.get(m.name, ana.marker_offsets.get(m.name, (0.0, 1.0)))
+            new_mc = _finalize_marker_call(ana, m, r["method"], keep, eff_ps, "XP" in r["mc"].flags, in_win_pu, offset=off)
             ana.calls[marker_name] = new_mc
             promoted.append((r["sid"], pname, marker_name, new_mc))
     return promoted

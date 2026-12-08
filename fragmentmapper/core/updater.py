@@ -6,6 +6,7 @@ network requests unless the user explicitly invokes ``check_for_updates()`` or
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -33,6 +34,10 @@ GITHUB_TAGS_API = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/ta
 
 class UpdateCancelledError(RuntimeError):
     """Raised when the user cancels an in-progress update download."""
+
+
+class ChecksumMismatchError(RuntimeError):
+    """Raised when a downloaded update installer fails SHA-256 verification."""
 
 
 @dataclass
@@ -328,14 +333,101 @@ def default_download_dir() -> Path:
     return fallback
 
 
+def file_sha256(path: Path) -> str:
+    """Return lowercase hexadecimal SHA-256 digest of *path*."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def parse_sha256_manifest(text: str) -> dict[str, str]:
+    """Parse a SHA256SUMS.txt or .sha256 manifest into ``{filename: sha256_hex}``."""
+    out: dict[str, str] = {}
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line)
+        if m:
+            digest = m.group(1).lower()
+            fname = Path(m.group(2).strip()).name
+            if fname:
+                out[fname] = digest
+                continue
+        m2 = re.match(r"^SHA256\s*\((.+?)\)\s*=\s*([0-9a-fA-F]{64})\s*$", line)
+        if m2:
+            fname = Path(m2.group(1).strip()).name
+            if fname:
+                out[fname] = m2.group(2).lower()
+    return out
+
+
+def verify_file_sha256(path: Path, expected_sha256: str) -> bool:
+    """Return True iff the file's SHA-256 matches *expected_sha256* (case-insensitive)."""
+    exp = (expected_sha256 or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", exp):
+        return False
+    return file_sha256(path).lower() == exp
+
+
+def find_checksum_asset(assets: list[ReleaseAsset], target_name: str = "") -> Optional[ReleaseAsset]:
+    """Locate a per-asset ``.sha256`` file or release-wide ``SHA256SUMS.txt`` manifest."""
+    if not assets:
+        return None
+    tn_low = (target_name or "").lower()
+    if tn_low:
+        for a in assets:
+            if a.name.lower() in (f"{tn_low}.sha256", f"{tn_low}.sha256.txt"):
+                return a
+    for a in assets:
+        nl = a.name.lower()
+        if nl in ("sha256sums.txt", "sha256sums", "checksums.txt", "checksums.sha256"):
+            return a
+    for a in assets:
+        if "sha256" in a.name.lower() and a.name.lower().endswith((".txt", ".sha256")):
+            return a
+    return None
+
+
+def fetch_expected_sha256(
+    asset: ReleaseAsset,
+    release_assets: list[ReleaseAsset],
+    timeout: float = 10.0,
+) -> Optional[str]:
+    """Download and parse the release SHA-256 manifest to find the digest for *asset*."""
+    chk_asset = find_checksum_asset(release_assets, asset.name)
+    if chk_asset is None or not chk_asset.download_url.startswith("https://"):
+        return None
+    req = urllib.request.Request(
+        chk_asset.download_url,
+        headers={"User-Agent": f"FragmentMapper/{__version__}"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+        text = resp.read(1024 * 1024).decode("utf-8", errors="replace")
+    manifest = parse_sha256_manifest(text)
+    safe = Path(asset.name).name
+    if safe in manifest:
+        return manifest[safe]
+    # Single-digest per-file .sha256 (just 64 hex chars)
+    toks = text.strip().split()
+    if len(toks) == 1 and re.fullmatch(r"[0-9a-fA-F]{64}", toks[0]):
+        return toks[0].lower()
+    return None
+
+
 def download_asset(
     asset: ReleaseAsset,
     dest_dir: Optional[Path] = None,
     progress_cb: Optional[Callable[[int, int], None]] = None,
     is_cancelled: Optional[Callable[[], bool]] = None,
     timeout: float = 30.0,
+    expected_sha256: Optional[str] = None,
+    release_assets: Optional[list[ReleaseAsset]] = None,
+    require_checksum: bool = False,
 ) -> Path:
-    """Download *asset* to *dest_dir* with streaming progress and cancellation."""
+    """Download *asset* to *dest_dir* with streaming progress, cancellation, and SHA-256 verification."""
     if not asset.download_url.startswith("https://"):
         raise ValueError("Refusing to download update over non-HTTPS URL.")
 
@@ -370,6 +462,22 @@ def download_asset(
                     downloaded += len(chunk)
                     if progress_cb:
                         progress_cb(downloaded, total)
+
+        exp = expected_sha256
+        if exp is None and release_assets:
+            exp = fetch_expected_sha256(asset, release_assets, timeout=min(timeout, 15.0))
+        if exp is not None:
+            actual = file_sha256(part)
+            if actual.lower() != exp.strip().lower():
+                raise ChecksumMismatchError(
+                    f"SHA-256 verification failed for {safe_name}.\n"
+                    f"Expected: {exp.strip().lower()}\nActual:   {actual.lower()}"
+                )
+        elif require_checksum:
+            raise ChecksumMismatchError(
+                f"No published SHA-256 checksum found for {safe_name}; refusing unverified install."
+            )
+
         os.replace(part, target)
         return target
     except Exception:

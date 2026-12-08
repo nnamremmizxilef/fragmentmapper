@@ -242,6 +242,34 @@ def icon(kind: str) -> QIcon:
         q.drawLine(QPointF(s * 0.50, s * 0.40), QPointF(s * 0.50, s * 0.60))
         q.drawPoint(QPointF(s * 0.50, s * 0.71))
 
+    def inspector_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.35))
+        q.setBrush(Qt.NoBrush)
+        q.drawRoundedRect(QRectF(s * 0.12, s * 0.16, s * 0.76, s * 0.68), 2.5, 2.5)
+        path = QPainterPath()
+        path.moveTo(s * 0.22, s * 0.56)
+        path.lineTo(s * 0.34, s * 0.56)
+        path.lineTo(s * 0.43, s * 0.32)
+        path.lineTo(s * 0.54, s * 0.68)
+        path.lineTo(s * 0.64, s * 0.46)
+        path.lineTo(s * 0.78, s * 0.46)
+        q.drawPath(path)
+
+    def popout_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.35))
+        q.setBrush(Qt.NoBrush)
+        q.drawRoundedRect(QRectF(s * 0.16, s * 0.32, s * 0.52, s * 0.52), 2.0, 2.0)
+        q.drawLine(QPointF(s * 0.46, s * 0.54), QPointF(s * 0.84, s * 0.16))
+        q.drawLine(QPointF(s * 0.58, s * 0.16), QPointF(s * 0.84, s * 0.16))
+        q.drawLine(QPointF(s * 0.84, s * 0.16), QPointF(s * 0.84, s * 0.42))
+
+    def dock_ic(q: QPainter, s: float):
+        q.setPen(_pen(stroke, 1.35))
+        q.setBrush(Qt.NoBrush)
+        q.drawRoundedRect(QRectF(s * 0.16, s * 0.16, s * 0.68, s * 0.68), 2.0, 2.0)
+        q.drawLine(QPointF(s * 0.16, s * 0.38), QPointF(s * 0.84, s * 0.38))
+        q.drawLine(QPointF(s * 0.46, s * 0.16), QPointF(s * 0.46, s * 0.38))
+
     fns = {
         "analyse": play_green,
         "analyse_white": play_green,
@@ -264,6 +292,9 @@ def icon(kind: str) -> QIcon:
         "redo": redo_ic,
         "server": server_ic,
         "offline": offline_ic,
+        "inspector": inspector_ic,
+        "popout": popout_ic,
+        "dock": dock_ic,
     }
     return QIcon(_draw(fns.get(kind, _peaks), 18))
 

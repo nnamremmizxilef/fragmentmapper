@@ -339,6 +339,7 @@ class UiPreferences:
     show_statusbar: bool = False
     show_tooltips: bool = True
     default_tab: int = 0  # 0 = Samples, 1 = Genotypes
+    tool_open_mode: str = "Tabs in Main Window"  # "Tabs in Main Window" or "Separate Windows"
     remember_geometry: bool = True
 
     # Report Identity (persisted across sessions)
@@ -398,6 +399,9 @@ def load_preferences() -> UiPreferences:
         toolbar_style = str(s.value("toolbar_style", defaults.toolbar_style))
         if toolbar_style not in ("Icons & Text", "Icons Only", "Text Only"):
             toolbar_style = defaults.toolbar_style
+        tool_open_mode = str(s.value("tool_open_mode", defaults.tool_open_mode))
+        if tool_open_mode not in ("Tabs in Main Window", "Separate Windows"):
+            tool_open_mode = defaults.tool_open_mode
         drag_mode = str(s.value("default_drag_mode", defaults.default_drag_mode))
         if drag_mode not in ("Zoom Box", "Pan"):
             drag_mode = defaults.default_drag_mode
@@ -437,6 +441,7 @@ def load_preferences() -> UiPreferences:
             show_statusbar=_to_bool(s.value("show_statusbar", defaults.show_statusbar), defaults.show_statusbar),
             show_tooltips=_to_bool(s.value("show_tooltips", defaults.show_tooltips), defaults.show_tooltips),
             default_tab=tab,
+            tool_open_mode=tool_open_mode,
             remember_geometry=_to_bool(s.value("remember_geometry", defaults.remember_geometry), defaults.remember_geometry),
             operator_name=str(s.value("operator_name", defaults.operator_name) or ""),
             lab_name=str(s.value("lab_name", defaults.lab_name) or ""),
@@ -777,6 +782,10 @@ QFrame#ArchiveCard, QFrame#SurfaceCard {
     background-color: {bg_card};
     border: 1px solid {border};
     border-radius: 6px;
+}
+QFrame#ToolTabHeader {
+    background-color: {bg_toolbar};
+    border-bottom: 1px solid {border};
 }
 
 /* --- Clean Tabs --- */

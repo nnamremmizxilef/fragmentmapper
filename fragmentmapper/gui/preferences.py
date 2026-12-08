@@ -159,6 +159,15 @@ class AppearancePreferencesDialog(QDialog):
         self.default_tab_cb.addItem("Genotypes Table", 1)
         wf.addRow("Default Active Tab:", self.default_tab_cb)
 
+        self.tool_mode_cb = QComboBox()
+        self.tool_mode_cb.addItems(["Tabs in Main Window", "Separate Windows"])
+        self.tool_mode_cb.setToolTip(
+            "Open Plots, Size Match Editor, Panel Manager, Sample Inspector, Archive Browser, "
+            "and Export Studio as closable tabs inside the main window (with Pop Out / Dock buttons) "
+            "or as separate top-level windows"
+        )
+        wf.addRow("Tool Windows:", self.tool_mode_cb)
+
         self.remember_geo_chk = QCheckBox("Remember window size, position, and sidebar width across sessions")
         wf.addRow("", self.remember_geo_chk)
 
@@ -279,6 +288,7 @@ class AppearancePreferencesDialog(QDialog):
         self.tooltips_chk.setChecked(p.show_tooltips)
         self._select_combo_data(self.toolbar_cb, p.toolbar_style)
         self._select_combo_data(self.default_tab_cb, p.default_tab)
+        self._select_combo_data(self.tool_mode_cb, p.tool_open_mode)
         self.remember_geo_chk.setChecked(p.remember_geometry)
         self.operator_ed.setText(p.operator_name)
         self.lab_ed.setText(p.lab_name)
@@ -310,6 +320,7 @@ class AppearancePreferencesDialog(QDialog):
             show_statusbar=self.statusbar_chk.isChecked(),
             show_tooltips=self.tooltips_chk.isChecked(),
             default_tab=int(self.default_tab_cb.currentData() or 0),
+            tool_open_mode=self.tool_mode_cb.currentText(),
             remember_geometry=self.remember_geo_chk.isChecked(),
             operator_name=self.operator_ed.text().strip(),
             lab_name=self.lab_ed.text().strip(),

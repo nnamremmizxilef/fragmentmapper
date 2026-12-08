@@ -23,6 +23,14 @@ DYE_HEX = {
 }
 
 
+def validate_dye(dye: str) -> str:
+    """Validate and normalize a dye colour name against DYE_COLOURS."""
+    d = str(dye or "").strip().lower()
+    if d not in DYE_COLOURS:
+        raise ValueError(f"Unknown dye colour: {dye!r} (expected one of {', '.join(DYE_COLOURS)})")
+    return d
+
+
 @dataclass
 class Bin:
     name: str
@@ -47,12 +55,12 @@ class Marker:
     allele_list: str = ""
     bins: List[Bin] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        self.dye = validate_dye(self.dye)
+
     @property
     def dye_index(self) -> int:
-        try:
-            return DYE_COLOURS.index(self.dye.lower())
-        except ValueError:
-            return 0
+        return DYE_COLOURS.index(validate_dye(self.dye))
 
     def bin_for(self, size: float) -> Optional[Bin]:
         hits = [b for b in self.bins if b.contains(size)]

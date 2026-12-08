@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QTableView,
     QTableWidget,
     QTableWidgetItem,
+    QTabBar,
     QTabWidget,
     QToolBar,
     QToolButton,
@@ -354,6 +355,181 @@ class SamplesTableView(QTableView):
         super().mouseDoubleClickEvent(ev)
 
 
+class ToolTabPage(QWidget):
+    """Closable workspace tab container wrapping an embedded tool widget with a Pop Out header."""
+
+    popOutRequested = Signal(object)
+    closeRequested = Signal(object)
+
+    def __init__(
+        self,
+        tool_widget: QWidget,
+        title: str,
+        icon_name: str,
+        tool_key: str = "",
+        project_scoped: bool = True,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.tool_widget = tool_widget
+        self.tab_title = title
+        self.icon_name = icon_name
+        self.tool_key = tool_key
+        self.project_scoped = project_scoped
+        self._detached = False
+        self._closing = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.hdr = QFrame()
+        self.hdr.setObjectName("ToolTabHeader")
+        self.hdr.setFixedHeight(30)
+        hl = QHBoxLayout(self.hdr)
+        hl.setContentsMargins(10, 2, 8, 2)
+        hl.setSpacing(6)
+
+        self.title_lbl = QLabel(f"<b>{title}</b>")
+        self.title_lbl.setStyleSheet("font-size: 11.5px;")
+        hl.addWidget(self.title_lbl)
+        hl.addStretch(1)
+
+        self.btn_popout = QToolButton()
+        self.btn_popout.setIcon(icon("popout"))
+        self.btn_popout.setIconSize(QSize(13, 13))
+        self.btn_popout.setText("Pop Out")
+        self.btn_popout.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_popout.setStyleSheet("QToolButton { padding: 2px 7px; font-size: 11px; }")
+        self.btn_popout.setToolTip("Detach this tool into a separate top-level window")
+        self.btn_popout.clicked.connect(lambda: self.popOutRequested.emit(self))
+        hl.addWidget(self.btn_popout)
+        lay.addWidget(self.hdr)
+
+        self.body_lay = QVBoxLayout()
+        self.body_lay.setContentsMargins(0, 0, 0, 0)
+        self.body_lay.setSpacing(0)
+        lay.addLayout(self.body_lay, 1)
+
+        tool_widget.setParent(self)
+        tool_widget.setWindowFlags(Qt.Widget)
+        self.body_lay.addWidget(tool_widget)
+        tool_widget.show()
+
+        if isinstance(tool_widget, QDialog):
+            tool_widget.finished.connect(self._on_embedded_finished)
+
+    def _on_embedded_finished(self, _res: int = 0):
+        if not self._detached and not self._closing:
+            self._closing = True
+            self.closeRequested.emit(self)
+
+    def detach_widget(self) -> QWidget:
+        self._detached = True
+        if isinstance(self.tool_widget, QDialog):
+            try:
+                self.tool_widget.finished.disconnect(self._on_embedded_finished)
+            except Exception:
+                pass
+        self.body_lay.removeWidget(self.tool_widget)
+        self.tool_widget.setParent(None)
+        return self.tool_widget
+
+    def refresh_icons(self):
+        self.btn_popout.setIcon(icon("popout"))
+
+
+class DetachedToolWindow(QWidget):
+    """Top-level popped-out tool window with a one-click Dock as Tab action."""
+
+    dockRequested = Signal(object)
+    windowClosed = Signal(object)
+
+    def __init__(
+        self,
+        tool_widget: QWidget,
+        title: str,
+        icon_name: str,
+        tool_key: str = "",
+        project_scoped: bool = True,
+        parent=None,
+    ):
+        super().__init__(parent, Qt.Window)
+        self.tool_widget = tool_widget
+        self.tab_title = title
+        self.icon_name = icon_name
+        self.tool_key = tool_key
+        self.project_scoped = project_scoped
+        self._docking = False
+
+        self.setWindowTitle(tool_widget.windowTitle() or title)
+        self.setWindowIcon(app_icon())
+        sz = tool_widget.size()
+        self.resize(max(sz.width(), 1100), max(sz.height(), 720))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.hdr = QFrame()
+        self.hdr.setObjectName("ToolTabHeader")
+        self.hdr.setFixedHeight(30)
+        hl = QHBoxLayout(self.hdr)
+        hl.setContentsMargins(10, 2, 8, 2)
+        hl.setSpacing(6)
+        self.title_lbl = QLabel(f"<b>{title}</b>")
+        self.title_lbl.setStyleSheet("font-size: 11.5px;")
+        hl.addWidget(self.title_lbl)
+        hl.addStretch(1)
+
+        self.btn_dock = QToolButton()
+        self.btn_dock.setIcon(icon("dock"))
+        self.btn_dock.setIconSize(QSize(13, 13))
+        self.btn_dock.setText("Dock as Tab")
+        self.btn_dock.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_dock.setStyleSheet("QToolButton { padding: 2px 7px; font-size: 11px; }")
+        self.btn_dock.setToolTip("Dock this tool back into the main window as a workspace tab")
+        self.btn_dock.clicked.connect(lambda: self.dockRequested.emit(self))
+        hl.addWidget(self.btn_dock)
+        lay.addWidget(self.hdr)
+
+        self.body_lay = QVBoxLayout()
+        self.body_lay.setContentsMargins(0, 0, 0, 0)
+        self.body_lay.setSpacing(0)
+        lay.addLayout(self.body_lay, 1)
+
+        tool_widget.setParent(self)
+        tool_widget.setWindowFlags(Qt.Widget)
+        self.body_lay.addWidget(tool_widget)
+        tool_widget.show()
+
+        if isinstance(tool_widget, QDialog):
+            tool_widget.finished.connect(self._on_inner_finished)
+
+    def _on_inner_finished(self, _res: int = 0):
+        if not self._docking:
+            self.close()
+
+    def detach_widget(self) -> QWidget:
+        self._docking = True
+        if isinstance(self.tool_widget, QDialog):
+            try:
+                self.tool_widget.finished.disconnect(self._on_inner_finished)
+            except Exception:
+                pass
+        self.body_lay.removeWidget(self.tool_widget)
+        self.tool_widget.setParent(None)
+        return self.tool_widget
+
+    def refresh_icons(self):
+        self.btn_dock.setIcon(icon("dock"))
+
+    def closeEvent(self, ev):
+        if not self._docking:
+            self.windowClosed.emit(self)
+        super().closeEvent(ev)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, archive: Archive):
         super().__init__()
@@ -367,6 +543,9 @@ class MainWindow(QMainWindow):
         self._quick_export_timer.setSingleShot(True)
         self._quick_export_timer.timeout.connect(self._reset_quick_export_btn_text)
         self.plot_windows: List[PlotWindow] = []
+        self._tool_pages: List[ToolTabPage] = []
+        self._detached_windows: List[DetachedToolWindow] = []
+        self._plot_counter: int = 0
         self.prefs: UiPreferences = current_preferences()
         self.setWindowIcon(app_icon())
         self.resize(1460, 860)
@@ -411,7 +590,7 @@ class MainWindow(QMainWindow):
         act(f, "Import Historical Genotypes Table...", self.import_historical_table)
         f.addSeparator()
         self.a_export_studio = act(
-            f, "Export Analysis, Plots & Report...", lambda: self.open_export_studio(2), "Ctrl+P", "report"
+            f, "Export Analysis, Plots & Report...", self._trigger_export_shortcut, "Ctrl+P", "report"
         )
         act(f, "Export Plots Studio...", lambda: self.open_export_studio(0), None, "export")
         self.a_export = act(f, "Quick Export Genotypes Table...", self.export_table, "Ctrl+E")
@@ -421,13 +600,16 @@ class MainWindow(QMainWindow):
         act(f, "Quit", self.close, "Ctrl+Q")
 
         e = mb.addMenu("&Edit")
-        ua, ra = self.undo.createUndoAction(self, "Undo"), self.undo.createRedoAction(self, "Redo")
-        ua.setShortcut(QKeySequence.Undo)
-        ua.setShortcutContext(Qt.ApplicationShortcut)
-        ra.setShortcuts([QKeySequence.Redo, QKeySequence("Ctrl+Y")])
-        ra.setShortcutContext(Qt.ApplicationShortcut)
-        e.addAction(ua)
-        e.addAction(ra)
+        self.a_undo = QAction("Undo", self)
+        self.a_undo.setShortcut(QKeySequence.Undo)
+        self.a_undo.setShortcutContext(Qt.WindowShortcut)
+        self.a_undo.triggered.connect(self._context_undo)
+        self.a_redo = QAction("Redo", self)
+        self.a_redo.setShortcuts([QKeySequence.Redo, QKeySequence("Ctrl+Y")])
+        self.a_redo.setShortcutContext(Qt.WindowShortcut)
+        self.a_redo.triggered.connect(self._context_redo)
+        e.addAction(self.a_undo)
+        e.addAction(self.a_redo)
         e.addSeparator()
         a_copy = QAction("Copy Selected Cells", self)
         a_copy.setShortcut(QKeySequence.Copy)
@@ -519,6 +701,17 @@ class MainWindow(QMainWindow):
         self.a_show_tooltips.toggled.connect(lambda on: self._set_pref("show_tooltips", bool(on)))
         v.addAction(self.a_show_tooltips)
 
+        self.a_tabbed_tools = QAction("Open Tools as Tabs in Main Window", self)
+        self.a_tabbed_tools.setCheckable(True)
+        self.a_tabbed_tools.setToolTip(
+            "Open Plots, Size Match Editor, Panel Manager, Sample Inspector, Archive Browser, and Export Studio "
+            "as closable tabs inside the main window instead of separate windows"
+        )
+        self.a_tabbed_tools.toggled.connect(
+            lambda on: self._set_pref("tool_open_mode", "Tabs in Main Window" if on else "Separate Windows")
+        )
+        v.addAction(self.a_tabbed_tools)
+
         v.addSeparator()
         a_appearance = QAction("Appearance && Layout...", self)
         a_appearance.setMenuRole(QAction.NoRole)
@@ -536,7 +729,8 @@ class MainWindow(QMainWindow):
         self.a_panels = act(t, "Panel Manager", lambda: self.library(0), "Ctrl+J", "panels")
         act(t, "Size Standards...", lambda: self.library(1))
         act(t, "Analysis Methods...", lambda: self.library(2))
-        act(t, "Sample Inspector (Raw Data & EPT)...", self.inspect_selected_sample, "Ctrl+I")
+        self.a_inspector = act(t, "Sample Inspector", self.inspect_selected_sample, "Ctrl+I", "inspector")
+        self.a_inspector.setToolTip("Inspect raw ABIF tags, uncorrected fluorescence traces, and EPT run telemetry (Ctrl+I)")
         self.a_archive = act(t, "Archive Browser", self.archive_browser, "Ctrl+F", "search")
         act(t, "Audit Trail...", self.audit_trail)
 
@@ -567,7 +761,7 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.btn_analyse)
 
         tb.addSeparator()
-        for a in (self.a_plot, self.a_size, self.a_panels, self.a_archive):
+        for a in (self.a_plot, self.a_size, self.a_inspector, self.a_panels, self.a_archive):
             tb.addAction(a)
         tb.addSeparator()
 
@@ -732,6 +926,12 @@ class MainWindow(QMainWindow):
         wl.setSpacing(0)
 
         self.tabs = QTabWidget()
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(False)
+        self.tabs.tabCloseRequested.connect(self._on_tab_close_requested)
+        tbar = self.tabs.tabBar()
+        tbar.setContextMenuPolicy(Qt.CustomContextMenu)
+        tbar.customContextMenuRequested.connect(self._tab_bar_context_menu)
 
         # --- Samples tab ---
         self.sm = SamplesModel(self.ar, undo_stack=self.undo)
@@ -862,7 +1062,12 @@ class MainWindow(QMainWindow):
         gl.addWidget(self.gv)
         self.tabs.addTab(gw, "Genotypes")
 
-        self.tabs.currentChanged.connect(lambda i: self.refresh_genotypes() if i == 1 else None)
+        # Permanent tabs (0 = Samples, 1 = Genotypes) never show close buttons
+        for perm_i in (0, 1):
+            self.tabs.tabBar().setTabButton(perm_i, QTabBar.RightSide, None)
+            self.tabs.tabBar().setTabButton(perm_i, QTabBar.LeftSide, None)
+
+        self.tabs.currentChanged.connect(self._on_workspace_tab_changed)
         wl.addWidget(self.tabs, 1)
         self.main_split.addWidget(workspace)
         self.main_split.setStretchFactor(1, 1)
@@ -894,10 +1099,18 @@ class MainWindow(QMainWindow):
         self.btn_analyse.setIcon(icon("analyse"))
         self.a_plot.setIcon(icon("plot"))
         self.a_size.setIcon(icon("sizematch"))
+        self.a_inspector.setIcon(icon("inspector"))
         self.a_panels.setIcon(icon("panels"))
         self.a_archive.setIcon(icon("search"))
         self.a_exp_tb.setIcon(icon("export"))
         self.a_export_studio.setIcon(icon("report"))
+        for tp in self._tool_pages:
+            tp.refresh_icons()
+            idx = self.tabs.indexOf(tp)
+            if idx >= 0:
+                self.tabs.setTabIcon(idx, icon(tp.icon_name))
+        for dw in self._detached_windows:
+            dw.refresh_icons()
         if hasattr(self, "btn_proj_folder"):
             self.btn_proj_undo.setIcon(icon("undo"))
             self.btn_proj_redo.setIcon(icon("redo"))
@@ -956,6 +1169,7 @@ class MainWindow(QMainWindow):
             (self.a_toolbar_labels, prefs.toolbar_style != "Icons Only"),
             (self.a_show_statusbar, prefs.show_statusbar),
             (self.a_show_tooltips, prefs.show_tooltips),
+            (self.a_tabbed_tools, prefs.tool_open_mode == "Tabs in Main Window"),
         ):
             act_item.blockSignals(True)
             act_item.setChecked(val)
@@ -986,6 +1200,11 @@ class MainWindow(QMainWindow):
                 pass
 
     def closeEvent(self, ev):
+        for dw in list(self._detached_windows):
+            try:
+                dw.close()
+            except Exception:
+                pass
         if self.prefs.remember_geometry:
             s = QSettings("FragmentMapper", "FragmentMapper")
             s.setValue("main_window/geometry", self.saveGeometry())
@@ -1831,7 +2050,7 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(cdir))
 
     def relink_project_folder(self, pid: int):
-        """Relink a moved or remounted local/server folder for project *pid* without losing calls/edits."""
+        """Relink a moved or remounted local/server folder for project *pid* verifying SHA-1 integrity."""
         new_dir = QFileDialog.getExistingDirectory(self, "Select New Local or Server Folder Containing .fsa/.hid Files")
         if not new_dir:
             return
@@ -1839,11 +2058,17 @@ class MainWindow(QMainWindow):
         self.refresh_projects()
         if pid == self.pid:
             self.sm.load(self.pid)
+        mismatch = int(res.get("checksum_mismatch", 0))
+        extra = (
+            f"\n• SHA-1 checksum mismatch (rejected for data safety): {mismatch}"
+            if mismatch > 0
+            else ""
+        )
         QMessageBox.information(
             self,
             "Source Folder Relinked",
             f"Relink complete:\n• Relinked: {res['matched']}\n• Already valid: {res['unchanged']}\n"
-            f"• Still missing: {res['missing']}\n\nAll sizing, allele calls, and manual edits were preserved.",
+            f"• Still missing: {res['missing']}{extra}\n\nAll sizing, allele calls, and manual edits were preserved.",
         )
 
     def copy_project_traces_locally(self, pid: int):
@@ -1940,6 +2165,8 @@ class MainWindow(QMainWindow):
     def open_project(self, pid):
         if not self.ar.con.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
             return
+        if self.pid is not None and int(self.pid) != int(pid):
+            self._close_project_scoped_tools()
         self.pid = pid
         self.ar.set_setting("last_project", pid)
         self.undo.clear()
@@ -2215,8 +2442,15 @@ class MainWindow(QMainWindow):
         self.refresh_genotypes()
         for w in self.plot_windows:
             w.sizing_changed([r["sample_id"] for r in self.sm.rows])
+        n_stale = self.ar.count_stale_calls(self.pid) if self.pid is not None else 0
+        stale_txt = (
+            f" · {n_stale} manual edit(s) flagged STALE after configuration change"
+            if n_stale > 0
+            else ""
+        )
         self.statusBar().showMessage(
-            f"Analysis complete — Analysed: {stats['analysed']}, Skipped: {stats['skipped']}, Failed: {stats['failed']}",
+            f"Analysis complete — Analysed: {stats['analysed']}, Skipped: {stats['skipped']}, "
+            f"Failed: {stats['failed']}{stale_txt}",
             10000,
         )
 
@@ -2230,20 +2464,238 @@ class MainWindow(QMainWindow):
         self.gm.load(self.pid, gp.gq_pass if gp else 0.75, gp.gq_low if gp else 0.25)
         self.gv.resizeColumnsToContents()
 
+    # ---------------------------------------- Workspace Tabs & Pop-Out Manager
+    def _active_tool_widget(self) -> Optional[QWidget]:
+        w = self.tabs.currentWidget()
+        return w.tool_widget if isinstance(w, ToolTabPage) else None
+
+    def _on_workspace_tab_changed(self, idx: int):
+        if idx == 1:
+            self.refresh_genotypes()
+        w = self.tabs.widget(idx)
+        if isinstance(w, ToolTabPage):
+            w.tool_widget.setFocus(Qt.OtherFocusReason)
+
+    def _context_undo(self):
+        tw = self._active_tool_widget()
+        if isinstance(tw, SizeMatchEditor):
+            tw.undo.undo()
+            return
+        if self.proj_tree.hasFocus() and self.sidebar_undo.canUndo():
+            self.sidebar_undo.undo()
+            return
+        self.undo.undo()
+
+    def _context_redo(self):
+        tw = self._active_tool_widget()
+        if isinstance(tw, SizeMatchEditor):
+            tw.undo.redo()
+            return
+        if self.proj_tree.hasFocus() and self.sidebar_undo.canRedo():
+            self.sidebar_undo.redo()
+            return
+        self.undo.redo()
+
+    def _trigger_export_shortcut(self):
+        tw = self._active_tool_widget()
+        if isinstance(tw, PlotWindow):
+            tw.export_plots_dialog()
+            return
+        self.open_export_studio(2)
+
+    @staticmethod
+    def _configure_tool_shortcuts(widget: QWidget, embedded: bool):
+        if isinstance(widget, SizeMatchEditor):
+            if hasattr(widget, "_sc_undo"):
+                widget._sc_undo.setEnabled(not embedded)
+            if hasattr(widget, "_sc_redo"):
+                widget._sc_redo.setEnabled(not embedded)
+        elif isinstance(widget, PlotWindow):
+            if hasattr(widget, "a_exp"):
+                widget.a_exp.setShortcut(QKeySequence() if embedded else QKeySequence("Ctrl+P"))
+
+    def _find_tool_by_key(self, key: str):
+        if not key:
+            return None, None
+        for tp in self._tool_pages:
+            if tp.tool_key == key:
+                return tp, "tab"
+        for dw in self._detached_windows:
+            if dw.tool_key == key:
+                return dw, "window"
+        return None, None
+
+    def _open_tool(
+        self,
+        widget: QWidget,
+        title: str,
+        icon_name: str,
+        *,
+        tool_key: str = "",
+        project_scoped: bool = True,
+        replace_existing: bool = False,
+    ) -> QWidget:
+        if tool_key:
+            existing, kind = self._find_tool_by_key(tool_key)
+            if existing is not None:
+                if replace_existing:
+                    if kind == "tab":
+                        self._close_tab_page(existing)
+                    else:
+                        existing.close()
+                else:
+                    if kind == "tab":
+                        idx = self.tabs.indexOf(existing)
+                        if idx >= 0:
+                            self.tabs.setCurrentIndex(idx)
+                    else:
+                        existing.show()
+                        existing.raise_()
+                        existing.activateWindow()
+                    return existing.tool_widget
+
+        if self.prefs.tool_open_mode == "Separate Windows":
+            self._configure_tool_shortcuts(widget, embedded=False)
+            dw = DetachedToolWindow(
+                widget, title, icon_name, tool_key=tool_key, project_scoped=project_scoped, parent=None
+            )
+            dw.dockRequested.connect(self._dock_tool_window)
+            dw.windowClosed.connect(self._on_detached_window_closed)
+            self._detached_windows.append(dw)
+            dw.show()
+            dw.raise_()
+            return widget
+
+        self._configure_tool_shortcuts(widget, embedded=True)
+        page = ToolTabPage(
+            widget, title, icon_name, tool_key=tool_key, project_scoped=project_scoped, parent=self.tabs
+        )
+        page.popOutRequested.connect(self._pop_out_tab_page)
+        page.closeRequested.connect(self._close_tab_page)
+        self._tool_pages.append(page)
+        idx = self.tabs.addTab(page, icon(icon_name), title)
+        self.tabs.setCurrentIndex(idx)
+        return widget
+
+    def _pop_out_tab_page(self, page: ToolTabPage) -> DetachedToolWindow:
+        idx = self.tabs.indexOf(page)
+        if idx >= 0:
+            self.tabs.removeTab(idx)
+        if page in self._tool_pages:
+            self._tool_pages.remove(page)
+        widget = page.detach_widget()
+        title, icon_name, tool_key, pscoped = page.tab_title, page.icon_name, page.tool_key, page.project_scoped
+        page.deleteLater()
+
+        self._configure_tool_shortcuts(widget, embedded=False)
+        dw = DetachedToolWindow(
+            widget, title, icon_name, tool_key=tool_key, project_scoped=pscoped, parent=None
+        )
+        dw.dockRequested.connect(self._dock_tool_window)
+        dw.windowClosed.connect(self._on_detached_window_closed)
+        self._detached_windows.append(dw)
+        dw.show()
+        dw.raise_()
+        dw.activateWindow()
+        return dw
+
+    def _dock_tool_window(self, dw: DetachedToolWindow) -> ToolTabPage:
+        if dw in self._detached_windows:
+            self._detached_windows.remove(dw)
+        widget = dw.detach_widget()
+        title, icon_name, tool_key, pscoped = dw.tab_title, dw.icon_name, dw.tool_key, dw.project_scoped
+        dw.close()
+        dw.deleteLater()
+
+        self._configure_tool_shortcuts(widget, embedded=True)
+        page = ToolTabPage(
+            widget, title, icon_name, tool_key=tool_key, project_scoped=pscoped, parent=self.tabs
+        )
+        page.popOutRequested.connect(self._pop_out_tab_page)
+        page.closeRequested.connect(self._close_tab_page)
+        self._tool_pages.append(page)
+        idx = self.tabs.addTab(page, icon(icon_name), title)
+        self.tabs.setCurrentIndex(idx)
+        return page
+
+    def _cleanup_tool_widget(self, widget: QWidget):
+        if isinstance(widget, PlotWindow) and widget in self.plot_windows:
+            self.plot_windows.remove(widget)
+        if isinstance(widget, LibraryManager):
+            self.an.reload_library()
+            self._update_project_panels_btn()
+
+    def _close_tab_page(self, page: ToolTabPage):
+        if page not in self._tool_pages and self.tabs.indexOf(page) < 0:
+            return
+        idx = self.tabs.indexOf(page)
+        if idx >= 2:
+            self.tabs.removeTab(idx)
+        if page in self._tool_pages:
+            self._tool_pages.remove(page)
+        self._cleanup_tool_widget(page.tool_widget)
+        page.deleteLater()
+
+    def _on_detached_window_closed(self, dw: DetachedToolWindow):
+        if dw in self._detached_windows:
+            self._detached_windows.remove(dw)
+        self._cleanup_tool_widget(dw.tool_widget)
+        dw.deleteLater()
+
+    def _on_tab_close_requested(self, idx: int):
+        if idx < 2:
+            return
+        w = self.tabs.widget(idx)
+        if isinstance(w, ToolTabPage):
+            self._close_tab_page(w)
+
+    def _tab_bar_context_menu(self, pos: QPoint):
+        idx = self.tabs.tabBar().tabAt(pos)
+        if idx < 2:
+            return
+        w = self.tabs.widget(idx)
+        if not isinstance(w, ToolTabPage):
+            return
+        menu = QMenu(self)
+        menu.addAction("Pop Out to Separate Window", lambda: self._pop_out_tab_page(w))
+        menu.addAction("Close Tab", lambda: self._close_tab_page(w))
+        if len(self._tool_pages) > 1:
+            menu.addSeparator()
+            menu.addAction(
+                "Close Other Tool Tabs",
+                lambda: [self._close_tab_page(p) for p in list(self._tool_pages) if p is not w],
+            )
+        menu.exec(self.tabs.tabBar().mapToGlobal(pos))
+
+    def _close_project_scoped_tools(self):
+        for tp in list(self._tool_pages):
+            if tp.project_scoped:
+                self._close_tab_page(tp)
+        for dw in list(self._detached_windows):
+            if dw.project_scoped:
+                dw.close()
+
     # ------------------------------------------------------------ plots
     def _open_plot(self, rows, marker=None):
         if not rows:
             QMessageBox.information(self, "Display Plots", "Select one or more samples first.")
             return
+        self._plot_counter += 1
         w = PlotWindow(self.ar, self.an, self.pid, rows, self.undo, marker, parent=self)
-        w.setAttribute(Qt.WA_DeleteOnClose)
         w.callsChanged.connect(lambda _sid: self._calls_changed())
         w.sampleReviewedChanged.connect(self._on_sample_reviewed_changed)
         w.panelEdited.connect(self._on_panel_edited_in_plot)
         w.openSizeMatch.connect(lambda sids: self.size_match([r for r in self.sm.rows if r["sample_id"] in sids]))
         w.destroyed.connect(lambda *_: self.plot_windows.remove(w) if w in self.plot_windows else None)
         self.plot_windows.append(w)
-        w.show()
+        if marker:
+            tab_title = f"Plots — {marker}"
+        elif len(rows) == 1:
+            sname = str(rows[0].get("sample_name") or rows[0].get("file_name") or "Sample")
+            tab_title = f"Plot: {sname[:20]}"
+        else:
+            tab_title = "Samples Plot" if self._plot_counter == 1 else f"Samples Plot ({self._plot_counter})"
+        self._open_tool(w, tab_title, "plot", project_scoped=True)
 
     def _on_sample_reviewed_changed(self, sid: int, reviewed: bool):
         self.sm.set_reviewed_for_sid(sid, reviewed)
@@ -2287,7 +2739,9 @@ class MainWindow(QMainWindow):
         rows = rows or self._selected_sample_rows() or self.sm.rows
         dlg = SizeMatchEditor(self.ar, self.an, self.pid, rows, parent=self)
         dlg.sizingChanged.connect(self._sizing_changed)
-        dlg.exec()
+        self._open_tool(
+            dlg, "Size Match Editor", "sizematch", tool_key="size_match", project_scoped=True, replace_existing=True
+        )
 
     def inspect_selected_sample(self):
         if not self._need_project():
@@ -2298,8 +2752,18 @@ class MainWindow(QMainWindow):
             return
         from .inspector import SampleInspectorDialog
 
-        dlg = SampleInspectorDialog(self.ar, rows[0]["sample_id"], parent=self)
-        dlg.exec()
+        sid = int(rows[0]["sample_id"])
+        fname = str(rows[0].get("file_name") or f"Sample {sid}")
+        short_fn = fname if len(fname) <= 22 else fname[:19] + "..."
+        dlg = SampleInspectorDialog(self.ar, sid, parent=self)
+        self._open_tool(
+            dlg,
+            f"Inspector: {short_fn}",
+            "inspector",
+            tool_key=f"inspector_{sid}",
+            project_scoped=True,
+            replace_existing=True,
+        )
 
     def _sizing_changed(self, sids):
         self.sm.load(self.pid)
@@ -2308,11 +2772,22 @@ class MainWindow(QMainWindow):
             w.sizing_changed(sids)
 
     def library(self, tab=0):
+        existing, kind = self._find_tool_by_key("library")
+        if existing is not None:
+            if hasattr(existing.tool_widget, "tabs"):
+                existing.tool_widget.tabs.setCurrentIndex(tab)
+            if kind == "tab":
+                idx = self.tabs.indexOf(existing)
+                if idx >= 0:
+                    self.tabs.setCurrentIndex(idx)
+            else:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+            return
         dlg = LibraryManager(self.ar, lambda: self.pid, tab, parent=self)
-        dlg.changed.connect(self.an.reload_library)
-        dlg.exec()
-        self.an.reload_library()
-        self._update_project_panels_btn()
+        dlg.changed.connect(lambda: (self.an.reload_library(), self._update_project_panels_btn()))
+        self._open_tool(dlg, "Panel Manager", "panels", tool_key="library", project_scoped=False)
 
     # ---------------------------------------------- Export & Print Studio
     def open_export_studio(
@@ -2340,7 +2815,14 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         dlg.tbl_ploidy_sb.setValue(self._current_ploidy_cols())
-        dlg.exec()
+        self._open_tool(
+            dlg,
+            "Export & Print Studio",
+            "export",
+            tool_key="export_studio",
+            project_scoped=True,
+            replace_existing=True,
+        )
 
     # ------------------------------------------------------ import/export
     def bulk_import(self):
@@ -2445,7 +2927,7 @@ class MainWindow(QMainWindow):
         if shape == "wide":
             return build_wide_genotype_rows(samples, calls, n_alleles=ploidy, missing=missing)
         if shape == "binary":
-            return build_binary_aflp_rows(samples, calls, panels_db=self.ar.panels())
+            return build_binary_aflp_rows(samples, calls, panels_db=self.ar.panels(), missing=missing or "NA")
         return build_long_genotype_rows(calls, n_alleles=ploidy, missing=missing)
 
     def _reset_quick_export_btn_text(self):
@@ -2612,7 +3094,21 @@ class MainWindow(QMainWindow):
 
     # ----------------------------------------------------- browser/audit
     def archive_browser(self):
-        ArchiveBrowser(self).exec()
+        existing, kind = self._find_tool_by_key("archive_browser")
+        if existing is not None:
+            if hasattr(existing.tool_widget, "search"):
+                existing.tool_widget.search()
+            if kind == "tab":
+                idx = self.tabs.indexOf(existing)
+                if idx >= 0:
+                    self.tabs.setCurrentIndex(idx)
+            else:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+            return
+        dlg = ArchiveBrowser(self)
+        self._open_tool(dlg, "Archive Browser", "search", tool_key="archive_browser", project_scoped=False)
 
     def audit_trail(self):
         dlg = QDialog(self)

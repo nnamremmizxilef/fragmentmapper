@@ -23,6 +23,9 @@ packaging/*.iconset/
 tests/data/
 validation_data/
 
+# Private manuscript drafts & pre-submission roadmaps (never pushed to GitHub)
+manuscript/
+
 # Local SQLite archives
 *.sqlite
 *.sqlite-journal

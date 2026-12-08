@@ -14,7 +14,7 @@ import glob
 import sys
 
 from .core.abif import AbifFile
-from .core.analysis import AnalysisMethod, analyse_traces
+from .core.analysis import AnalysisMethod, analyse_traces, apply_project_1bp_rescue
 from .core.panels import load_panel_kit
 from .core.project import std_channel
 from .core.sizing import BUILTIN_SIZE_STANDARDS
@@ -51,15 +51,36 @@ def cmd_analyse(args):
     if args.panel not in panels:
         sys.exit(f"panel {args.panel!r} not found; available: {', '.join(panels)}")
     panel = panels[args.panel]
-    m = AnalysisMethod(sizing_method=args.method, ploidy=args.ploidy)
+    m = AnalysisMethod(
+        sizing_method=args.method,
+        ploidy=args.ploidy,
+        baseline_method=getattr(args, "baseline", "peak_preserving"),
+        project_1bp_rescue=not getattr(args, "no_1bp_rescue", False),
+    )
     for d in m.min_height:
         m.min_height[d] = args.min_height
-    rows = []
-    for f in _files(args.files):
+    analysed = []
+    records = []
+    for idx, f in enumerate(_files(args.files)):
         a = AbifFile(f)
         h = a.header()
         tr = a.traces()
         res = analyse_traces(tr, std_channel(dye, tr.shape[0]), sizes, m, panel, offscale=a.offscale_scans())
+        analysed.append((idx, h, res))
+        records.append((idx, panel.name, m.name, res, set()))
+        print(f"{h.file_name}: SQ {res.sizing.sq:.2f}", file=sys.stderr)
+
+    if m.project_1bp_rescue and len(records) >= 3:
+        promoted = apply_project_1bp_rescue(records, {panel.name: panel}, {m.name: m})
+        by_idx = {idx: res for idx, _h, res in analysed}
+        for sid, _pname, _mname, new_mc in promoted:
+            if sid in by_idx:
+                by_idx[sid].calls[new_mc.marker] = new_mc
+        if promoted:
+            print(f"1-bp rescue promoted {len(promoted)} call(s)", file=sys.stderr)
+
+    rows = []
+    for _idx, h, res in analysed:
         for c in res.calls.values():
             rows.append(
                 {
@@ -73,7 +94,6 @@ def cmd_analyse(args):
                     "alleles": [vars(x) for x in c.alleles],
                 }
             )
-        print(f"{h.file_name}: SQ {res.sizing.sq:.2f}", file=sys.stderr)
     n = write_genotype_table(rows, args.output, args.ploidy)
     print(f"{n} rows -> {args.output}", file=sys.stderr)
 
@@ -131,6 +151,17 @@ def main(argv=None):
     p.add_argument("--panel", required=True)
     p.add_argument("--ploidy", type=int, default=2)
     p.add_argument("--min-height", type=float, default=50)
+    p.add_argument(
+        "--baseline",
+        default="peak_preserving",
+        choices=["peak_preserving", "rolling_min"],
+        help="baseline subtraction method (default: peak_preserving)",
+    )
+    p.add_argument(
+        "--no-1bp-rescue",
+        action="store_true",
+        help="disable project-wide 1-bp heterozygote vs. adenylation rescue",
+    )
     p.add_argument("-o", "--output", default="genotypes.txt")
     p.set_defaults(fn=cmd_analyse)
 

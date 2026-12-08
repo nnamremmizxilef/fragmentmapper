@@ -15,6 +15,8 @@ import numpy as np
 from scipy.ndimage import minimum_filter1d, uniform_filter1d
 from scipy.signal import find_peaks, peak_widths
 
+_trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
+
 SMOOTHING = {"none": 1, "light": 3, "heavy": 5}  # moving-average window (scans)
 BASELINE_METHODS = ["rolling_min", "peak_preserving"]
 CROSSTALK_MODES = ["enhanced", "simple"]
@@ -208,7 +210,7 @@ def find_trace_peaks(
     idx, w50 = idx[keep], w50[keep]
     plateau = props["plateau_sizes"][keep]
     _, _, l90, r90 = peak_widths(y, idx, rel_height=0.9)
-    area = np.array([np.trapezoid(y[int(a) : int(np.ceil(b)) + 1]) for a, b in zip(l90, r90)])
+    area = np.array([_trapz(y[int(a) : int(np.ceil(b)) + 1]) for a, b in zip(l90, r90)])
     sat = plateau >= 3
     sat_cnt = np.where(sat, plateau.astype(int), 0)
     if offscale is not None and len(offscale):

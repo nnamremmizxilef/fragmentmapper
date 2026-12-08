@@ -26,24 +26,39 @@ REVIEWED_BG = QColor("#F1F8F4")
 
 
 class EditSampleCellCommand(QUndoCommand):
-    """Undoable edit of a sample row's panel/standard/method/type/reviewed state (restoring sizing & status too)."""
+    """Undoable edit of a sample row's panel/standard/method/type/reviewed state (restoring sizing, status, & stale edits)."""
 
-    def __init__(self, model: "SamplesModel", pid: int, sid: int, old_state: dict, new_state: dict, text: str):
+    def __init__(
+        self,
+        model: "SamplesModel",
+        pid: int,
+        sid: int,
+        old_state: dict,
+        new_state: dict,
+        text: str,
+        *,
+        mark_stale: bool = False,
+        old_edited_calls: Optional[List[dict]] = None,
+    ):
         super().__init__(text)
         self.model = model
         self.pid = pid
         self.sid = sid
         self.old_state = dict(old_state)
         self.new_state = dict(new_state)
-
-    def _apply(self, state: dict):
-        self.model._apply_row_state(self.pid, self.sid, state)
+        self.mark_stale = bool(mark_stale)
+        self.old_edited_calls = list(old_edited_calls) if old_edited_calls else []
 
     def redo(self):
-        self._apply(self.new_state)
+        self.model._apply_row_state(self.pid, self.sid, self.new_state, mark_stale=self.mark_stale)
 
     def undo(self):
-        self._apply(self.old_state)
+        self.model._apply_row_state(
+            self.pid,
+            self.sid,
+            self.old_state,
+            restore_edited_calls=self.old_edited_calls if self.mark_stale else None,
+        )
 
 
 class EditGenotypeCommentCommand(QUndoCommand):
@@ -253,7 +268,15 @@ class SamplesModel(QAbstractTableModel):
             "manual": bool(r.get("manual")),
         }
 
-    def _apply_row_state(self, pid: int, sid: int, state: dict):
+    def _apply_row_state(
+        self,
+        pid: int,
+        sid: int,
+        state: dict,
+        *,
+        mark_stale: bool = False,
+        restore_edited_calls: Optional[List[dict]] = None,
+    ):
         db_fields = {
             "sample_type": state["sample_type"],
             "panel": state["panel"],
@@ -264,6 +287,10 @@ class SamplesModel(QAbstractTableModel):
             "sizing_json": state["sizing_json"],
         }
         self.ar.update_project_sample(pid, sid, **db_fields)
+        if mark_stale:
+            self.ar.mark_edited_calls_stale(pid, sid)
+        elif restore_edited_calls is not None:
+            self.ar.restore_edited_calls(pid, sid, restore_edited_calls)
         if self.pid == pid:
             for row_i, r in enumerate(self.rows):
                 if r["sample_id"] == sid:
@@ -306,17 +333,36 @@ class SamplesModel(QAbstractTableModel):
         old_state = self._row_snapshot(r)
         new_state = dict(old_state)
         new_state[key] = value_str
+        config_changed = key in ("panel", "size_standard", "method")
         if key == "size_standard":
             new_state["sizing_json"] = None
             new_state["sq"] = None
             new_state["manual"] = False
-        if key != "sample_type":
+        if config_changed:
             new_state["status"] = "new"
+            new_state["reviewed"] = 0
+        old_edited = self.ar.snapshot_edited_calls(self.pid, r["sample_id"]) if config_changed else []
         desc = f"set {key.replace('_', ' ')}"
         if self.undo_stack is not None:
-            self.undo_stack.push(EditSampleCellCommand(self, self.pid, r["sample_id"], old_state, new_state, desc))
+            self.undo_stack.push(
+                EditSampleCellCommand(
+                    self,
+                    self.pid,
+                    r["sample_id"],
+                    old_state,
+                    new_state,
+                    desc,
+                    mark_stale=config_changed and bool(old_edited),
+                    old_edited_calls=old_edited,
+                )
+            )
         else:
-            self._apply_row_state(self.pid, r["sample_id"], new_state)
+            self._apply_row_state(
+                self.pid,
+                r["sample_id"],
+                new_state,
+                mark_stale=config_changed and bool(old_edited),
+            )
         return True
 
     def set_reviewed_for_sid(self, sid: int, reviewed: bool):
@@ -450,8 +496,8 @@ class GenotypesModel(QAbstractTableModel):
         "Panel": "Panel defining this marker and its allele bins.",
         "Marker": "Locus / marker name (double-click row to jump straight to this marker in Samples Plot).",
         "Dye": "Fluorescent dye channel of this marker.",
-        "GQ": "Genotype Quality (0.00–1.00), penalized when quality flags (OB, LP, HB, XP, SP, PU, CC, CM, SQ, NC) are raised.",
-        "Flags": "Quality flags: OB=Off-Bin (?), LP=Low Peak, HB=Het Imbalance, XP=Extra Peak, SP=Saturated, PU=Pull-Up, CC=Neg Control Contamination, CM=Pos Control Mismatch, SQ=Sizing Quality, NC=No Call.",
+        "GQ": "Genotype Quality (0.00–1.00), penalized when quality flags (OB, LP, HB, XP, SP, PU, CC, CM, SQ, STALE, NC) are raised.",
+        "Flags": "Quality flags: OB=Off-Bin (?), LP=Low Peak, HB=Het Imbalance, XP=Extra Peak, SP=Saturated, PU=Pull-Up, CC=Neg Control Contamination, CM=Pos Control Mismatch, SQ=Sizing Quality, STALE=Manual Edit Predates Config Change, NC=No Call.",
         "Historical": "Previously imported reference genotype for concordance validation.",
         "Match": "Concordance between current call and imported Historical reference (Pass / Mismatch).",
         "Edited": "Indicates manually curated calls (preserved automatically during re-analysis).",
@@ -498,7 +544,7 @@ class GenotypesModel(QAbstractTableModel):
             return r["names"][i] if i < len(r["names"]) else ""
         if name.startswith("Size ") or name.startswith("Height "):
             i = int(name.split()[1]) - 1
-            al = r["al"] * 2 if len(r["al"]) == 1 else r["al"]
+            al = r["al"] * 2 if (len(r["al"]) == 1 and self.n == 2 and len(r["names"]) == 2) else r["al"]
             if i >= len(al):
                 return None
             return round(al[i]["size"], 2) if name.startswith("Size") else int(al[i]["height"])

@@ -156,6 +156,7 @@ if (!is.null(manifest$calib_studies)) {
     n_parsed <- length(res$inds)
     n_pass99 <- 0L
     n_pass95 <- 0L
+    n_pass_unified <- 0L
     st_loo <- numeric(0)
     loo_by_idx <- list()
     corrs <- numeric(0)
@@ -164,14 +165,17 @@ if (!is.null(manifest$calib_studies)) {
       da <- res$ladders[[nm]]
       if (is.list(da) && !is.null(da$corr) && is.finite(da$corr) &&
           !is.null(da$pos) && length(da$pos) == length(da$wei) &&
-          length(da$pos) >= 6 && all(diff(da$pos) > 0)) {
+          length(da$pos) >= 6 && all(diff(da$pos) > 0) && all(diff(da$wei) > 0)) {
         corrs <- c(corrs, da$corr)
         if (da$corr >= 0.95) n_pass95 <- n_pass95 + 1L
+        errs <- compute_fragman_loo(da$pos, da$wei)
+        med_e <- if (length(errs) > 0) median(errs) else NA_real_
+        if (is.finite(med_e) && med_e <= 1.0) {
+          n_pass_unified <- n_pass_unified + 1L
+        }
         if (da$corr >= 0.99) {
           n_pass99 <- n_pass99 + 1L
-          errs <- compute_fragman_loo(da$pos, da$wei)
-          if (length(errs) > 0) {
-            med_e <- median(errs)
+          if (is.finite(med_e)) {
             st_loo <- c(st_loo, med_e)
             all_loo <- c(all_loo, med_e)
             idx_i <- unname(key_to_idx[[nm]])
@@ -186,6 +190,7 @@ if (!is.null(manifest$calib_studies)) {
       n_parsed = n_parsed,
       n_pass_corr99 = n_pass99,
       n_pass_corr95 = n_pass95,
+      n_pass_unified = n_pass_unified,
       median_corr = if (length(corrs) > 0) round(median(corrs), 5) else 0.0,
       loo_median_bp = if (length(st_loo) > 0) round(median(st_loo), 4) else NULL,
       loo_p95_bp = if (length(st_loo) > 0) round(as.numeric(quantile(st_loo, 0.95)), 4) else NULL,
@@ -193,10 +198,39 @@ if (!is.null(manifest$calib_studies)) {
       wall_sec = round(res$elapsed, 2),
       traces_per_sec = round(length(files) / max(res$elapsed, 1e-6), 1)
     )
-    cat(sprintf("  [Fragman calib] %-28s | n=%3d | parsed=%3d | corr>=0.99:%3d | LOO=%.3f bp | %.1f/s\n",
-        slug, length(files), n_parsed, n_pass99,
+    cat(sprintf("  [Fragman calib] %-28s | n=%3d | parsed=%3d | corr>=0.99:%3d | unified:%3d | LOO=%.3f bp | %.1f/s\n",
+        slug, length(files), n_parsed, n_pass99, n_pass_unified,
         if (length(st_loo) > 0) median(st_loo) else NA_real_,
         length(files) / max(res$elapsed, 1e-6)))
+  }
+}
+
+# ---------------------------------------------------- 1B. Independent 50-trace ladder ground truth
+gt50_out <- list()
+if (!is.null(manifest$gt50_groups)) {
+  for (grp in manifest$gt50_groups) {
+    slug <- grp$study
+    files <- unlist(grp$files)
+    ids <- unlist(grp$ids)
+    n_ch <- as.integer(grp$n_channels)
+    l_ch <- as.integer(grp$ladder_channel)
+    l_sz <- as.numeric(unlist(grp$ladder_sizes))
+    res <- safe_store_and_calibrate(files, n_ch, l_sz, l_ch, ladd_thresh = 100)
+    for (i in seq_along(ids)) {
+      kn <- res$key_names[i]
+      da <- res$ladders[[kn]]
+      if (is.list(da) && !is.null(da$pos) && !is.null(da$wei) &&
+          length(da$pos) == length(da$wei) && length(da$pos) >= 4 &&
+          !is.null(da$corr) && is.finite(da$corr) && da$corr >= 0.95) {
+        gt50_out[[ids[i]]] <- list(
+          scans = as.numeric(da$pos),
+          sizes = as.numeric(da$wei),
+          corr = as.numeric(da$corr)
+        )
+      } else {
+        gt50_out[[ids[i]]] <- list(scans = numeric(0), sizes = numeric(0), corr = 0.0)
+      }
+    }
   }
 }
 
@@ -344,37 +378,22 @@ if (!is.null(manifest$pigs_job)) {
       }
     }
 
-    # For each marker, extract Fragman's own raw top-2 allele peaks per sample (for training-fold kit bin calibration)
-    raw_peaks_by_mk <- list()
-    for (mk_meta in grp$markers_meta) {
-      mname <- mk_meta$name
-      ch <- as.integer(mk_meta$channel)
-      lo <- as.numeric(mk_meta$min_bp)
-      hi <- as.numeric(mk_meta$max_bp)
+    # For each marker channel, extract Fragman's own raw calibrated peaks per sample (bounds applied per-fold from train_pigs only)
+    raw_peaks_by_ch <- list()
+    for (ch_i in 1:3) {
+      ch_key <- as.character(ch_i)
       pk_map <- list()
       for (nm in names(res$inds)) {
         mod <- models_by_key[[nm]]
         if (is.null(mod)) next
-        pks <- big.peaks.col(res$inds[[nm]][, ch], tre = 120)
+        pks <- big.peaks.col(res$inds[[nm]][, ch_i], tre = 120)
         if (length(pks$pos) == 0) next
         bps <- as.numeric(predict(mod, newdata = data.frame(pos = pks$pos)))
-        inw <- which(is.finite(bps) & bps >= lo & bps <= hi)
-        if (length(inw) == 0) next
-        # Keep top peaks separated by >1.5 bp and >= 25% of tallest (simple stutter-clean training peaks)
-        ord <- inw[order(pks$hei[inw], decreasing = TRUE)]
-        hmax <- pks$hei[ord[1]]
-        kept <- numeric(0)
-        for (idx_p in ord) {
-          if (pks$hei[idx_p] < 0.25 * hmax) break
-          bp_v <- bps[idx_p]
-          if (length(kept) == 0 || all(abs(kept - bp_v) >= 1.5)) {
-            kept <- c(kept, bp_v)
-            if (length(kept) >= 2L) break
-          }
-        }
-        pk_map[[unname(key_to_pig[[nm]])]] <- sort(kept)
+        ok_bp <- which(is.finite(bps) & bps >= 50 & bps <= 450)
+        if (length(ok_bp) == 0) next
+        pk_map[[unname(key_to_pig[[nm]])]] <- list(bp = bps[ok_bp], hei = pks$hei[ok_bp])
       }
-      raw_peaks_by_mk[[mname]] <- pk_map
+      raw_peaks_by_ch[[ch_key]] <- pk_map
     }
 
     # Strict 5-fold CV: calibrate Fragman's OWN empirical kit bins on 4 training folds, score held-out fold blindly!
@@ -389,17 +408,43 @@ if (!is.null(manifest$pigs_job)) {
       for (mk_meta in grp$markers_meta) {
         mname <- mk_meta$name
         ch <- as.integer(mk_meta$channel)
-        als_int <- as.integer(unlist(mk_meta$alleles))
-        pk_map <- raw_peaks_by_mk[[mname]]
+        pk_ch <- raw_peaks_by_ch[[as.character(ch)]]
 
-        # Build Fragman's own training-fold empirical kit bins
+        # Strictly leak-free: build allele catalogue, search window, AND empirical bin centers ONLY from train_pigs!
+        train_als_set <- integer(0)
+        for (pid in train_pigs) {
+          tr_row <- truth_map[[pid]]
+          if (is.null(tr_row) || is.null(tr_row[[mname]])) next
+          tp <- sort(as.integer(unlist(tr_row[[mname]])))
+          train_als_set <- c(train_als_set, tp[1], tp[2])
+        }
+        als_int <- sort(unique(train_als_set))
+        if (length(als_int) == 0) next
+        lo_tr <- min(als_int) - 8.0
+        hi_tr <- max(als_int) + 8.0
+
         obs_by_al <- list()
         for (pid in train_pigs) {
           tr_row <- truth_map[[pid]]
           if (is.null(tr_row) || is.null(tr_row[[mname]])) next
           tp <- sort(as.integer(unlist(tr_row[[mname]])))
-          csz <- pk_map[[pid]]
-          if (is.null(csz) || length(csz) == 0) next
+          pobj <- pk_ch[[pid]]
+          if (is.null(pobj)) next
+          inw <- which(pobj$bp >= lo_tr & pobj$bp <= hi_tr)
+          if (length(inw) == 0) next
+          ord <- inw[order(pobj$hei[inw], decreasing = TRUE)]
+          hmax <- pobj$hei[ord[1]]
+          kept <- numeric(0)
+          for (idx_p in ord) {
+            if (pobj$hei[idx_p] < 0.25 * hmax) break
+            bp_v <- pobj$bp[idx_p]
+            if (length(kept) == 0 || all(abs(kept - bp_v) >= 1.5)) {
+              kept <- c(kept, bp_v)
+              if (length(kept) >= 2L) break
+            }
+          }
+          csz <- sort(kept)
+          if (length(csz) == 0) next
           if (tp[1] == tp[2] && length(csz) == 1L) {
             ak <- as.character(tp[1])
             obs_by_al[[ak]] <- c(obs_by_al[[ak]], csz[1])
@@ -490,6 +535,7 @@ out_obj <- list(
     iqr_bp = if (length(all_loo) > 0) round(as.numeric(IQR(all_loo)), 4) else NULL,
     p95_bp = if (length(all_loo) > 0) round(as.numeric(quantile(all_loo, 0.95)), 4) else NULL
   ),
+  gt50_ladders = gt50_out,
   turtles = turtles_out,
   pigs = pigs_out
 )

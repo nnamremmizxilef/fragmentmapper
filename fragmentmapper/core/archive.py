@@ -22,8 +22,8 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .abif import ABIFError, AbifFile
-from .analysis import AnalysisMethod, MarkerCall, builtin_methods
-from .panels import Panel
+from .analysis import FLAG_WEIGHTS, AnalysisMethod, MarkerCall, builtin_methods
+from .panels import Panel, validate_dye
 from .sizing import BUILTIN_SIZE_STANDARDS, SizingResult
 
 # Rollback journal (not WAL): WAL does not work on network filesystems, and
@@ -54,14 +54,14 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS project_samples (
     project_id INTEGER, sample_id INTEGER, sample_type TEXT DEFAULT 'Sample',
     panel TEXT, size_standard TEXT, method TEXT, status TEXT DEFAULT 'new',
-    sizing_json TEXT, reviewed INTEGER DEFAULT 0,
+    sizing_json TEXT, reviewed INTEGER DEFAULT 0, config_hash TEXT DEFAULT '',
     PRIMARY KEY (project_id, sample_id)
 );
 CREATE INDEX IF NOT EXISTS ix_project_samples_sample ON project_samples(sample_id);
 CREATE TABLE IF NOT EXISTS calls (
     project_id INTEGER, sample_id INTEGER, marker TEXT, panel TEXT, dye TEXT,
     alleles TEXT, gq REAL, flags TEXT, edited INTEGER DEFAULT 0, comment TEXT DEFAULT '',
-    call_json TEXT, PRIMARY KEY (project_id, sample_id, marker)
+    call_json TEXT, config_hash TEXT DEFAULT '', PRIMARY KEY (project_id, sample_id, marker)
 );
 CREATE INDEX IF NOT EXISTS ix_calls_marker ON calls(marker, alleles);
 CREATE INDEX IF NOT EXISTS ix_calls_sample ON calls(sample_id);
@@ -95,22 +95,31 @@ def _now() -> str:
 
 
 class TraceCache:
-    """Small LRU cache of decoded traces keyed by file path."""
+    """Small LRU cache of decoded traces keyed by (abspath, mtime_ns, size)."""
 
     def __init__(self, capacity: int = 256):
         self.capacity = capacity
-        self._d: "OrderedDict[str, Tuple[np.ndarray, np.ndarray]]" = OrderedDict()
+        self._d: "OrderedDict[Tuple[str, int, int], Tuple[np.ndarray, np.ndarray]]" = OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, path: str):
+    def clear(self) -> None:
         with self._lock:
-            if path in self._d:
-                self._d.move_to_end(path)
-                return self._d[path]
-        f = AbifFile(path)
+            self._d.clear()
+
+    def get(self, path: str):
+        ap = os.path.abspath(path)
+        st = os.stat(ap)
+        key = (ap, st.st_mtime_ns, st.st_size)
+        with self._lock:
+            if key in self._d:
+                self._d.move_to_end(key)
+                return self._d[key]
+        f = AbifFile(ap)
         val = (f.traces(), f.offscale_scans())
         with self._lock:
-            self._d[path] = val
+            for old_k in [k for k in self._d if k[0] == ap and k != key]:
+                self._d.pop(old_k, None)
+            self._d[key] = val
             while len(self._d) > self.capacity:
                 self._d.popitem(last=False)
         return val
@@ -145,6 +154,13 @@ class Archive:
         if "reviewed" not in ps_cols:
             with self.con:
                 self.con.execute("ALTER TABLE project_samples ADD COLUMN reviewed INTEGER DEFAULT 0")
+        if "config_hash" not in ps_cols:
+            with self.con:
+                self.con.execute("ALTER TABLE project_samples ADD COLUMN config_hash TEXT DEFAULT ''")
+        c_cols = {r[1] for r in self.con.execute("PRAGMA table_info(calls)")}
+        if "config_hash" not in c_cols:
+            with self.con:
+                self.con.execute("ALTER TABLE calls ADD COLUMN config_hash TEXT DEFAULT ''")
 
     @property
     def con(self) -> sqlite3.Connection:
@@ -378,6 +394,7 @@ class Archive:
         }
 
     def save_size_standard(self, name: str, sizes: List[float], dye: str = "orange") -> None:
+        validate_dye(dye)
         with self.con:
             self.con.execute(
                 "INSERT OR REPLACE INTO size_standards VALUES (?,?,?)",
@@ -653,11 +670,17 @@ class Archive:
                 for t_name, cols in (
                     (
                         "project_samples",
-                        ("project_id", "sample_id", "sample_type", "panel", "size_standard", "method", "status", "sizing_json", "reviewed"),
+                        (
+                            "project_id", "sample_id", "sample_type", "panel", "size_standard",
+                            "method", "status", "sizing_json", "reviewed", "config_hash",
+                        ),
                     ),
                     (
                         "calls",
-                        ("project_id", "sample_id", "marker", "panel", "dye", "alleles", "gq", "flags", "edited", "comment", "call_json"),
+                        (
+                            "project_id", "sample_id", "marker", "panel", "dye", "alleles",
+                            "gq", "flags", "edited", "comment", "call_json", "config_hash",
+                        ),
                     ),
                     (
                         "edits",
@@ -674,7 +697,7 @@ class Archive:
                     for row in pdata.get(t_name, []):
                         self.con.execute(
                             f"INSERT OR REPLACE INTO {t_name} ({col_sql}) VALUES ({ph})",
-                            tuple(row.get(c) for c in cols),
+                            tuple(row.get(c, "" if c == "config_hash" else None) for c in cols),
                         )
 
             snap_pids = {int(pm["id"]) for pm in snap.get("projects_meta", [])}
@@ -754,7 +777,7 @@ class Archive:
         }
 
     def relink_project_folder(self, pid: int, new_dir: str) -> dict:
-        """Relink moved/remounted .fsa/.hid files for project *pid* by filename without losing scoring."""
+        """Relink moved/remounted .fsa/.hid files for project *pid* verifying SHA-1 integrity."""
         by_name: Dict[str, List[str]] = {}
         for root, _, files in os.walk(new_dir):
             for fn in files:
@@ -765,7 +788,7 @@ class Archive:
             "JOIN samples s ON s.id = ps.sample_id WHERE ps.project_id=?",
             (pid,),
         ).fetchall()
-        matched = unchanged = missing = 0
+        matched = unchanged = missing = checksum_mismatch = 0
         with self.con:
             for r in rows:
                 cands = by_name.get(str(r["file_name"]).lower(), [])
@@ -775,21 +798,32 @@ class Archive:
                     else:
                         missing += 1
                     continue
-                chosen = cands[0]
-                if len(cands) > 1 and r["sha1"]:
+                expected_sha = str(r["sha1"] or "").strip().lower()
+                chosen: Optional[str] = None
+                if expected_sha:
                     for cp in cands:
                         try:
-                            if AbifFile(cp).header().sha1 == r["sha1"]:
+                            if self._file_sha1(cp).lower() == expected_sha:
                                 chosen = cp
                                 break
                         except Exception:
                             pass
+                    if chosen is None:
+                        checksum_mismatch += 1
+                        continue
+                else:
+                    chosen = cands[0]
                 if os.path.abspath(chosen) == os.path.abspath(str(r["path"])):
                     unchanged += 1
                 else:
                     self.con.execute("UPDATE samples SET path=? WHERE id=?", (chosen, int(r["id"])))
                     matched += 1
-        return {"matched": matched, "unchanged": unchanged, "missing": missing}
+        return {
+            "matched": matched,
+            "unchanged": unchanged,
+            "missing": missing,
+            "checksum_mismatch": checksum_mismatch,
+        }
 
     @staticmethod
     def _file_sha1(path: str) -> str:
@@ -934,7 +968,10 @@ class Archive:
         ).fetchall()
 
     def update_project_sample(self, pid: int, sid: int, **fields) -> None:
-        allowed = {"sample_type", "panel", "size_standard", "method", "status", "sizing_json", "reviewed"}
+        allowed = {
+            "sample_type", "panel", "size_standard", "method",
+            "status", "sizing_json", "reviewed", "config_hash",
+        }
         sets = {k: v for k, v in fields.items() if k in allowed}
         if not sets:
             return
@@ -945,6 +982,55 @@ class Archive:
                 (*sets.values(), pid, sid),
             )
 
+    def sample_config_hash(
+        self,
+        pid: int,
+        panel_name: str = "",
+        std_name: str = "",
+        method_name: str = "",
+    ) -> str:
+        """Stable hash of the active analysis configuration (panel, bins, standard, method, offsets)."""
+        p_row = self.con.execute("SELECT json FROM panels WHERE name=?", (panel_name,)).fetchone()
+        s_row = self.con.execute("SELECT dye, sizes FROM size_standards WHERE name=?", (std_name,)).fetchone()
+        m_row = self.con.execute("SELECT json FROM methods WHERE name=?", (method_name,)).fetchone()
+        payload = {
+            "panel": panel_name,
+            "panel_json": p_row["json"] if p_row else "",
+            "std": std_name,
+            "std_dye": s_row["dye"] if s_row else "",
+            "std_sizes": s_row["sizes"] if s_row else "",
+            "method": method_name,
+            "method_json": m_row["json"] if m_row else "",
+            "offsets": sorted(self.project_marker_offsets(pid).items()),
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()[:16]
+
+    def sample_ploidy(self, pid: int, sid: int) -> int:
+        r = self.con.execute(
+            "SELECT method FROM project_samples WHERE project_id=? AND sample_id=?",
+            (pid, sid),
+        ).fetchone()
+        if r and r["method"]:
+            mr = self.con.execute("SELECT json FROM methods WHERE name=?", (r["method"],)).fetchone()
+            if mr and mr["json"]:
+                try:
+                    return max(1, int(AnalysisMethod.from_json(mr["json"]).ploidy))
+                except Exception:
+                    pass
+        return 2
+
+    def _current_sample_config_hash(self, pid: int, sid: int) -> str:
+        r = self.con.execute(
+            "SELECT panel, size_standard, method FROM project_samples WHERE project_id=? AND sample_id=?",
+            (pid, sid),
+        ).fetchone()
+        if not r:
+            return ""
+        return self.sample_config_hash(
+            pid, r["panel"] or "", r["size_standard"] or "", r["method"] or ""
+        )
+
     def sizing(self, pid: int, sid: int) -> Optional[SizingResult]:
         r = self.con.execute(
             "SELECT sizing_json FROM project_samples WHERE project_id=? AND sample_id=?",
@@ -953,6 +1039,10 @@ class Archive:
         return SizingResult.from_dict(json.loads(r[0])) if r and r[0] else None
 
     # --------------------------------------------------------------- calls
+    @staticmethod
+    def _recompute_gq(flags: Sequence[str]) -> float:
+        return round(max(0.0, 1.0 - sum(FLAG_WEIGHTS.get(f, 0.25) for f in flags)), 2)
+
     def save_calls(
         self,
         pid: int,
@@ -960,38 +1050,134 @@ class Archive:
         panel: str,
         calls: Dict[str, MarkerCall],
         keep_edited: bool = True,
+        ploidy: Optional[int] = None,
+        config_hash: str = "",
     ) -> None:
+        eff_ploidy = self.sample_ploidy(pid, sid) if ploidy is None else max(1, int(ploidy))
         with self.con:
             edited = set()
             if keep_edited:
-                edited = {
-                    r[0]
-                    for r in self.con.execute(
-                        "SELECT marker FROM calls WHERE project_id=? AND sample_id=? AND edited=1",
-                        (pid, sid),
+                for er in self.con.execute(
+                    "SELECT marker, panel, config_hash, call_json FROM calls "
+                    "WHERE project_id=? AND sample_id=? AND edited=1",
+                    (pid, sid),
+                ).fetchall():
+                    mk = str(er["marker"])
+                    edited.add(mk)
+                    old_hash = str(er["config_hash"] or "")
+                    old_panel = str(er["panel"] or "")
+                    stale_changed = (
+                        (bool(config_hash) and bool(old_hash) and old_hash != config_hash)
+                        or (bool(panel) and bool(old_panel) and old_panel != panel)
                     )
-                }
-            self.con.execute("DELETE FROM calls WHERE project_id=? AND sample_id=? AND edited=0", (pid, sid))
+                    if stale_changed and er["call_json"]:
+                        mc = MarkerCall.from_dict(json.loads(er["call_json"]))
+                        if "STALE" not in mc.flags:
+                            mc.flags.append("STALE")
+                            mc.gq = self._recompute_gq(mc.flags)
+                            self._write_call(
+                                pid, sid, old_panel or panel, mc,
+                                ploidy=eff_ploidy, config_hash=old_hash,
+                            )
+                self.con.execute("DELETE FROM calls WHERE project_id=? AND sample_id=? AND edited=0", (pid, sid))
+            else:
+                self.con.execute("DELETE FROM calls WHERE project_id=? AND sample_id=?", (pid, sid))
             for m, c in calls.items():
                 if m in edited:
                     continue
-                self._write_call(pid, sid, panel, c)
+                self._write_call(pid, sid, panel, c, ploidy=eff_ploidy, config_hash=config_hash)
 
-    def _write_call(self, pid, sid, panel, c: MarkerCall):
+    def snapshot_edited_calls(self, pid: int, sid: int) -> List[dict]:
+        return [
+            dict(r)
+            for r in self.con.execute(
+                "SELECT * FROM calls WHERE project_id=? AND sample_id=? AND edited=1",
+                (pid, sid),
+            ).fetchall()
+        ]
+
+    def mark_edited_calls_stale(self, pid: int, sid: int) -> int:
+        """Mark all manually edited calls on *(pid, sid)* with the STALE flag."""
+        rows = self.con.execute(
+            "SELECT marker, panel, config_hash, call_json FROM calls "
+            "WHERE project_id=? AND sample_id=? AND edited=1",
+            (pid, sid),
+        ).fetchall()
+        if not rows:
+            return 0
+        ploidy = self.sample_ploidy(pid, sid)
+        n = 0
+        with self.con:
+            for r in rows:
+                if not r["call_json"]:
+                    continue
+                mc = MarkerCall.from_dict(json.loads(r["call_json"]))
+                if "STALE" not in mc.flags:
+                    mc.flags.append("STALE")
+                    mc.gq = self._recompute_gq(mc.flags)
+                    self._write_call(
+                        pid, sid, str(r["panel"] or ""), mc,
+                        ploidy=ploidy, config_hash=str(r["config_hash"] or ""),
+                    )
+                    n += 1
+        return n
+
+    def restore_edited_calls(self, pid: int, sid: int, rows: Sequence[dict]) -> None:
+        """Restore exact snapshotted edited calls (used by Undo/Redo)."""
+        cols = (
+            "project_id", "sample_id", "marker", "panel", "dye", "alleles",
+            "gq", "flags", "edited", "comment", "call_json", "config_hash",
+        )
+        ph = ",".join("?" for _ in cols)
+        col_sql = ",".join(cols)
+        with self.con:
+            for r in rows:
+                self.con.execute(
+                    f"INSERT OR REPLACE INTO calls ({col_sql}) VALUES ({ph})",
+                    tuple(r.get(c, "" if c == "config_hash" else None) for c in cols),
+                )
+
+    def count_stale_calls(self, pid: int, sids: Optional[Sequence[int]] = None) -> int:
+        if sids:
+            ph = ",".join("?" for _ in sids)
+            r = self.con.execute(
+                f"SELECT COUNT(*) FROM calls WHERE project_id=? AND sample_id IN ({ph}) "
+                "AND (' ' || flags || ' ') LIKE '% STALE %'",
+                (pid, *sids),
+            ).fetchone()
+        else:
+            r = self.con.execute(
+                "SELECT COUNT(*) FROM calls WHERE project_id=? AND (' ' || flags || ' ') LIKE '% STALE %'",
+                (pid,),
+            ).fetchone()
+        return int(r[0]) if r else 0
+
+    def _write_call(
+        self,
+        pid,
+        sid,
+        panel,
+        c: MarkerCall,
+        ploidy: int = 2,
+        config_hash: str = "",
+    ):
         self.con.execute(
-            "INSERT OR REPLACE INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO calls "
+            "(project_id, sample_id, marker, panel, dye, alleles, gq, flags, edited, comment, call_json, config_hash) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pid,
                 sid,
                 c.marker,
                 panel,
                 c.dye,
-                "/".join(c.allele_names()),
+                "/".join(c.allele_names(ploidy=ploidy)),
                 c.gq,
                 " ".join(c.flags),
                 int(c.edited),
                 c.comment,
                 json.dumps(c.to_dict()),
+                config_hash,
             ),
         )
 
@@ -1002,12 +1188,26 @@ class Archive:
         ).fetchone()
         return MarkerCall.from_dict(json.loads(r[0])) if r else None
 
-    def edit_call(self, pid: int, sid: int, panel: str, new: MarkerCall, action: str) -> None:
+    def edit_call(
+        self,
+        pid: int,
+        sid: int,
+        panel: str,
+        new: MarkerCall,
+        action: str,
+        ploidy: Optional[int] = None,
+        config_hash: Optional[str] = None,
+    ) -> None:
         """Store a manual edit and append to the audit trail."""
+        eff_ploidy = self.sample_ploidy(pid, sid) if ploidy is None else max(1, int(ploidy))
+        eff_hash = self._current_sample_config_hash(pid, sid) if config_hash is None else config_hash
         old = self.get_call(pid, sid, new.marker)
         new.edited = True
+        if "STALE" in new.flags:
+            new.flags = [f for f in new.flags if f != "STALE"]
+            new.gq = self._recompute_gq(new.flags)
         with self.con:
-            self._write_call(pid, sid, panel, new)
+            self._write_call(pid, sid, panel, new, ploidy=eff_ploidy, config_hash=eff_hash)
             self.con.execute(
                 "INSERT INTO edits (ts, user, project_id, sample_id, marker, action, before, after) "
                 "VALUES (?,?,?,?,?,?,?,?)",
@@ -1018,8 +1218,8 @@ class Archive:
                     sid,
                     new.marker,
                     action,
-                    "/".join(old.allele_names()) if old else "",
-                    "/".join(new.allele_names()),
+                    "/".join(old.allele_names(ploidy=eff_ploidy)) if old else "",
+                    "/".join(new.allele_names(ploidy=eff_ploidy)),
                 ),
             )
         self.touch(pid)
@@ -1032,7 +1232,11 @@ class Archive:
         call: Optional[MarkerCall],
         marker: str,
         action: str = "undo",
+        ploidy: Optional[int] = None,
+        config_hash: Optional[str] = None,
     ) -> None:
+        eff_ploidy = self.sample_ploidy(pid, sid) if ploidy is None else max(1, int(ploidy))
+        eff_hash = self._current_sample_config_hash(pid, sid) if config_hash is None else config_hash
         cur = self.get_call(pid, sid, marker)
         with self.con:
             if call is None:
@@ -1041,7 +1245,7 @@ class Archive:
                     (pid, sid, marker),
                 )
             else:
-                self._write_call(pid, sid, panel, call)
+                self._write_call(pid, sid, panel, call, ploidy=eff_ploidy, config_hash=eff_hash)
             self.con.execute(
                 "INSERT INTO edits (ts, user, project_id, sample_id, marker, action, before, after) "
                 "VALUES (?,?,?,?,?,?,?,?)",
@@ -1052,8 +1256,8 @@ class Archive:
                     sid,
                     marker,
                     action,
-                    "/".join(cur.allele_names()) if cur else "",
-                    "/".join(call.allele_names()) if call else "",
+                    "/".join(cur.allele_names(ploidy=eff_ploidy)) if cur else "",
+                    "/".join(call.allele_names(ploidy=eff_ploidy)) if call else "",
                 ),
             )
 

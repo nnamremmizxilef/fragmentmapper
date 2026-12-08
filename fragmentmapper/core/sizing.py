@@ -63,10 +63,25 @@ class SizingResult:
     unmatched_sizes: List[float] = field(default_factory=list)
     candidate_scans: np.ndarray = field(default_factory=lambda: np.zeros(0))
     sq_override: bool = False
+    monotonic: bool = True
 
     @property
     def ok(self) -> bool:
-        return len(self.ladder_scans) >= 4
+        return len(self.ladder_scans) >= 4 and bool(self.monotonic)
+
+    @property
+    def cal_min_bp(self) -> float:
+        return float(np.min(self.ladder_sizes)) if len(self.ladder_sizes) > 0 else float("nan")
+
+    @property
+    def cal_max_bp(self) -> float:
+        return float(np.max(self.ladder_sizes)) if len(self.ladder_sizes) > 0 else float("nan")
+
+    @property
+    def completeness(self) -> float:
+        n_matched = len(self.ladder_sizes)
+        n_expected = n_matched + len(self.unmatched_sizes)
+        return float(n_matched / n_expected) if n_expected > 0 else 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -77,6 +92,7 @@ class SizingResult:
             "manual": self.manual,
             "unmatched_sizes": [float(x) for x in self.unmatched_sizes],
             "sq_override": bool(self.sq_override),
+            "monotonic": bool(self.monotonic),
         }
 
     @classmethod
@@ -89,6 +105,7 @@ class SizingResult:
             d.get("manual", False),
             d.get("unmatched_sizes", []),
             sq_override=bool(d.get("sq_override", False)),
+            monotonic=bool(d.get("monotonic", True)),
         )
 
     def calibrator(self) -> "Calibrator":
@@ -146,6 +163,17 @@ class Calibrator:
             self._poly = np.polyfit(self.x, self.y, 2 if method == "poly2" else 3)
         else:
             raise ValueError(f"unknown sizing method {method}")
+        self.monotonic = bool(
+            np.all(np.diff(self.x) > 0) and np.all(np.diff(self.y) > 0) and self.is_monotonic()
+        )
+
+    def is_monotonic(self, n_grid: int = 1000) -> bool:
+        """Verify strict monotonicity across the full calibrated domain [x[0], x[-1]]."""
+        if len(self.x) < 2 or self.x[-1] <= self.x[0]:
+            return False
+        grid = np.linspace(self.x[0], self.x[-1], max(16, int(n_grid)))
+        vals = self.size(grid)
+        return bool(np.all(np.isfinite(vals)) and np.all(np.diff(vals) > 0))
 
     @staticmethod
     def _eval(curve, m):
@@ -196,16 +224,23 @@ class Calibrator:
 
 
 def sizing_quality(scans: np.ndarray, sizes: np.ndarray, ladder: Sequence[float]) -> float:
-    """Sizing quality on a 0..1 scale (coverage * polynomial-fit smoothness)."""
+    """Sizing quality on a 0..1 scale combining full ladder completeness, interior continuity, and smoothness."""
     n = len(scans)
     if n < 6:
         return 0.0
+    order = np.argsort(scans)
+    x = np.asarray(scans, float)[order]
+    s = np.asarray(sizes, float)[order]
+    if np.any(np.diff(x) <= 0) or np.any(np.diff(s) <= 0):
+        return 0.0
     lad = np.asarray(sorted(ladder), float)
-    inside = lad[(lad >= sizes.min()) & (lad <= sizes.max())]
-    coverage = n / max(len(inside), n)
-    r = np.polyval(np.polyfit(scans, sizes, 4), scans) - sizes
+    full_cov = min(n, len(lad)) / max(len(lad), 1)
+    inside = lad[(lad >= s.min()) & (lad <= s.max())]
+    interior_cov = n / max(len(inside), n)
+    coverage = full_cov * (0.75 + 0.25 * interior_cov)
+    r = np.polyval(np.polyfit(x, s, 4), x) - s
     fit = float(np.clip(1.0 - max(0.0, np.median(np.abs(r)) - 0.5) / 1.0, 0.0, 1.0))
-    return float(coverage * fit)
+    return float(np.clip(coverage * fit, 0.0, 1.0))
 
 
 def refine_match(xm: np.ndarray, sm: np.ndarray, peaks_x: np.ndarray, ladder: Sequence[float],
@@ -384,8 +419,14 @@ def size_sample(traces: np.ndarray, std_channel: int, sizes: Sequence[float],
         ms, sz = refine_match(ms, sz, all_peaks, sizes)
     res = SizingResult(ms, sz, method, candidate_scans=all_peaks)
     res.unmatched_sizes = [v for v in sizes if v not in set(sz.tolist())]
-    if res.ok:
-        res.sq = sizing_quality(ms, sz, sizes)
+    if len(ms) >= 4:
+        try:
+            cal = res.calibrator()
+            res.monotonic = cal.monotonic
+        except Exception:
+            res.monotonic = False
+        if res.ok:
+            res.sq = sizing_quality(ms, sz, sizes)
     return res
 
 
@@ -396,6 +437,12 @@ def resize_manual(scans: Sequence[float], sizes: Sequence[float], ladder: Sequen
     x, s = np.asarray(scans, float)[order], np.asarray(sizes, float)[order]
     res = SizingResult(x, s, method, manual=True)
     res.unmatched_sizes = [v for v in ladder if v not in set(s.tolist())]
-    if res.ok:
-        res.sq = sizing_quality(x, s, ladder)
+    if len(x) >= 4:
+        try:
+            cal = res.calibrator()
+            res.monotonic = cal.monotonic
+        except Exception:
+            res.monotonic = False
+        if res.ok:
+            res.sq = sizing_quality(x, s, ladder)
     return res

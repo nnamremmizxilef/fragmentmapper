@@ -652,3 +652,159 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     upd_dlg.close()
 
     win.close()
+
+
+def test_v030_tabbed_workspace_and_ui_fixes(tmp_path, qapp):
+    """Verify Priority 3 tabbed workspace (open, pop-out, dock, close), Sample Inspector button,
+    Export Studio presets/swatch/NA binary, SizeMatch QToolButton arrows, PlotWindow multi-dye bins,
+    and automatic reviewed reset + STALE flagging on config change."""
+    from PySide6.QtWidgets import QTabBar, QToolButton
+    from fragmentmapper.gui.main_window import DetachedToolWindow, ToolTabPage
+
+    ar = Archive(str(tmp_path / "v030_gui.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+
+    win = MainWindow(ar)
+    win._apply_preferences(UiPreferences(tool_open_mode="Tabs in Main Window"), save=False, retheme_app=False)
+    win.open_project(pid)
+    qapp.processEvents()
+
+    # 1. Permanent tabs 0 (Samples) and 1 (Genotypes) have no close buttons and ignore close requests
+    assert win.tabs.count() == 2
+    assert win.tabs.tabBar().tabButton(0, QTabBar.RightSide) is None
+    assert win.tabs.tabBar().tabButton(1, QTabBar.RightSide) is None
+    win._on_tab_close_requested(0)
+    win._on_tab_close_requested(1)
+    assert win.tabs.count() == 2
+
+    # 2. Sample Inspector is a top-level toolbar action and opens as a closable tab
+    assert hasattr(win, "a_inspector")
+    assert win.a_inspector in win.main_tb.actions()
+    win.inspect_selected_sample()
+    qapp.processEvents()
+    assert win.tabs.count() == 3
+    insp_page = win.tabs.currentWidget()
+    assert isinstance(insp_page, ToolTabPage)
+    assert isinstance(insp_page.tool_widget, SampleInspectorDialog)
+
+    # 3. PlotWindow, SizeMatchEditor, LibraryManager, ArchiveBrowser, ExportStudio all open as tabs
+    win.plot_selected()
+    qapp.processEvents()
+    assert win.tabs.count() == 4
+    pw_page = win.tabs.currentWidget()
+    assert isinstance(pw_page, ToolTabPage) and isinstance(pw_page.tool_widget, PlotWindow)
+    pw = pw_page.tool_widget
+    assert pw in win.plot_windows
+
+    # PlotWindow zoomed-out multi-dye bins rendering check (never disappears when span > 145)
+    ov = pw.panes[0].overlay
+    assert ov is not None
+    ov.show_bins = True
+    ov.n_vis_dyes = 4
+    ov._rect = QRectF(50.0, 0.0, 400.0, 2000.0)
+    img_bins = QImage(300, 120, QImage.Format_ARGB32_Premultiplied)
+    img_bins.fill(Qt.white)
+    painter = QPainter(img_bins)
+    painter.scale(300.0 / 400.0, 120.0 / 2000.0)
+    painter.translate(-50.0, 0.0)
+    ov.paint(painter)
+    painter.end()
+    # Image must no longer be pure solid white (tinted bin bands painted!)
+    raw_bytes = img_bins.constBits().tobytes()
+    assert any(b != 255 for b in raw_bytes)
+
+    # 4. Pop Out live tab -> DetachedToolWindow -> Dock back as tab (preserving exact widget instance!)
+    detached = win._pop_out_tab_page(pw_page)
+    qapp.processEvents()
+    assert isinstance(detached, DetachedToolWindow)
+    assert detached.tool_widget is pw
+    assert win.tabs.count() == 3
+    assert pw in win.plot_windows
+
+    re_docked = win._dock_tool_window(detached)
+    qapp.processEvents()
+    assert isinstance(re_docked, ToolTabPage)
+    assert re_docked.tool_widget is pw
+    assert win.tabs.count() == 4
+    assert win.tabs.currentWidget() is re_docked
+
+    # 5. Open Size Match Editor, Panel Manager, Archive Browser, Export Studio as tabs
+    win.size_match()
+    qapp.processEvents()
+    sm_page = win.tabs.currentWidget()
+    assert isinstance(sm_page.tool_widget, SizeMatchEditor)
+    sm = sm_page.tool_widget
+    assert isinstance(sm.btn_zoom_back, QToolButton) and isinstance(sm.btn_zoom_fwd, QToolButton)
+    assert sm.btn_zoom_back.width() == 28 and sm.btn_zoom_back.height() == 26
+
+    win.library(1)
+    qapp.processEvents()
+    lib_page = win.tabs.currentWidget()
+    assert isinstance(lib_page.tool_widget, LibraryManager)
+    assert lib_page.tool_widget.tabs.currentIndex() == 1
+    # Re-opening Panel Manager on tab 2 switches existing tab instead of duplicating
+    n_tabs_before = win.tabs.count()
+    win.library(2)
+    qapp.processEvents()
+    assert win.tabs.count() == n_tabs_before
+    assert lib_page.tool_widget.tabs.currentIndex() == 2
+
+    win.archive_browser()
+    qapp.processEvents()
+    assert isinstance(win.tabs.currentWidget().tool_widget, ArchiveBrowser)
+
+    win.open_export_studio(0)
+    qapp.processEvents()
+    es = win.tabs.currentWidget().tool_widget
+    assert isinstance(es, ExportStudioDialog)
+    # Export Studio layout presets, visible yellow swatch, and separate Output Format row
+    assert es.layout_preset_cb.count() == 5
+    es.layout_preset_cb.setCurrentText("Publication Figure (Journal Double-Col, 2 stacked, 600 DPI, PDF)")
+    qapp.processEvents()
+    assert es.panes_cb.currentData() == 2
+    assert es.dpi_cb.currentData() == 600
+    assert "PDF" in es.plot_fmt_cb.currentText()
+    assert es.colours["yellow"].upper() == "#D99B00"
+    es.tbl_shape_cb.setCurrentIndex(2)  # Binary 0/1 auto-selects NA missing code
+    qapp.processEvents()
+    assert es.tbl_missing_cb.currentText() == "NA"
+
+    # 6. Closing a tool tab removes it and cleans up plot_windows
+    pw_idx = win.tabs.indexOf(re_docked)
+    win._on_tab_close_requested(pw_idx)
+    qapp.processEvents()
+    assert pw not in win.plot_windows
+
+    # 7. Separate Windows mode opens tools directly as DetachedToolWindow
+    win._apply_preferences(UiPreferences(tool_open_mode="Separate Windows"), save=False, retheme_app=False)
+    win.plot_selected()
+    qapp.processEvents()
+    assert len(win._detached_windows) == 1
+    assert isinstance(win._detached_windows[0].tool_widget, PlotWindow)
+    win._detached_windows[0].close()
+    qapp.processEvents()
+    assert len(win._detached_windows) == 0
+
+    # 8. Changing sample method resets reviewed=0, marks manual edits STALE, and Undo restores both!
+    win.tabs.setCurrentIndex(0)
+    sid0 = win.sm.rows[0]["sample_id"]
+    c0 = ar.get_call(pid, sid0, "Fsyl_01")
+    ar.edit_call(pid, sid0, DEMO_PANEL_NAME, c0, "manual check")
+    win.sm.setData(win.sm.index(0, SamplesModel.COL_REVIEWED), Qt.Checked, Qt.CheckStateRole)
+    assert win.sm.rows[0]["reviewed"] == 1
+    assert "STALE" not in ar.get_call(pid, sid0, "Fsyl_01").flags
+
+    win.sm.setData(
+        win.sm.index(0, SamplesModel.COL_METHOD),
+        "Microsatellite (Rolling-Minimum Baseline)",
+        Qt.EditRole,
+    )
+    assert win.sm.rows[0]["reviewed"] == 0
+    assert "STALE" in ar.get_call(pid, sid0, "Fsyl_01").flags
+
+    win.undo.undo()
+    assert win.sm.rows[0]["reviewed"] == 1
+    assert "STALE" not in ar.get_call(pid, sid0, "Fsyl_01").flags
+
+    win.close()

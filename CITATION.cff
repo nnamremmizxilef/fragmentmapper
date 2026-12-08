@@ -2,8 +2,8 @@ cff-version: 1.2.0
 title: "FragmentMapper: Cross-platform capillary-electrophoresis fragment analysis and microsatellite genotyping"
 message: "If you use FragmentMapper in your research, please cite it using the metadata from this file."
 type: software
-version: "0.2.1"
-date-released: "2026-12-07"
+version: "0.3.0"
+date-released: "2026-12-08"
 license: MIT
 repository-code: "https://github.com/nnamremmizxilef/fragmentmapper"
 url: "https://github.com/nnamremmizxilef/fragmentmapper"
@@ -23,6 +23,6 @@ abstract: >-
   FragmentMapper is an open-source, offline-first, cross-platform desktop
   application and command-line toolkit for sizing and scoring capillary-
   electrophoresis fluorescence traces (.fsa/.hid), including microsatellite
-  (diploid and polyploid SSR/STR) and dominant presence-absence (AFLP)
+  (diploid and multi-allelic SSR/STR) and preliminary dominant presence-absence (AFLP)
   assays, backed by a searchable local SQLite archive and print-ready
   reporting.

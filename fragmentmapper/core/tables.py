@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import html
 import io
+import json
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -31,7 +32,7 @@ def build_long_genotype_rows(
     for r in rows:
         al = list(r.get("alleles", []))
         names = [a["allele"] for a in al]
-        if len(names) == 1 and n_alleles >= 2:
+        if len(names) == 1 and n_alleles == 2:
             al = al * 2
             names = names * 2
 
@@ -101,7 +102,7 @@ def build_wide_genotype_rows(
         for m in markers_order:
             d = calls_by_sid[sid].get(m)
             als = [a["allele"] for a in d.get("alleles", [])] if d else []
-            if len(als) == 1 and n_alleles >= 2:
+            if len(als) == 1 and n_alleles == 2:
                 als = als * 2
             vals = als[:n_alleles] + [missing] * (n_alleles - len(als[:n_alleles]))
             row.extend(vals)
@@ -109,12 +110,41 @@ def build_wide_genotype_rows(
     return head, out
 
 
+def _sample_sizing_valid(sample_row: dict) -> bool:
+    status = str(sample_row.get("status") or "").strip().lower()
+    if status.startswith("error") or status in ("", "new", "fail"):
+        return False
+    sjson = sample_row.get("sizing_json")
+    if sjson:
+        try:
+            sd = json.loads(sjson) if isinstance(sjson, str) else sjson
+            if not sd.get("monotonic", True) or len(sd.get("ladder_scans", [])) < 4:
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _call_flags(call_dict: dict) -> List[str]:
+    fl = call_dict.get("flags", [])
+    if isinstance(fl, str):
+        return [f for f in fl.split() if f]
+    return [str(f) for f in fl if f]
+
+
 def build_binary_aflp_rows(
     sample_rows: Sequence[dict],
     call_rows: Iterable[dict],
     panels_db: Optional[Dict[str, object]] = None,
+    missing: str = "NA",
 ) -> Tuple[List[str], List[List[str]]]:
-    """Build Binary 0/1 AFLP presence-absence headers and rows (1 row per Sample x Bin)."""
+    """Build Binary 0/1 AFLP presence-absence headers and rows (1 row per Sample x Bin).
+
+    Unanalysed samples, failed-sizing samples (``status`` not ``pass``/``check``,
+    invalid calibration, or ``SQ`` flag on the marker call), and markers absent
+    from a sample's assigned panel emit *missing* (``"NA"`` by default) rather
+    than false-absence ``"0"``.
+    """
     sids = [int(r["sample_id"]) for r in sample_rows]
     calls_by_sid: Dict[int, Dict[str, dict]] = {sid: {} for sid in sids}
     markers_order: List[str] = []
@@ -169,9 +199,26 @@ def build_binary_aflp_rows(
             str(r.get("status", "") or ""),
             sq_txt,
         ]
+        sample_ok = _sample_sizing_valid(r)
+        sample_panel_markers: Optional[set] = None
+        if panels_db:
+            p_obj = panels_db.get(r.get("panel") or "")
+            if p_obj is not None:
+                sample_panel_markers = {mk.name for mk in getattr(p_obj, "markers", [])}
+            elif r.get("panel"):
+                sample_panel_markers = set()
         for m, al_name in bin_cols:
+            if not sample_ok:
+                row.append(missing)
+                continue
+            if sample_panel_markers is not None and m not in sample_panel_markers:
+                row.append(missing)
+                continue
             d = calls_by_sid[sid].get(m)
-            called = {a.get("allele") for a in d.get("alleles", [])} if d else set()
+            if d is None or "SQ" in _call_flags(d):
+                row.append(missing)
+                continue
+            called = {a.get("allele") for a in d.get("alleles", [])}
             row.append("1" if al_name in called else "0")
         out.append(row)
     return head, out

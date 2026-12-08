@@ -1,9 +1,9 @@
 {
-  "version": "0.2.1",
+  "version": "0.3.0",
   "tools": {
     "fragmentmapper": {
       "name": "FragmentMapper",
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "fragman": {
       "name": "Fragman",
@@ -14,12 +14,14 @@
       "name": "Fraggler",
       "version": "3.0.3",
       "python_version": "3.12.14",
+      "scope": "Native size-standard calibration and sizing only (excluded from SSR genotyping)",
       "auto_channel_detection": {
         "n_tested": 512,
         "n_correct": 311,
         "pct_correct": 60.74
       }
-    }
+    },
+    "stryper_note": "STRyper (Peccoud, 2025) is a native macOS Swift GUI application without a scriptable headless CLI batch runner; compared architecturally and scheduled for interactive operator evaluation."
   },
   "multi_study_calibration": {
     "per_study": [
@@ -29,46 +31,67 @@
         "n_files": 100,
         "fragmentmapper_pass": 100,
         "fragmentmapper_pass_pct": 100.0,
+        "fragmentmapper_unified": 100,
+        "fragmentmapper_unified_pct": 100.0,
         "fragmentmapper_loo_bp": 0.0901,
         "fragman_parsed": 100,
         "fragman_pass": 83,
         "fragman_pass_pct": 83.0,
+        "fragman_unified": 83,
+        "fragman_unified_pct": 83.0,
         "fragman_pass_corr95": 83,
         "fragman_loo_bp": 0.3146,
         "fraggler_pass": 94,
         "fraggler_pass_pct": 94.0,
+        "fraggler_unified": 93,
+        "fraggler_unified_pct": 93.0,
+        "fraggler_native_rox500_pass": null,
         "fraggler_loo_bp": 0.125
       },
       {
         "slug": "florida_turtles_2013_2015",
-        "label": "Turtles 13-15 (500-O)",
+        "label": "Turtles 13\u201315 (500-O)",
         "n_files": 100,
-        "fragmentmapper_pass": 97,
-        "fragmentmapper_pass_pct": 97.0,
-        "fragmentmapper_loo_bp": 0.7184,
+        "fragmentmapper_pass": 95,
+        "fragmentmapper_pass_pct": 95.0,
+        "fragmentmapper_unified": 84,
+        "fragmentmapper_unified_pct": 84.0,
+        "fragmentmapper_loo_bp": 0.6582,
         "fragman_parsed": 100,
         "fragman_pass": 99,
         "fragman_pass_pct": 99.0,
+        "fragman_unified": 22,
+        "fragman_unified_pct": 22.0,
         "fragman_pass_corr95": 99,
         "fragman_loo_bp": 1.1821,
         "fraggler_pass": 2,
         "fraggler_pass_pct": 2.0,
+        "fraggler_unified": 0,
+        "fraggler_unified_pct": 0.0,
+        "fraggler_native_rox500_pass": 10,
         "fraggler_loo_bp": 33.2814
       },
       {
         "slug": "florida_turtles_2016_repeats",
         "label": "Turtles 2016 (500-O)",
         "n_files": 100,
-        "fragmentmapper_pass": 96,
-        "fragmentmapper_pass_pct": 96.0,
-        "fragmentmapper_loo_bp": 0.6341,
+        "fragmentmapper_pass": 95,
+        "fragmentmapper_pass_pct": 95.0,
+        "fragmentmapper_unified": 88,
+        "fragmentmapper_unified_pct": 88.0,
+        "fragmentmapper_loo_bp": 0.613,
         "fragman_parsed": 100,
         "fragman_pass": 100,
         "fragman_pass_pct": 100.0,
+        "fragman_unified": 30,
+        "fragman_unified_pct": 30.0,
         "fragman_pass_corr95": 100,
         "fragman_loo_bp": 1.0927,
         "fraggler_pass": 1,
         "fraggler_pass_pct": 1.0,
+        "fraggler_unified": 0,
+        "fraggler_unified_pct": 0.0,
+        "fraggler_native_rox500_pass": 6,
         "fraggler_loo_bp": 17.7017
       },
       {
@@ -77,14 +100,21 @@
         "n_files": 100,
         "fragmentmapper_pass": 100,
         "fragmentmapper_pass_pct": 100.0,
+        "fragmentmapper_unified": 100,
+        "fragmentmapper_unified_pct": 100.0,
         "fragmentmapper_loo_bp": 0.2281,
         "fragman_parsed": 100,
         "fragman_pass": 100,
         "fragman_pass_pct": 100.0,
+        "fragman_unified": 65,
+        "fragman_unified_pct": 65.0,
         "fragman_pass_corr95": 100,
         "fragman_loo_bp": 0.874,
         "fraggler_pass": 35,
         "fraggler_pass_pct": 35.0,
+        "fraggler_unified": 0,
+        "fraggler_unified_pct": 0.0,
+        "fraggler_native_rox500_pass": null,
         "fraggler_loo_bp": 10.0715
       },
       {
@@ -93,14 +123,21 @@
         "n_files": 100,
         "fragmentmapper_pass": 100,
         "fragmentmapper_pass_pct": 100.0,
+        "fragmentmapper_unified": 100,
+        "fragmentmapper_unified_pct": 100.0,
         "fragmentmapper_loo_bp": 0.1378,
         "fragman_parsed": 100,
         "fragman_pass": 83,
         "fragman_pass_pct": 83.0,
+        "fragman_unified": 82,
+        "fragman_unified_pct": 82.0,
         "fragman_pass_corr95": 83,
         "fragman_loo_bp": 0.1324,
         "fraggler_pass": 0,
         "fraggler_pass_pct": 0.0,
+        "fraggler_unified": 0,
+        "fraggler_unified_pct": 0.0,
+        "fraggler_native_rox500_pass": null,
         "fraggler_loo_bp": null
       },
       {
@@ -109,32 +146,45 @@
         "n_files": 12,
         "fragmentmapper_pass": 12,
         "fragmentmapper_pass_pct": 100.0,
+        "fragmentmapper_unified": 12,
+        "fragmentmapper_unified_pct": 100.0,
         "fragmentmapper_loo_bp": 0.1511,
         "fragman_parsed": 6,
         "fragman_pass": 6,
         "fragman_pass_pct": 50.0,
+        "fragman_unified": 6,
+        "fragman_unified_pct": 50.0,
         "fragman_pass_corr95": 6,
         "fragman_loo_bp": 0.3387,
         "fraggler_pass": 10,
         "fraggler_pass_pct": 83.33,
+        "fraggler_unified": 6,
+        "fraggler_unified_pct": 50.0,
+        "fraggler_native_rox500_pass": null,
         "fraggler_loo_bp": 0.725
       }
     ],
     "totals": {
       "n_files": 512,
-      "fragmentmapper_pass": 505,
-      "fragmentmapper_pass_pct": 98.63,
+      "fragmentmapper_pass": 502,
+      "fragmentmapper_pass_pct": 98.05,
+      "fragmentmapper_unified": 484,
+      "fragmentmapper_unified_pct": 94.53,
       "fragman_pass": 471,
       "fragman_pass_pct": 91.99,
+      "fragman_unified": 288,
+      "fragman_unified_pct": 56.25,
       "fraggler_pass": 142,
-      "fraggler_pass_pct": 27.73
+      "fraggler_pass_pct": 27.73,
+      "fraggler_unified": 99,
+      "fraggler_unified_pct": 19.34
     },
     "loo_overall": {
       "fragmentmapper": {
-        "n_traces": 505,
-        "median_bp": 0.2242,
-        "iqr_bp": 0.4412,
-        "p95_bp": 1.0125
+        "n_traces": 502,
+        "median_bp": 0.2233,
+        "iqr_bp": 0.4409,
+        "p95_bp": 1.0095
       },
       "fragman": {
         "n_traces": 471,
@@ -151,29 +201,331 @@
     },
     "matched_loo": {
       "matched_fm_vs_fragman": {
-        "n_common_traces": 464,
+        "n_common_traces": 461,
         "fragmentmapper": {
-          "median_bp": 0.2341,
-          "p95_bp": 1.019
+          "median_bp": 0.2334,
+          "p95_bp": 1.0145
         },
         "fragman": {
-          "median_bp": 0.8863,
-          "p95_bp": 1.489
+          "median_bp": 0.8838,
+          "p95_bp": 1.4907
         }
       },
       "matched_all_three": {
-        "n_common_traces": 122,
+        "n_common_traces": 121,
         "fragmentmapper": {
-          "median_bp": 0.1057,
-          "p95_bp": 0.2624
+          "median_bp": 0.1055,
+          "p95_bp": 0.262
         },
         "fragman": {
-          "median_bp": 0.3807,
-          "p95_bp": 1.1447
+          "median_bp": 0.3789,
+          "p95_bp": 1.1456
         },
         "fraggler": {
-          "median_bp": 0.143,
-          "p95_bp": 14.2418
+          "median_bp": 0.1425,
+          "p95_bp": 14.0
+        }
+      }
+    }
+  },
+  "independent_ladder_50": {
+    "fragmentmapper": {
+      "n_traces_total": 50,
+      "n_valid_traces": 49,
+      "n_valid_calibrated": 49,
+      "n_valid_full_exact_traces": 24,
+      "full_exact_trace_pct": 48.98,
+      "n_failed_injection_traces": 1,
+      "n_failed_injection_rejected": 1,
+      "total_gt_peaks": 1043,
+      "total_pred_peaks": 1054,
+      "total_non_ladder_candidates": 2312,
+      "exact_tp": 1014,
+      "peak_tp": 1014,
+      "wrong_label_fp": 0,
+      "spurious_fp": 40,
+      "exact_sensitivity_pct": 97.22,
+      "exact_sensitivity_ci95": [
+        96.04,
+        98.06
+      ],
+      "exact_precision_pct": 96.2,
+      "exact_precision_ci95": [
+        94.87,
+        97.2
+      ],
+      "exact_f1_pct": 96.71,
+      "non_ladder_specificity_pct": 98.27,
+      "non_ladder_specificity_ci95": [
+        97.65,
+        98.73
+      ],
+      "per_study": {
+        "banayo2023_pigs": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 7,
+          "gt_peaks": 208,
+          "exact_tp": 204,
+          "wrong_label_fp": 0,
+          "spurious_fp": 6,
+          "sensitivity_pct": 98.08,
+          "precision_pct": 97.14,
+          "specificity_pct": 99.52
+        },
+        "florida_turtles_2013_2015": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 2,
+          "gt_peaks": 146,
+          "exact_tp": 134,
+          "wrong_label_fp": 0,
+          "spurious_fp": 16,
+          "sensitivity_pct": 91.78,
+          "precision_pct": 89.33,
+          "specificity_pct": 95.14
+        },
+        "florida_turtles_2016_repeats": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 0,
+          "gt_peaks": 147,
+          "exact_tp": 136,
+          "wrong_label_fp": 0,
+          "spurious_fp": 14,
+          "sensitivity_pct": 92.52,
+          "precision_pct": 90.67,
+          "specificity_pct": 94.51
+        },
+        "kuesters2025_pooledpeaks": {
+          "n_valid_traces": 4,
+          "full_exact_traces": 3,
+          "gt_peaks": 142,
+          "exact_tp": 142,
+          "wrong_label_fp": 0,
+          "spurious_fp": 2,
+          "sensitivity_pct": 100.0,
+          "precision_pct": 98.61,
+          "specificity_pct": 93.1
+        },
+        "plukenetia_aflp": {
+          "n_valid_traces": 8,
+          "full_exact_traces": 6,
+          "gt_peaks": 239,
+          "exact_tp": 238,
+          "wrong_label_fp": 0,
+          "spurious_fp": 1,
+          "sensitivity_pct": 99.58,
+          "precision_pct": 99.58,
+          "specificity_pct": 97.37
+        },
+        "poelchau2012_trees_aflp": {
+          "n_valid_traces": 7,
+          "full_exact_traces": 6,
+          "gt_peaks": 161,
+          "exact_tp": 160,
+          "wrong_label_fp": 0,
+          "spurious_fp": 1,
+          "sensitivity_pct": 99.38,
+          "precision_pct": 99.38,
+          "specificity_pct": 99.72
+        }
+      }
+    },
+    "fragman": {
+      "n_traces_total": 50,
+      "n_valid_traces": 49,
+      "n_valid_calibrated": 46,
+      "n_valid_full_exact_traces": 6,
+      "full_exact_trace_pct": 12.24,
+      "n_failed_injection_traces": 1,
+      "n_failed_injection_rejected": 1,
+      "total_gt_peaks": 1043,
+      "total_pred_peaks": 1010,
+      "total_non_ladder_candidates": 2312,
+      "exact_tp": 570,
+      "peak_tp": 619,
+      "wrong_label_fp": 49,
+      "spurious_fp": 391,
+      "exact_sensitivity_pct": 54.65,
+      "exact_sensitivity_ci95": [
+        51.62,
+        57.65
+      ],
+      "exact_precision_pct": 56.44,
+      "exact_precision_ci95": [
+        53.36,
+        59.46
+      ],
+      "exact_f1_pct": 55.53,
+      "non_ladder_specificity_pct": 83.09,
+      "non_ladder_specificity_ci95": [
+        81.51,
+        84.56
+      ],
+      "per_study": {
+        "banayo2023_pigs": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 0,
+          "gt_peaks": 208,
+          "exact_tp": 143,
+          "wrong_label_fp": 7,
+          "spurious_fp": 39,
+          "sensitivity_pct": 68.75,
+          "precision_pct": 75.66,
+          "specificity_pct": 96.89
+        },
+        "florida_turtles_2013_2015": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 0,
+          "gt_peaks": 146,
+          "exact_tp": 111,
+          "wrong_label_fp": 3,
+          "spurious_fp": 36,
+          "sensitivity_pct": 76.03,
+          "precision_pct": 74.0,
+          "specificity_pct": 89.06
+        },
+        "florida_turtles_2016_repeats": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 0,
+          "gt_peaks": 147,
+          "exact_tp": 125,
+          "wrong_label_fp": 0,
+          "spurious_fp": 25,
+          "sensitivity_pct": 85.03,
+          "precision_pct": 83.33,
+          "specificity_pct": 90.2
+        },
+        "kuesters2025_pooledpeaks": {
+          "n_valid_traces": 4,
+          "full_exact_traces": 0,
+          "gt_peaks": 142,
+          "exact_tp": 32,
+          "wrong_label_fp": 1,
+          "spurious_fp": 39,
+          "sensitivity_pct": 22.54,
+          "precision_pct": 44.44,
+          "specificity_pct": 0.0
+        },
+        "plukenetia_aflp": {
+          "n_valid_traces": 8,
+          "full_exact_traces": 0,
+          "gt_peaks": 239,
+          "exact_tp": 2,
+          "wrong_label_fp": 37,
+          "spurious_fp": 249,
+          "sensitivity_pct": 0.84,
+          "precision_pct": 0.69,
+          "specificity_pct": 0.0
+        },
+        "poelchau2012_trees_aflp": {
+          "n_valid_traces": 7,
+          "full_exact_traces": 6,
+          "gt_peaks": 161,
+          "exact_tp": 157,
+          "wrong_label_fp": 1,
+          "spurious_fp": 3,
+          "sensitivity_pct": 97.52,
+          "precision_pct": 97.52,
+          "specificity_pct": 99.17
+        }
+      }
+    },
+    "fraggler": {
+      "n_traces_total": 50,
+      "n_valid_traces": 49,
+      "n_valid_calibrated": 17,
+      "n_valid_full_exact_traces": 8,
+      "full_exact_trace_pct": 16.33,
+      "n_failed_injection_traces": 1,
+      "n_failed_injection_rejected": 1,
+      "total_gt_peaks": 1043,
+      "total_pred_peaks": 456,
+      "total_non_ladder_candidates": 2312,
+      "exact_tp": 290,
+      "peak_tp": 381,
+      "wrong_label_fp": 91,
+      "spurious_fp": 75,
+      "exact_sensitivity_pct": 27.8,
+      "exact_sensitivity_ci95": [
+        25.17,
+        30.6
+      ],
+      "exact_precision_pct": 63.6,
+      "exact_precision_ci95": [
+        59.08,
+        67.88
+      ],
+      "exact_f1_pct": 38.69,
+      "non_ladder_specificity_pct": 96.76,
+      "non_ladder_specificity_ci95": [
+        95.95,
+        97.4
+      ],
+      "per_study": {
+        "banayo2023_pigs": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 7,
+          "gt_peaks": 208,
+          "exact_tp": 186,
+          "wrong_label_fp": 0,
+          "spurious_fp": 3,
+          "sensitivity_pct": 89.42,
+          "precision_pct": 98.41,
+          "specificity_pct": 99.76
+        },
+        "florida_turtles_2013_2015": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 0,
+          "gt_peaks": 146,
+          "exact_tp": 0,
+          "wrong_label_fp": 6,
+          "spurious_fp": 9,
+          "sensitivity_pct": 0.0,
+          "precision_pct": 0.0,
+          "specificity_pct": 97.26
+        },
+        "florida_turtles_2016_repeats": {
+          "n_valid_traces": 10,
+          "full_exact_traces": 0,
+          "gt_peaks": 147,
+          "exact_tp": 0,
+          "wrong_label_fp": 0,
+          "spurious_fp": 0,
+          "sensitivity_pct": 0.0,
+          "precision_pct": 0.0,
+          "specificity_pct": 100.0
+        },
+        "kuesters2025_pooledpeaks": {
+          "n_valid_traces": 4,
+          "full_exact_traces": 1,
+          "gt_peaks": 142,
+          "exact_tp": 104,
+          "wrong_label_fp": 0,
+          "spurious_fp": 4,
+          "sensitivity_pct": 73.24,
+          "precision_pct": 96.3,
+          "specificity_pct": 86.21
+        },
+        "plukenetia_aflp": {
+          "n_valid_traces": 8,
+          "full_exact_traces": 0,
+          "gt_peaks": 239,
+          "exact_tp": 0,
+          "wrong_label_fp": 85,
+          "spurious_fp": 59,
+          "sensitivity_pct": 0.0,
+          "precision_pct": 0.0,
+          "specificity_pct": 0.0
+        },
+        "poelchau2012_trees_aflp": {
+          "n_valid_traces": 7,
+          "full_exact_traces": 0,
+          "gt_peaks": 161,
+          "exact_tp": 0,
+          "wrong_label_fp": 0,
+          "spurious_fp": 0,
+          "sensitivity_pct": 0.0,
+          "precision_pct": 0.0,
+          "specificity_pct": 100.0
         }
       }
     }
@@ -181,79 +533,141 @@
   "banayo_pigs_5fold_cv": {
     "fragmentmapper": {
       "n_genotypes": 3761,
-      "genotype_concordance_pct": 87.42,
-      "allele_concordance_pct": 92.69,
-      "pass_gate_n": 2677,
-      "pass_gate_pct": 71.18,
-      "pass_gate_genotype_concordance_pct": 94.36,
-      "pass_gate_allele_concordance_pct": 96.71
+      "genotype_concordance_pct": 86.52,
+      "genotype_ci95": [
+        85.39,
+        87.57
+      ],
+      "allele_concordance_pct": 92.2,
+      "allele_ci95": [
+        91.57,
+        92.78
+      ],
+      "offbin_pct": 5.8,
+      "novel_allele_n": 36,
+      "in_catalogue_n": 3725,
+      "in_catalogue_genotype_concordance_pct": 87.36,
+      "pass_gate_n": 2670,
+      "pass_gate_pct": 70.99,
+      "pass_gate_genotype_concordance_pct": 94.38,
+      "pass_gate_genotype_ci95": [
+        93.44,
+        95.19
+      ],
+      "pass_gate_allele_concordance_pct": 96.72,
+      "pass_gate_allele_ci95": [
+        96.21,
+        97.17
+      ]
     },
     "fragman": {
       "n_genotypes": 3761,
-      "genotype_concordance_pct": 55.89,
-      "allele_concordance_pct": 67.44
+      "genotype_concordance_pct": 55.81,
+      "genotype_ci95": [
+        54.22,
+        57.39
+      ],
+      "allele_concordance_pct": 67.28,
+      "allele_ci95": [
+        66.21,
+        68.33
+      ],
+      "offbin_pct": 0.0,
+      "novel_allele_n": 36,
+      "in_catalogue_n": 3725,
+      "in_catalogue_genotype_concordance_pct": 56.35
     },
-    "fraggler": {
-      "n_genotypes": 3761,
-      "genotype_concordance_pct": 43.84,
-      "allele_concordance_pct": 64.22
-    }
+    "fraggler_excluded_reason": "Fraggler is a general fragment-sizing toolkit without SSR stutter/genotyping engine."
   },
-  "florida_turtles_unsupervised": {
+  "florida_turtles_developmental": {
+    "evaluation_type": "developmental",
     "fragmentmapper_nominal": {
       "n_genotypes": 259,
       "genotype_concordance_pct": 38.61,
-      "allele_concordance_pct": 51.16
+      "genotype_ci95": [
+        32.89,
+        44.66
+      ],
+      "allele_concordance_pct": 51.16,
+      "allele_ci95": [
+        46.86,
+        55.44
+      ],
+      "offbin_pct": 55.98
     },
     "fragmentmapper_offset": {
       "n_genotypes": 259,
       "genotype_concordance_pct": 89.58,
+      "genotype_ci95": [
+        85.26,
+        92.74
+      ],
       "allele_concordance_pct": 94.21,
+      "allele_ci95": [
+        91.85,
+        95.91
+      ],
+      "offbin_pct": 3.47,
       "pass_gate_n": 176,
       "pass_gate_pct": 67.95,
       "pass_gate_genotype_concordance_pct": 94.32,
+      "pass_gate_genotype_ci95": [
+        89.86,
+        96.88
+      ],
       "pass_gate_allele_concordance_pct": 97.16
     },
     "fragman_nominal": {
       "n_genotypes": 259,
       "genotype_concordance_pct": 18.92,
-      "allele_concordance_pct": 40.73
+      "genotype_ci95": [
+        14.62,
+        24.13
+      ],
+      "allele_concordance_pct": 40.73,
+      "allele_ci95": [
+        36.59,
+        45.02
+      ],
+      "offbin_pct": 0.0
     },
     "fragman_shifted": {
       "n_genotypes": 259,
       "genotype_concordance_pct": 36.29,
-      "allele_concordance_pct": 53.67
+      "genotype_ci95": [
+        30.68,
+        42.31
+      ],
+      "allele_concordance_pct": 53.67,
+      "allele_ci95": [
+        49.36,
+        57.92
+      ],
+      "offbin_pct": 0.0
     },
-    "fraggler_nominal": {
-      "n_genotypes": 259,
-      "genotype_concordance_pct": 0.0,
-      "allele_concordance_pct": 0.0
-    },
+    "fraggler_excluded_reason": "Fraggler is a general fragment-sizing toolkit without SSR stutter/genotyping engine.",
     "wall_sec": {
-      "fragmentmapper": 1.5,
-      "fragman": 6.28,
-      "fraggler": 0.25
+      "fragmentmapper": 1.57,
+      "fragman": 6.09
     }
   },
   "throughput_comparison": {
     "calib_512": {
       "n_traces": 512,
-      "fragmentmapper_sec": 4.13,
-      "fragmentmapper_tps": 124.0,
-      "fragman_sec": 112.9,
-      "fragman_tps": 4.5,
-      "fraggler_sec": 12.57,
-      "fraggler_tps": 40.7
+      "fragmentmapper_sec": 10.58,
+      "fragmentmapper_tps": 48.4,
+      "fragman_sec": 112.33,
+      "fragman_tps": 4.6,
+      "fraggler_sec": 13.22,
+      "fraggler_tps": 38.7
     },
     "pigs_cohort": {
       "n_traces": 1324,
-      "fragmentmapper_sec": 31.66,
-      "fragmentmapper_tps": 41.8,
-      "fragman_sec": 230.33,
-      "fragman_tps": 5.7,
-      "fraggler_sec": 41.43,
-      "fraggler_tps": 32.0
+      "fragmentmapper_sec": 34.16,
+      "fragmentmapper_tps": 38.8,
+      "fragman_sec": 226.51,
+      "fragman_tps": 5.8
     }
   },
-  "total_runtime_sec": 451.78
+  "total_runtime_sec": 431.52
 }

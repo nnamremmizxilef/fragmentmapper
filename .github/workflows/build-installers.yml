@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional Git tag (e.g. v0.2.1) to publish/update a GitHub Release with the built installers"
+        description: "Optional Git tag (e.g. v0.3.0) to publish/update a GitHub Release with the built installers"
         required: false
         default: ""
 
@@ -181,9 +181,11 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Include User Manual PDF
+      - name: Include User Manual PDF and generate SHA-256 checksums
         run: |
           cp docs/FragmentMapper_Manual.pdf release-assets/
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
           ls -lh release-assets/
 
       - name: Create or update GitHub Release

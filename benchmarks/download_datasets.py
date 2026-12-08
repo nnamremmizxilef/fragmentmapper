@@ -31,7 +31,9 @@ from typing import Iterable, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = ROOT / "validation_data"
-UA = "FragmentMapper-Validation/0.2.1"
+UA = "FragmentMapper-Validation/0.3.0"
+POOLEDPEAKS_COMMIT = "21a777add1b4d4286d3c43a182590ff0765e6a42"
+OSIRIS_COMMIT = "362c0ec02f07efde3f38bdbb2bc3dc87b4108e1a"
 
 
 def _ctx() -> ssl.SSLContext:
@@ -130,8 +132,8 @@ def fetch_zenodo_record(
 def fetch_pooledpeaks() -> Path:
     ds_dir = DATA_ROOT / "kuesters2025_pooledpeaks"
     ds_dir.mkdir(parents=True, exist_ok=True)
-    print("\n==> [kuesters2025_pooledpeaks] Downloading GitHub kmkuesters/pooledpeaks inst/extdata...")
-    items = _get_json("https://api.github.com/repos/kmkuesters/pooledpeaks/contents/inst/extdata")
+    print(f"\n==> [kuesters2025_pooledpeaks] Downloading GitHub kmkuesters/pooledpeaks@{POOLEDPEAKS_COMMIT[:10]} inst/extdata...")
+    items = _get_json(f"https://api.github.com/repos/kmkuesters/pooledpeaks/contents/inst/extdata?ref={POOLEDPEAKS_COMMIT}")
     for it in items:
         if it.get("type") != "file" or not it.get("download_url"):
             continue
@@ -146,9 +148,9 @@ def fetch_pooledpeaks() -> Path:
 def fetch_osiris_hid() -> Path:
     ds_dir = DATA_ROOT / "ncbi_osiris_hid"
     ds_dir.mkdir(parents=True, exist_ok=True)
-    print("\n==> [ncbi_osiris_hid] Downloading public-domain 6-dye .hid traces from NCBI OSIRIS...")
+    print(f"\n==> [ncbi_osiris_hid] Downloading public-domain 6-dye .hid traces from NCBI OSIRIS@{OSIRIS_COMMIT[:10]}...")
     folder = "osiris/docs/TestAnalysis/GlobalFilerHID"
-    items = _get_json(f"https://api.github.com/repos/ncbi/osiris/contents/{folder}")
+    items = _get_json(f"https://api.github.com/repos/ncbi/osiris/contents/{folder}?ref={OSIRIS_COMMIT}")
     for it in items:
         if it.get("type") != "file" or not it.get("download_url"):
             continue

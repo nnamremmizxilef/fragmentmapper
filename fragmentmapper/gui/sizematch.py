@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -281,17 +282,21 @@ class SizeMatchEditor(QDialog):
         self.y_max_sb.valueChanged.connect(self._apply_spinbox_zoom)
         zl.addWidget(self.y_max_sb)
 
-        self.btn_zoom_back = QPushButton()
+        self.btn_zoom_back = QToolButton()
         self.btn_zoom_back.setIcon(icon("back"))
-        self.btn_zoom_back.setFixedWidth(30)
+        self.btn_zoom_back.setIconSize(QSize(14, 14))
+        self.btn_zoom_back.setFixedSize(28, 26)
+        self.btn_zoom_back.setStyleSheet("QToolButton { padding: 2px; }")
         self.btn_zoom_back.setToolTip("Zoom / Pan Back (Alt+Left)")
         self.btn_zoom_back.setEnabled(False)
         self.btn_zoom_back.clicked.connect(self.zoom_back)
         zl.addWidget(self.btn_zoom_back)
 
-        self.btn_zoom_fwd = QPushButton()
+        self.btn_zoom_fwd = QToolButton()
         self.btn_zoom_fwd.setIcon(icon("forward"))
-        self.btn_zoom_fwd.setFixedWidth(30)
+        self.btn_zoom_fwd.setIconSize(QSize(14, 14))
+        self.btn_zoom_fwd.setFixedSize(28, 26)
+        self.btn_zoom_fwd.setStyleSheet("QToolButton { padding: 2px; }")
         self.btn_zoom_fwd.setToolTip("Zoom / Pan Forward (Alt+Right)")
         self.btn_zoom_fwd.setEnabled(False)
         self.btn_zoom_fwd.clicked.connect(self.zoom_forward)
@@ -407,12 +412,12 @@ class SizeMatchEditor(QDialog):
         self.undo.canRedoChanged.connect(lambda *_: self._sync_undo_btns())
         self.undo.undoTextChanged.connect(lambda *_: self._sync_undo_btns())
         self.undo.redoTextChanged.connect(lambda *_: self._sync_undo_btns())
-        sc_u = QShortcut(QKeySequence.Undo, self)
-        sc_u.setContext(Qt.WidgetWithChildrenShortcut)
-        sc_u.activated.connect(self.undo.undo)
-        sc_r = QShortcut(QKeySequence.Redo, self)
-        sc_r.setContext(Qt.WidgetWithChildrenShortcut)
-        sc_r.activated.connect(self.undo.redo)
+        self._sc_undo = QShortcut(QKeySequence.Undo, self)
+        self._sc_undo.setContext(Qt.WidgetWithChildrenShortcut)
+        self._sc_undo.activated.connect(self.undo.undo)
+        self._sc_redo = QShortcut(QKeySequence.Redo, self)
+        self._sc_redo.setContext(Qt.WidgetWithChildrenShortcut)
+        self._sc_redo.activated.connect(self.undo.redo)
 
         b_auto = QPushButton("Auto-Match")
         b_auto.setToolTip("Re-run automatic size-standard matching on the active sample")
@@ -1046,9 +1051,14 @@ class SizeMatchEditor(QDialog):
         self._updating_table = False
 
         missing = [v for v in c["std"]["sizes"] if v not in c["sizes"]]
-        sq_ov = bool(c.get("sq_override", False)) and n >= 4
+        sq_ov = bool(c.get("sq_override", False)) and res.ok
         eff_sq = 1.0 if sq_ov else res.sq
         sq_col = "#248A3D" if eff_sq >= c["method"].sq_pass else "#C98A00" if eff_sq >= c["method"].sq_low else "#C9342B"
+        non_mono_html = (
+            " &nbsp;&middot;&nbsp; <span style='color:#C9342B; font-weight:700;'>Non-monotonic curve (SQ = 0.00)!</span>"
+            if (n >= 4 and not res.monotonic)
+            else ""
+        )
         note_html = f" &nbsp;&middot;&nbsp; <span style='color:#0066CC;'>{self._status_note}</span>" if self._status_note else ""
         self.info.setText(
             f"<b style='font-size:12.5px;'>{c['row']['file_name']}</b> &nbsp;&middot;&nbsp; "
@@ -1058,6 +1068,7 @@ class SizeMatchEditor(QDialog):
             + (" (Override)" if sq_ov else "")
             + "</span>"
             f"{rms_txt}"
+            f"{non_mono_html}"
             + (" &nbsp;<span style='color:#0066CC;'>(Manual)</span>" if c["manual"] else "")
             + (
                 f" &nbsp;&middot;&nbsp; <span style='color:#6E6E73;'>Unmatched: {', '.join(f'{v:g}' for v in missing)}</span>"

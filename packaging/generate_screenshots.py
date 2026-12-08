@@ -8,6 +8,7 @@ import tempfile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image, ImageDraw, ImageFont
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -136,7 +137,7 @@ def main():
                 (2, 196, 38),    # Analyze button
                 (3, 412, 222),   # Reviewed checkbox column
                 (4, 1085, 138),  # Set for Selected, Project Panels filter & Multi-Sort
-                (5, 1090, 42),   # Export / Report Studio button
+                (5, 1265, 42),   # Export / Report Studio button
             ],
         )
 
@@ -236,7 +237,10 @@ def main():
 
         # 7. Analysis Methods Editor (with live "When to use" guidance banner)
         lm_meth = LibraryManager(ar, lambda: pid, tab=2)
-        lm_meth.resize(1160, 740)
+        lm_meth.resize(1240, 740)
+        items = lm_meth.me.list.findItems("Microsatellite Default", Qt.MatchExactly)
+        if items:
+            lm_meth.me.list.setCurrentItem(items[0])
         lm_meth.show()
         QApplication.processEvents()
         grab_annotated(lm_meth, os.path.join(OUT_DIR, "07_method_editor.png"))

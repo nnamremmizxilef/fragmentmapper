@@ -108,16 +108,26 @@ class AbifFile:
 
     def __init__(self, path: str):
         self.path = os.fspath(path)
-        with open(self.path, "rb") as fh:
-            self._buf = fh.read()
-        if self._buf[:4] != b"ABIF":
-            raise ABIFError(f"{self.path}: not an ABIF file")
-        self.version = struct.unpack(">H", self._buf[4:6])[0]
-        self.entries: Dict[Tuple[str, int], DirEntry] = {}
-        self._read_directory()
+        try:
+            with open(self.path, "rb") as fh:
+                self._buf = fh.read()
+        except OSError as exc:
+            raise ABIFError(f"{self.path}: could not read file ({exc})") from exc
+        if len(self._buf) < 34 or self._buf[:4] != b"ABIF":
+            raise ABIFError(f"{self.path}: not a valid ABIF file")
+        try:
+            self.version = struct.unpack(">H", self._buf[4:6])[0]
+            self.entries: Dict[Tuple[str, int], DirEntry] = {}
+            self._read_directory()
+        except ABIFError:
+            raise
+        except (struct.error, ValueError, IndexError, OverflowError) as exc:
+            raise ABIFError(f"{self.path}: malformed ABIF directory ({exc})") from exc
 
     # ------------------------------------------------------------------ io
     def _read_entry(self, off: int) -> DirEntry:
+        if off < 0 or off + 28 > len(self._buf):
+            raise ABIFError(f"{self.path}: truncated directory entry at offset {off}")
         raw = self._buf[off : off + 28]
         name, number, etype, esize, nelem, dsize, doff, _ = struct.unpack(">4sihhiiii", raw)
         inline = raw[20:24]
@@ -126,15 +136,19 @@ class AbifFile:
 
     def _read_directory(self) -> None:
         root = self._read_entry(6)
-        if root.offset < 0 or root.offset + 28 * root.nelem > len(self._buf):
+        if root.nelem < 0 or root.offset < 0 or root.offset + 28 * root.nelem > len(self._buf):
             raise ABIFError(f"{self.path}: corrupt directory")
         for i in range(root.nelem):
             e = self._read_entry(root.offset + 28 * i)
             self.entries[(e.name, e.number)] = e
 
     def _bytes(self, e: DirEntry) -> bytes:
+        if e.dsize < 0:
+            raise ABIFError(f"{self.path}: negative data size in tag ({e.name}, {e.number})")
         if e.offset < 0:
             return e.inline[: e.dsize]
+        if e.offset + e.dsize > len(self._buf):
+            raise ABIFError(f"{self.path}: truncated tag payload ({e.name}, {e.number})")
         return self._buf[e.offset : e.offset + e.dsize]
 
     def has(self, name: str, number: int = 1) -> bool:
@@ -145,7 +159,10 @@ class AbifFile:
         e = self.entries.get((name, number))
         if e is None:
             return default
-        data = self._bytes(e)
+        try:
+            data = self._bytes(e)
+        except ABIFError:
+            return default
         t = e.etype
         try:
             if t == _CHAR:
@@ -161,9 +178,12 @@ class AbifFile:
                 h, mi, s, hs = struct.unpack(">BBBB", data[:4])
                 return _dt.time(h, mi, s, hs * 10000)
             if t in _NUMERIC:
-                arr = np.frombuffer(data, dtype=np.dtype(_NUMERIC[t]), count=e.nelem)
+                dt = np.dtype(_NUMERIC[t])
+                if e.nelem < 0 or len(data) < e.nelem * dt.itemsize:
+                    return default
+                arr = np.frombuffer(data, dtype=dt, count=e.nelem)
                 return arr.item() if e.nelem == 1 else arr.astype(arr.dtype.newbyteorder("="))
-        except (struct.error, ValueError):
+        except (struct.error, ValueError, IndexError, OverflowError):
             return default
         return data  # unknown / user type: raw bytes
 
@@ -226,7 +246,9 @@ class AbifFile:
         n = min(len(a) for a in arrs)
         mat = np.vstack([a[:n] for a in arrs])
 
-        # Apply embedded multicomponent matrix MTRX(4) for un-deconvolved legacy CCD files
+        # Apply embedded inverse multicomponent matrix MTRX(4) for un-deconvolved legacy CCD files.
+        # In the ABIF format, MTRX(4) stores the scaled (x1000) inverse spectral-overlap matrix
+        # (positive diagonal > 1, negative off-diagonals), so M @ bc directly removes bleed-through.
         if apply_matrix and resolved_kind == "raw" and ("MTRX", 4) in self.entries:
             mtrx_raw = self.get("MTRX", 4)
             n_ch = mat.shape[0]

@@ -171,7 +171,7 @@ def test_mock_demo_project_and_edit_audit(tmp_path):
     methods = ar.methods()
     assert len(methods) >= 6
     assert "Microsatellite (Peak-Preserving Baseline)" in methods
-    assert "Polyploid Microsatellite (4n)" in methods
+    assert "Multi-Allelic Microsatellite (up to 4 alleles)" in methods
     assert "Dominant / AFLP (Presence-Absence)" in methods
 
     # Multi-faceted archive search (multi-token, allele range, call filter, facets)
@@ -747,7 +747,9 @@ def test_size_sample_noise_resilience_and_new_standards():
     for sc in sc6:
         tr6[4] += (1500.0 * np.exp(-0.5 * ((grid - sc) / 3.0) ** 2)).astype(np.float32)
     r6 = size_sample(tr6, 4, std600)
-    assert r6.ok and len(r6.ladder_sizes) == len(sub600) and r6.sq >= 0.95
+    assert r6.ok and len(r6.ladder_sizes) == len(sub600)
+    assert r6.completeness == pytest.approx(30.0 / 36.0)
+    assert 0.80 <= r6.sq < 0.90
 
 
 def test_abif_encrypted_v3_hid_clean_rejection(tmp_path):
@@ -935,3 +937,474 @@ def test_read_genotype_table_csv_and_tsv_roundtrip(tmp_path):
         assert parsed[0]["sample_file"] == "S01.fsa"
         assert parsed[0]["marker"] == "Fsyl_01"
         assert parsed[0]["alleles"] == ["112", "124"]
+
+
+# =====================================================================
+# v0.3.0 Priority 1A / 1B / 2 Data-Safety & Scientific Regression Tests
+# =====================================================================
+
+
+def test_abif_malformed_and_truncated_files_raise_abif_error(tmp_path):
+    """Truncated, empty, wrong-magic, or out-of-bounds ABIF files cleanly raise ABIFError."""
+    import struct
+    from fragmentmapper.core.abif import ABIFError
+
+    # Empty & wrong-magic files
+    empty = tmp_path / "empty.fsa"
+    empty.write_bytes(b"")
+    with pytest.raises(ABIFError):
+        AbifFile(str(empty))
+
+    wrong = tmp_path / "wrong.fsa"
+    wrong.write_bytes(b"NOTABIF" + b"\x00" * 128)
+    with pytest.raises(ABIFError):
+        AbifFile(str(wrong))
+
+    short = tmp_path / "short.fsa"
+    short.write_bytes(b"ABIF\x00\x65" + b"\x00" * 10)
+    with pytest.raises(ABIFError):
+        AbifFile(str(short))
+
+    # Directory pointing past EOF
+    oob_dir = tmp_path / "oob_dir.fsa"
+    buf = bytearray(b"ABIF" + struct.pack(">H", 101))
+    buf += struct.pack(">4sihhiiii", b"tdir", 1, 1023, 28, 10, 280, 99999, 0)
+    buf += b"\x00" * (128 - len(buf))
+    oob_dir.write_bytes(bytes(buf))
+    with pytest.raises(ABIFError):
+        AbifFile(str(oob_dir))
+
+    # Negative dsize entry inside directory
+    bad_ent = tmp_path / "bad_ent.fsa"
+    buf2 = bytearray(b"ABIF" + struct.pack(">H", 101))
+    buf2 += struct.pack(">4sihhiiii", b"tdir", 1, 1023, 28, 1, 28, 128, 0)
+    buf2 += b"\x00" * (128 - len(buf2))
+    buf2 += struct.pack(">4sihhiiii", b"DATA", 1, 4, 2, 10, -20, 0, 0)
+    bad_ent.write_bytes(bytes(buf2))
+    af = AbifFile(str(bad_ent))
+    with pytest.raises(ABIFError):
+        af.traces()
+
+
+def test_abif_mtrx_direction_reduces_spectral_bleedthrough(tmp_path):
+    """ABIF MTRX(4) stores the inverse multicomponent matrix: M @ bc suppresses spectral crosstalk."""
+    import struct
+
+    n = 400
+    grid = np.arange(n, dtype=float)
+    # True isolated single-channel peaks (1 per channel at distinct scans)
+    true_sig = np.zeros((4, n), dtype=float)
+    centers = [80.0, 160.0, 240.0, 320.0]
+    for ch, c in enumerate(centers):
+        true_sig[ch] = 4000.0 * np.exp(-0.5 * ((grid - c) / 3.0) ** 2)
+
+    # Forward spectral crosstalk mixing matrix C (diagonal 1.0, positive off-diagonals)
+    C = np.array(
+        [
+            [1.00, 0.22, 0.05, 0.01],
+            [0.18, 1.00, 0.24, 0.04],
+            [0.03, 0.16, 1.00, 0.20],
+            [0.01, 0.04, 0.15, 1.00],
+        ],
+        dtype=float,
+    )
+    M = np.linalg.inv(C)  # ABIF MTRX(4) stores inverse multicomponent matrix (scaled x1000)
+    mixed_raw = np.round(500.0 + C @ true_sig).astype(np.int16)  # +500 dark-current CCD baseline
+
+    # Write minimal valid ABIF with DATA1..4 (raw) and MTRX(4) (int16 scaled x1000, row-major)
+    payload = bytearray()
+    entries = []
+    for ch in range(4):
+        off = 128 + len(payload)
+        raw_bytes = mixed_raw[ch].astype(">i2").tobytes()
+        payload += raw_bytes
+        entries.append((b"DATA", ch + 1, 4, 2, n, len(raw_bytes), off))
+    mtrx_off = 128 + len(payload)
+    mtrx_bytes = np.round(M * 1000.0).astype(">i2").tobytes()
+    payload += mtrx_bytes
+    entries.append((b"MTRX", 4, 4, 2, 16, len(mtrx_bytes), mtrx_off))
+
+    dir_off = 128 + len(payload)
+    buf = bytearray(b"ABIF" + struct.pack(">H", 101))
+    buf += struct.pack(">4sihhiiii", b"tdir", 1, 1023, 28, len(entries), 28 * len(entries), dir_off, 0)
+    buf += b"\x00" * (128 - len(buf))
+    buf += payload
+    for tag, num, etype, esize, nelem, dsize, doff in entries:
+        buf += struct.pack(">4sihhiiii", tag, num, etype, esize, nelem, dsize, doff, 0)
+
+    p = tmp_path / "mtrx_test.fsa"
+    p.write_bytes(bytes(buf))
+    deconv = AbifFile(str(p)).traces()
+    assert deconv.shape == (4, n)
+
+    # Off-channel bleed-through at each true peak center must drop near 0 after M @ bc
+    raw_no_base = mixed_raw.astype(float) - 500.0
+    raw_bleed = []
+    deconv_bleed = []
+    for ch, c in enumerate(centers):
+        ci = int(c)
+        others = [k for k in range(4) if k != ch]
+        raw_bleed.append(float(np.max(np.abs(raw_no_base[others, ci])) / raw_no_base[ch, ci]))
+        deconv_bleed.append(float(np.max(np.abs(deconv[others, ci])) / deconv[ch, ci]))
+    assert np.median(raw_bleed) > 0.18
+    assert np.median(deconv_bleed) < 0.02
+
+
+def test_trace_cache_invalidates_on_file_modification(tmp_path):
+    """TraceCache keys by (abspath, mtime_ns, size) so overwritten .fsa files never serve stale traces."""
+    import shutil
+    from fragmentmapper.core.archive import TraceCache
+
+    ar = Archive(str(tmp_path / "tc.sqlite"))
+    info = load_demo_project(ar)
+    rows = ar.project_samples(info["project_id"])
+
+    target = tmp_path / "live_sample.fsa"
+    shutil.copy2(rows[0]["path"], target)
+    cache = TraceCache(capacity=8)
+    tr1, _ = cache.get(str(target))
+
+    # Overwrite target with a different sample (guaranteed different content/size or mtime)
+    shutil.copy2(rows[1]["path"], target)
+    st = os.stat(target)
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    tr2, _ = cache.get(str(target))
+    assert not np.allclose(tr1, tr2)
+
+
+def test_unknown_dye_raises_value_error(tmp_path):
+    """Unknown or out-of-range dye colours fail loudly with ValueError instead of silent channel fallback."""
+    from fragmentmapper.core.project import std_channel
+
+    with pytest.raises(ValueError, match="Unknown dye"):
+        Marker("BadM", "magenta", 100.0, 200.0)
+
+    with pytest.raises(ValueError, match="Unknown dye"):
+        std_channel("magenta", 5)
+
+    with pytest.raises(ValueError, match="only has 4"):
+        std_channel("orange", 4)
+
+    ar = Archive(str(tmp_path / "dye.sqlite"))
+    with pytest.raises(ValueError, match="Unknown dye"):
+        ar.save_size_standard("BadStd", [100.0, 200.0], dye="magenta")
+
+
+def test_sq_endpoint_penalty_monotonicity_and_calibrated_span():
+    """SQ penalizes missing ladder endpoints, rejects non-monotonic fits, and flags extrapolated markers."""
+    from fragmentmapper.core.sizing import resize_manual
+
+    # 1. Truncated 10/16 Standard_500_Orange must score < 0.75 (not 1.00!)
+    std500 = BUILTIN_SIZE_STANDARDS["Standard_500_Orange"]
+    sub10 = std500[:10]
+    sc10 = [1200.0 + (s - 35.0) * 10.0 for s in sub10]
+    r_trunc = resize_manual(sc10, sub10, std500, "local_southern")
+    assert r_trunc.completeness == pytest.approx(10.0 / len(std500))
+    assert r_trunc.sq < 0.75
+
+    # 2. Non-monotonic manual assignment must set monotonic=False, sq=0.0, ok=False
+    r_nonmono = resize_manual([1000.0, 2000.0, 3000.0, 4000.0], [100.0, 300.0, 200.0, 400.0], std500, "local_southern")
+    assert r_nonmono.monotonic is False
+    assert r_nonmono.sq == 0.0
+    assert r_nonmono.ok is False
+
+    # 3. Marker outside calibrated [cal_min_bp, cal_max_bp] raises SQ flag
+    m_extrap = Marker("ExtrapM", "blue", 450.0, 560.0, repeat=2, bins=[Bin("520", 520.0, 0.5, 0.5)])
+    meth = AnalysisMethod(calling_mode="enhanced", ploidy=2)
+    pt = PeakTable(
+        scan=np.array([5200.0]),
+        height=np.array([1500.0]),
+        area=np.array([4500.0]),
+        left=np.array([5195.0]),
+        right=np.array([5205.0]),
+        fwhm=np.array([5.0]),
+        saturated=np.array([False]),
+        sat_scans=np.array([0]),
+    )
+    empty_pt = PeakTable(
+        np.array([]), np.array([]), np.array([]), np.array([]), np.array([]), np.array([]), np.array([], bool), np.array([], int)
+    )
+    sr_span = SizingResult(
+        np.array([1000.0, 2000.0, 3000.0, 4000.0]),
+        np.array([75.0, 150.0, 300.0, 480.0]),
+        "local_southern",
+        0.95,
+        False,
+        [],
+    )
+    ana = SampleAnalysis(
+        sizing=sr_span,
+        signal=np.zeros((5, 10)),
+        sizes=np.linspace(75.0, 480.0, 10),
+        peaks=[pt, empty_pt, empty_pt, empty_pt, empty_pt],
+        peak_sizes=[np.array([520.0]), np.array([]), np.array([]), np.array([]), np.array([])],
+        pullup=[np.array([False]), np.array([], bool), np.array([], bool), np.array([], bool), np.array([], bool)],
+        calls={},
+        pullup_source=[np.array([-1]), np.array([], int), np.array([], int), np.array([], int), np.array([], int)],
+    )
+    mc = call_marker(ana, m_extrap, meth)
+    assert "SQ" in mc.flags
+
+
+def test_polyploid_single_peak_never_duplicated(tmp_path):
+    """Single peak is duplicated to A/A ONLY for diploid (ploidy==2), never for ploidy > 2."""
+    from fragmentmapper.core.analysis import AlleleCall, MarkerCall
+
+    mc = MarkerCall("M_Poly", "blue", [AlleleCall("120", 120.0, 1800.0, 5000.0, 1200.0)], 1.0, [])
+    assert mc.allele_names(ploidy=2) == ["120", "120"]
+    assert mc.allele_names(ploidy=1) == ["120"]
+    assert mc.allele_names(ploidy=4) == ["120"]
+
+    row_dict = {
+        "sample_id": 1,
+        "file_name": "P1.fsa",
+        "sample_name": "Poly1",
+        "panel": "PolyPanel",
+        "marker": "M_Poly",
+        "dye": "blue",
+        "alleles": [{"allele": "120", "size": 120.0, "height": 1800.0, "area": 5000.0}],
+        "gq": 1.0,
+        "flags": [],
+        "edited": False,
+        "comment": "",
+    }
+    _, r_long4 = build_long_genotype_rows([row_dict], n_alleles=4, missing="")
+    assert r_long4[0][5:9] == ["120", "", "", ""]
+    _, r_long2 = build_long_genotype_rows([row_dict], n_alleles=2, missing="")
+    assert r_long2[0][5:7] == ["120", "120"]
+
+    s_rows = [{"sample_id": 1, "file_name": "P1.fsa", "sample_name": "Poly1", "panel": "PolyPanel", "status": "pass", "sq": 0.99}]
+    _, r_wide4 = build_wide_genotype_rows(s_rows, [row_dict], n_alleles=4, missing="")
+    assert r_wide4[0][5:9] == ["120", "", "", ""]
+    _, r_wide2 = build_wide_genotype_rows(s_rows, [row_dict], n_alleles=2, missing="")
+    assert r_wide2[0][5:7] == ["120", "120"]
+
+
+def test_aflp_binary_missing_data_vs_true_absence():
+    """Binary 0/1 AFLP export outputs NA for unanalysed/SQ-failed/out-of-panel rows and 0 only for valid absences."""
+    p_a = Panel("PanelA", "Kit", markers=[Marker("AFLP_B", "blue", 50, 200, bins=[Bin("100", 100.0), Bin("120", 120.0)])])
+    p_b = Panel("PanelB", "Kit", markers=[Marker("OtherM", "green", 50, 200, bins=[Bin("150", 150.0)])])
+    panels = {"PanelA": p_a, "PanelB": p_b}
+    samples = [
+        {"sample_id": 1, "file_name": "S1.fsa", "sample_name": "PassPresent", "panel": "PanelA", "status": "pass", "sq": 0.98},
+        {"sample_id": 2, "file_name": "S2.fsa", "sample_name": "PassNC", "panel": "PanelA", "status": "pass", "sq": 0.96},
+        {"sample_id": 3, "file_name": "S3.fsa", "sample_name": "Unanalysed", "panel": "PanelA", "status": "new", "sq": None},
+        {"sample_id": 4, "file_name": "S4.fsa", "sample_name": "FailedSQ", "panel": "PanelA", "status": "low", "sq": 0.15},
+        {"sample_id": 5, "file_name": "S5.fsa", "sample_name": "OtherPanel", "panel": "PanelB", "status": "pass", "sq": 0.97},
+    ]
+    calls = [
+        {"sample_id": 1, "marker": "AFLP_B", "alleles": [{"allele": "100"}], "flags": []},
+        {"sample_id": 2, "marker": "AFLP_B", "alleles": [], "flags": ["NC"]},
+        {"sample_id": 4, "marker": "AFLP_B", "alleles": [], "flags": ["SQ", "NC"]},
+        {"sample_id": 5, "marker": "OtherM", "alleles": [{"allele": "150"}], "flags": []},
+    ]
+    head, rows = build_binary_aflp_rows(samples, calls, panels_db=panels, missing="NA")
+    # Columns after metadata: AFLP_B_100, AFLP_B_120, OtherM_150
+    assert head[5:] == ["AFLP_B_100", "AFLP_B_120", "OtherM_150"]
+    assert rows[0][5:] == ["1", "0", "NA"]   # S1: 100 present, 120 absent, OtherM not in PanelA
+    assert rows[1][5:] == ["0", "0", "NA"]   # S2: valid pass NC -> true absences 0/0
+    assert rows[2][5:] == ["NA", "NA", "NA"] # S3: unanalysed -> NA
+    assert rows[3][5:] == ["NA", "NA", "NA"] # S4: SQ failed -> NA
+    assert rows[4][5:] == ["NA", "NA", "1"]  # S5: PanelB -> PanelA markers NA, OtherM_150 = 1
+
+
+def test_relink_rejects_sha1_checksum_mismatch(tmp_path):
+    """relink_project_folder verifies SHA-1 even for unique filename matches and rejects swapped files."""
+    import shutil
+
+    ar = Archive(str(tmp_path / "relink_sha.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+    orig_rows = ar.project_samples(pid)
+    orig_dir = info["demo_dir"]
+
+    bad_dir = tmp_path / "swapped_traces"
+    bad_dir.mkdir()
+    # Place sample 1's bytes under sample 0's filename!
+    shutil.copy2(orig_rows[1]["path"], bad_dir / orig_rows[0]["file_name"])
+    # Move original folder away so sample 0 is missing
+    shutil.move(orig_dir, tmp_path / "archived_away")
+
+    res = ar.relink_project_folder(pid, str(bad_dir))
+    assert res["matched"] == 0
+    assert res["checksum_mismatch"] == 1
+    assert res["missing"] == 7
+
+
+def test_stale_manual_edits_and_config_hash(tmp_path):
+    """Manual edits get STALE flag when sample configuration changes and clear STALE upon re-confirmation."""
+    ar = Archive(str(tmp_path / "stale.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+    sid = ar.project_samples(pid)[0]["sample_id"]
+
+    # Manual edit on Fsyl_01
+    c = ar.get_call(pid, sid, "Fsyl_01")
+    c.alleles = c.alleles[:1]
+    c.alleles[0].allele = "112"
+    ar.edit_call(pid, sid, DEMO_PANEL_NAME, c, "manual rename")
+    assert "STALE" not in ar.get_call(pid, sid, "Fsyl_01").flags
+
+    # Switch sample method -> re-analyse -> manual edit preserved with STALE flag
+    ar.update_project_sample(pid, sid, method="Microsatellite (Rolling-Minimum Baseline)")
+    ProjectAnalyser(ar).analyse_project(pid)
+    c_after = ar.get_call(pid, sid, "Fsyl_01")
+    assert c_after.edited is True
+    assert c_after.allele_names() == ["112", "112"]
+    assert "STALE" in c_after.flags
+    assert ar.count_stale_calls(pid, [sid]) == 1
+
+    # Re-confirming/editing clears STALE
+    ar.edit_call(pid, sid, DEMO_PANEL_NAME, c_after, "re-confirm")
+    assert "STALE" not in ar.get_call(pid, sid, "Fsyl_01").flags
+    assert ar.count_stale_calls(pid, [sid]) == 0
+
+
+def test_cli_analyse_runs_project_1bp_rescue(tmp_path):
+    """CLI analyse executes project-wide 1-bp rescue identically to GUI ProjectAnalyser (and honors --no-1bp-rescue)."""
+    from fragmentmapper.core.mockdata import write_abif_fsa
+
+    m = Marker(
+        "M_1bp",
+        "blue",
+        105.0,
+        145.0,
+        repeat=2,
+        stutter_ratio=0.35,
+        bins=[Bin(str(x), float(x), 0.4, 0.4) for x in range(116, 136)],
+    )
+    panel = Panel("P1bp", "Kit1bp", markers=[m])
+    p_file = tmp_path / "p.txt"
+    b_file = tmp_path / "b.txt"
+    write_panels([panel], str(p_file))
+    write_bins([panel], str(b_file))
+
+    std = BUILTIN_SIZE_STANDARDS["Standard_500(-250)_Orange"]
+    n_scans = 8000
+    grid = np.arange(n_scans, dtype=float)
+    bp_to_scan = lambda bp: 1400.0 + (bp - 35.0) * 11.0
+
+    # Two clean reference heterozygotes without +1 bp shoulders + one genuine 120/121 1-bp heterozygote (ratio 0.85)
+    fsa_paths = []
+    specs = [
+        ("S1.fsa", [(120.0, 2200.0), (130.0, 2000.0)]),
+        ("S2.fsa", [(122.0, 2300.0), (132.0, 1950.0)]),
+        ("S3.fsa", [(120.0, 2200.0), (121.0, 1870.0)]),
+        ("S4.fsa", [(124.0, 2500.0)]),
+    ]
+    for fn, pks in specs:
+        tr = np.zeros((5, n_scans), dtype=np.float32)
+        for s in std:
+            tr[4] += (2200.0 * np.exp(-0.5 * ((grid - bp_to_scan(s)) / 2.6) ** 2)).astype(np.float32)
+        for bp, h in pks:
+            tr[0] += (h * np.exp(-0.5 * ((grid - bp_to_scan(bp)) / 2.0) ** 2)).astype(np.float32)
+        fp = tmp_path / fn
+        write_abif_fsa(str(fp), tr, fn[:-4], "A01", run_name="Run1")
+        fsa_paths.append(str(fp))
+
+    out_rescue = tmp_path / "with_rescue.txt"
+    cli_main(
+        [
+            "analyse",
+            "--panels", str(p_file),
+            "--bins", str(b_file),
+            "--panel", "P1bp",
+            "--std", "Standard_500(-250)_Orange",
+            "-o", str(out_rescue),
+            *fsa_paths,
+        ]
+    )
+    rows_r = {r["sample_file"]: r["alleles"] for r in read_genotype_table(str(out_rescue))}
+    assert rows_r["S3.fsa"] == ["120", "121"]
+    assert rows_r["S4.fsa"] == ["124", "124"]
+
+    out_no_rescue = tmp_path / "no_rescue.txt"
+    cli_main(
+        [
+            "analyse",
+            "--panels", str(p_file),
+            "--bins", str(b_file),
+            "--panel", "P1bp",
+            "--std", "Standard_500(-250)_Orange",
+            "--no-1bp-rescue",
+            "-o", str(out_no_rescue),
+            *fsa_paths,
+        ]
+    )
+    rows_nr = {r["sample_file"]: r["alleles"] for r in read_genotype_table(str(out_no_rescue))}
+    assert rows_nr["S3.fsa"] == ["120", "120"]
+
+
+def test_updater_sha256_manifest_and_download_verification(tmp_path, monkeypatch):
+    """Updater parses SHA256SUMS.txt, verifies downloaded bytes, and rejects tampered downloads."""
+    import hashlib
+    import io
+    from fragmentmapper.core import updater
+
+    payload = b"FragmentMapper installer test payload v0.3.0"
+    good_sha = hashlib.sha256(payload).hexdigest()
+    bad_sha = "0" * 64
+
+    manifest_txt = f"{good_sha}  FragmentMapper-0.3.0-Setup.exe\n{bad_sha} *OtherFile.dmg\n"
+    parsed = updater.parse_sha256_manifest(manifest_txt)
+    assert parsed["FragmentMapper-0.3.0-Setup.exe"] == good_sha
+    assert parsed["OtherFile.dmg"] == bad_sha
+
+    asset = updater.ReleaseAsset("FragmentMapper-0.3.0-Setup.exe", "https://example.org/setup.exe", size=len(payload))
+    chk_asset = updater.ReleaseAsset("SHA256SUMS.txt", "https://example.org/SHA256SUMS.txt", size=len(manifest_txt))
+    assert updater.find_checksum_asset([asset, chk_asset], asset.name) is chk_asset
+
+    class _FakeResp(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=30.0, context=None):
+        if req.full_url.endswith("SHA256SUMS.txt"):
+            return _FakeResp(manifest_txt.encode("utf-8"))
+        return _FakeResp(payload)
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", _fake_urlopen)
+
+    out_ok = updater.download_asset(asset, dest_dir=tmp_path, release_assets=[asset, chk_asset])
+    assert out_ok.exists() and out_ok.read_bytes() == payload
+    assert updater.verify_file_sha256(out_ok, good_sha) is True
+
+    # Tampered checksum must raise ChecksumMismatchError and leave no .part file
+    with pytest.raises(updater.ChecksumMismatchError):
+        updater.download_asset(asset, dest_dir=tmp_path / "bad", expected_sha256=bad_sha)
+    assert not list((tmp_path / "bad").glob("*.part"))
+    assert not (tmp_path / "bad" / asset.name).exists()
+
+
+def test_benchmark_diploid_match_offbin_not_duplicated():
+    """Off-bin calls ('120/?') must NEVER be collapsed into homozygote '120/120'."""
+    from benchmarks.run_validation import _diploid_match, _wilson_ci
+
+    # Critical regression: ['120', '?'] vs ('120', '120') must be discordant (exact=False, hits=1, has_offbin=True)
+    exact, hits, n_called, has_ob = _diploid_match(["120", "?"], ("120", "120"))
+    assert exact is False
+    assert hits == 1
+    assert n_called == 2
+    assert has_ob is True
+
+    # ['120', '?'] vs ('120', '124') -> exact=False, hits=1, has_offbin=True
+    assert _diploid_match(["120", "?"], ("120", "124")) == (False, 1, 2, True)
+    # ['?'] alone -> exact=False, hits=0, n_called=1, has_offbin=True
+    assert _diploid_match(["?"], ("120", "120")) == (False, 0, 1, True)
+    # Clean single peak ['120'] vs homozygote ('120', '120') -> exact=True, hits=2
+    assert _diploid_match(["120"], ("120", "120")) == (True, 2, 1, False)
+    # Clean heterozygote ['124', '120'] vs ('120', '124') -> exact=True, hits=2
+    assert _diploid_match(["124", "120"], ("120", "124")) == (True, 2, 2, False)
+    # Empty call -> exact=False, hits=0, n_called=0, has_offbin=False
+    assert _diploid_match([], ("120", "124")) == (False, 0, 0, False)
+
+    # Wilson 95% CI sanity
+    lo, hi = _wilson_ci(90, 100)
+    assert 82.0 < lo < 90.0 < hi < 95.5

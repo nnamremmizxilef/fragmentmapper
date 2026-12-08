@@ -58,9 +58,15 @@ class _DownloadWorker(QThread):
     cancelled = Signal()
     failed = Signal(str)
 
-    def __init__(self, asset: ReleaseAsset, parent=None):
+    def __init__(
+        self,
+        asset: ReleaseAsset,
+        release_assets: Optional[list[ReleaseAsset]] = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self._asset = asset
+        self._release_assets = release_assets
         self._cancel = False
 
     def cancel(self) -> None:
@@ -72,6 +78,7 @@ class _DownloadWorker(QThread):
                 self._asset,
                 progress_cb=lambda d, t: self.progress.emit(int(d), int(t)),
                 is_cancelled=lambda: self._cancel,
+                release_assets=self._release_assets,
             )
             self.finished_path.emit(str(out))
         except UpdateCancelledError:
@@ -344,7 +351,8 @@ class UpdateDialog(QDialog):
         self.progress_lbl.setText(f"Downloading {asset.name}...")
         self.progress_lbl.setVisible(True)
 
-        w = _DownloadWorker(asset, self)
+        rel_assets = self._result.latest.assets if (self._result and self._result.latest) else None
+        w = _DownloadWorker(asset, release_assets=rel_assets, parent=self)
         w.progress.connect(self._on_download_progress)
         w.finished_path.connect(self._on_download_done)
         w.cancelled.connect(self._on_download_cancelled)
