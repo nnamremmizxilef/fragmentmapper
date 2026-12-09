@@ -1600,13 +1600,13 @@ def test_v040_config_hash_provenance_and_export_readiness(tmp_path):
 
 
 def test_v040_benchmark_stats_utils_and_blind_annotator(tmp_path):
-    """Clustered bootstrap CIs, McNemar's test, global folds, and blind ladder annotator behave cleanly."""
+    """Clustered bootstrap CIs, paired individual permutation test, global folds, and blind annotator behave cleanly."""
     from benchmarks.annotate_ladders_blind import detect_unlabeled_candidates, evaluate_human_annotations
     from benchmarks.stats_utils import (
         cluster_bootstrap_ci,
         global_individual_folds,
-        mcnemar_test,
         paired_cluster_bootstrap_diff_ci,
+        paired_cluster_permutation_test,
     )
 
     # Global individual folds are deterministic and balanced
@@ -1625,11 +1625,12 @@ def test_v040_benchmark_stats_utils_and_blind_annotator(tmp_path):
     dpt, dlo, dhi = paired_cluster_bootstrap_diff_ci(cl_a, cl_b, n_boot=500, seed=42)
     assert dpt == pytest.approx(20.0) and dlo == pytest.approx(20.0) and dhi == pytest.approx(20.0)
 
-    # McNemar's test (both exact small-n and chi2 large-n branches)
-    mc_small = mcnemar_test([1] * 10 + [0] * 10, [0] * 10 + [0] * 10)
-    assert mc_small["method"] == "exact_binomial" and mc_small["p_value"] < 0.005
-    mc_large = mcnemar_test([1] * 40 + [0] * 10, [0] * 40 + [1] * 10)
-    assert mc_large["method"] == "chi2_continuity_corrected" and mc_large["p_value"] < 0.001
+    # Cluster-valid paired individual sign-flip permutation test
+    perm_sig = paired_cluster_permutation_test(cl_a, cl_b, n_perm=2000, seed=42)
+    assert perm_sig["n_clusters"] == 30 and perm_sig["clusters_a_better"] == 30
+    assert perm_sig["p_value"] < 0.001
+    perm_eq = paired_cluster_permutation_test(cl_a, cl_a, n_perm=500, seed=42)
+    assert perm_eq["p_value"] == pytest.approx(1.0) and perm_eq["clusters_tied"] == 30
 
     # Blind ladder annotator: unlabeled SciPy peak detection & strict blind=True enforcement
     sig = np.zeros(1000, dtype=float)

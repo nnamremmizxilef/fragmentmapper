@@ -31,9 +31,9 @@ Algorithm-derived ladder annotations suffer from incorporation bias and are **ex
 1. **Primary genotyping endpoint:** **Exact diploid genotype concordance**, computed over **all expected sample × locus pairs** (failed calibrations and no-calls remain in the denominator and are reported explicitly). Incomplete or off-bin calls (`?`) are never collapsed or duplicated into homozygotes and always count as discordant.
 2. **Quality-gate reporting:** Wherever FragmentMapper's `GQ ≥ 0.75` pass gate is reported, both the **retained fraction (`GQ ≥ 0.75`)** and **flagged fraction (`GQ < 0.75`)** are reported alongside pass-gate accuracy.
 3. **Clustered confidence intervals:** For multi-locus cohorts (Banayo pigs: 196 individuals × 20 loci; Poelchau AFLP: 586 trees × 152 loci; Lasala turtles: 37 individuals × 7 loci), 95% confidence intervals are computed via **nonparametric cluster bootstrap resampling whole individuals** (`B = 2,000` replicates, `seed = 42`, percentile interval). Single-trace proportions (e.g. 512-trace calibration pass rate) report 95% Wilson score CIs.
-4. **Paired statistical tests:** All head-to-head comparisons on identical genotypes (`FragmentMapper` vs. `Fragman`, `peak_preserving` vs. `rolling_min`, with vs. without 1-bp rescue) report:
-   - Two-sided **paired McNemar's test** (*p*-value, exact binomial when discordant pairs `b + c < 25`, continuity-corrected $\chi^2$ otherwise), and
-   - **Paired individual-cluster bootstrap 95% CI** on the concordance difference $\Delta\%$ (`B = 2,000`, `seed = 42`).
+4. **Cluster-valid paired comparisons:** Because 20 loci from one individual are correlated (violating the independence assumption of ordinary locus-level McNemar's tests), all head-to-head comparisons on identical genotypes (`FragmentMapper` vs. `Fragman`, `peak_preserving` vs. `rolling_min`, with vs. without 1-bp rescue) report:
+   - **Paired whole-individual cluster bootstrap 95% CI** on the concordance difference $\Delta\%$ (`B = 2,000`, `seed = 42`, resampling identical individual indices for both methods), and
+   - **Two-sided paired whole-individual sign-flip permutation test** (`10,000` permutations flipping method labels per whole individual, preserving arbitrary cross-locus correlation within each individual).
 
 ---
 
@@ -58,10 +58,12 @@ The combination maximizing inner exact diploid genotype concordance is refit on 
 
 ### 3.4 Fixed Presets & Shipped Default With Project-Wide 1-bp Rescue
 - **Shipped `Microsatellite Default` (`50 RFU`, `peak_preserving`):** Evaluated **exactly as users run it in the GUI and CLI**, including `apply_project_1bp_rescue` applied on deep-copied per-fold test analyses so rescue mutations never leak across folds. Reported both with FragmentMapper's `auto_bins` width rule (`half_width = clip(max(0.40, 2 * SD_train), 0.40, 0.85)`) and fixed `±0.65 bp`.
-- **Baseline ablation:** `120 RFU peak_preserving` vs. `120 RFU rolling_min` (`±0.65 bp`), compared with paired McNemar's test and paired individual-cluster bootstrap CI.
+- **Baseline ablation:** `120 RFU peak_preserving` vs. `120 RFU rolling_min` (`±0.65 bp`), compared with paired whole-individual cluster bootstrap 95% CI and whole-individual sign-flip permutation test.
 
-### 3.5 Plate-Grouped Transfer Sensitivity Analysis
-Within each multiplex group `G1`–`G7`, plates are read from `AbifFile(path).header().container or run_name`. Because `G1` (83%), `G2` (82%), and `G5` (76%) concentrate most individuals on a single plate, the exact plates-per-group table is reported alongside whole-plate-grouped CV (`k = min(5, n_plates)`, `seed = 1`, load-balanced by pig count per fold; Roberts et al., 2017).
+### 3.5 Whole-Plate Transfer Sensitivity & Anchor Isolation
+`G1`–`G7` in Banayo et al. (2023) are **seven distinct multiplex marker panels** (2–3 SSR loci each, 20 loci total), *not* laboratory plates. For plate-transfer validation, **within each multiplex panel `G1`–`G7`**, actual laboratory capillary-electrophoresis plate IDs are read from `AbifFile(path).header().container` (falling back to `run_name`; `6`–`13` distinct laboratory plates per multiplex panel). Whole laboratory plates are assigned intact to folds (`k = min(5, n_plates)`, `seed = 1`, load-balanced by pig count per fold; Roberts et al., 2017) so bins learned on one set of physical plates are tested on unseen physical plates of the same multiplex panel. Because `G1` (89.8%), `G2` (84.0%), and `G5` (81.3%) concentrate most pigs on a single dominant plate, the complete plates-per-multiplex-panel table is reported alongside transfer concordance.
+
+Repeated cross-plate anchor controls (`25` `.fsa` files in `Anchor samples/` for animals `N182` and `Q475`) never enter any cross-validation fold; when scoring `S0005` anchor repeatability, both anchor animal IDs (`N182`, `Q475`) are also explicitly excluded from empirical bin fitting.
 
 ---
 

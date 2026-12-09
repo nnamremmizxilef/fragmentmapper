@@ -5,7 +5,7 @@ Implements benchmarks/PROTOCOL.md (v0.4.0):
   - Whole-plate grouped splits for run-transfer sensitivity checks
   - Nonparametric cluster bootstrap 95% CIs resampling whole individuals (B=2000, seed=42)
   - Paired individual-cluster bootstrap 95% CI on concordance difference (Delta%)
-  - Exact / continuity-corrected two-sided paired McNemar's test
+  - Two-sided paired whole-individual sign-flip permutation test (cluster-valid)
   - Reproducible Git commit & PROTOCOL.md SHA-256 provenance capture
 """
 from __future__ import annotations
@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import numpy as np
-from scipy.stats import binomtest, chi2
 
 
 def global_individual_folds(individuals: Iterable[str], k: int = 5, seed: int = 42) -> Dict[str, int]:
@@ -122,33 +121,64 @@ def paired_cluster_bootstrap_diff_ci(
     return (round(float(point), 2), round(float(lo), 2), round(float(hi), 2))
 
 
-def mcnemar_test(hits_a: Sequence[int], hits_b: Sequence[int]) -> dict:
-    """Two-sided paired McNemar test on matched binary outcomes (1=correct, 0=discordant)."""
-    if len(hits_a) != len(hits_b) or len(hits_a) == 0:
-        return {"n_pairs": 0, "only_a": 0, "only_b": 0, "diff_pct": 0.0, "p_value": 1.0, "method": "none"}
-    a = np.asarray(hits_a, dtype=int)
-    b = np.asarray(hits_b, dtype=int)
-    only_a = int(np.sum((a == 1) & (b == 0)))
-    only_b = int(np.sum((a == 0) & (b == 1)))
-    n_disc = only_a + only_b
-    diff_pct = round(100.0 * (float(np.mean(a)) - float(np.mean(b))), 2)
-    if n_disc == 0:
+def paired_cluster_permutation_test(
+    cluster_hits_a: Mapping[str, Tuple[int, int]],
+    cluster_hits_b: Mapping[str, Tuple[int, int]],
+    *,
+    n_perm: int = 10000,
+    seed: int = 42,
+) -> dict:
+    """Two-sided cluster-valid paired permutation test flipping method labels at the whole-individual level.
+
+    Each individual ``i`` contributes ``(hits_a_i, n_i)`` and ``(hits_b_i, n_i)``. Under the null
+    hypothesis of exchangeability between methods A and B, flipping the sign of ``hits_a_i - hits_b_i``
+    independently for each whole individual preserves arbitrary cross-locus correlation within every
+    individual. Returns paired cluster counts, point difference (%), and finite-sample permutation p-value.
+    """
+    keys = sorted(set(cluster_hits_a.keys()) & set(cluster_hits_b.keys()))
+    if not keys:
+        return {
+            "n_clusters": 0,
+            "n_pairs": 0,
+            "clusters_a_better": 0,
+            "clusters_b_better": 0,
+            "clusters_tied": 0,
+            "diff_pct": 0.0,
+            "p_value": 1.0,
+            "method": "paired_individual_sign_flip_permutation",
+        }
+    ha = np.array([cluster_hits_a[k][0] for k in keys], dtype=np.float64)
+    na = np.array([cluster_hits_a[k][1] for k in keys], dtype=np.float64)
+    hb = np.array([cluster_hits_b[k][0] for k in keys], dtype=np.float64)
+    nb = np.array([cluster_hits_b[k][1] for k in keys], dtype=np.float64)
+    diffs = ha - hb
+    tot_n = float(np.maximum(na.sum(), nb.sum()))
+    obs = float(np.abs(diffs.sum()))
+    diff_pct = round(100.0 * (ha.sum() / max(na.sum(), 1.0) - hb.sum() / max(nb.sum(), 1.0)), 2)
+
+    a_better = int(np.sum(diffs > 0))
+    b_better = int(np.sum(diffs < 0))
+    tied = int(np.sum(diffs == 0))
+
+    if obs == 0.0:
         p_val = 1.0
-        meth = "exact_binomial"
-    elif n_disc < 25:
-        p_val = float(binomtest(min(only_a, only_b), n_disc, 0.5, alternative="two-sided").pvalue)
-        meth = "exact_binomial"
     else:
-        stat = ((abs(only_a - only_b) - 1.0) ** 2) / float(n_disc)
-        p_val = float(chi2.sf(stat, df=1))
-        meth = "chi2_continuity_corrected"
+        rng = np.random.default_rng(seed)
+        signs = rng.choice(np.array([-1.0, 1.0]), size=(n_perm, len(keys)))
+        perm_stats = np.abs(signs @ diffs)
+        exceed = int(np.sum(perm_stats >= obs - 1e-12))
+        p_val = float((exceed + 1) / (n_perm + 1))
+
     return {
-        "n_pairs": int(len(a)),
-        "only_a": only_a,
-        "only_b": only_b,
+        "n_clusters": int(len(keys)),
+        "n_pairs": int(tot_n),
+        "clusters_a_better": a_better,
+        "clusters_b_better": b_better,
+        "clusters_tied": tied,
         "diff_pct": diff_pct,
-        "p_value": float(f"{p_val:.4e}") if p_val < 1e-4 else round(p_val, 5),
-        "method": meth,
+        "p_value": round(p_val, 5) if p_val >= 1e-4 else float(f"{p_val:.4e}"),
+        "n_permutations": int(n_perm),
+        "method": "paired_individual_sign_flip_permutation",
     }
 
 

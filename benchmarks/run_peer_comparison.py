@@ -22,7 +22,8 @@ identical global individual-grouped 5-fold cross-validation split:
            (b) Documented defaults (FragmentMapper 50 RFU + apply_project_1bp_rescue +
                auto_bins width rule vs. Fragman init.thresh=200, ladd.init.thresh=200, window=0.50).
        - Inference uses whole-pig clustered bootstrap 95% CIs (B = 2,000, seed = 42),
-         paired individual-cluster bootstrap diff CIs, and two-sided paired McNemar's tests.
+         paired individual-cluster bootstrap diff 95% CIs (identical pig resampling indices),
+         and two-sided whole-individual sign-flip permutation tests (10,000 permutations).
 
 Prerequisites (installable specs in benchmarks/requirements_bench.txt,
 benchmarks/requirements_fraggler.txt, and benchmarks/install_r_deps.R):
@@ -68,8 +69,8 @@ from benchmarks.stats_utils import (
     cluster_bootstrap_ci,
     git_and_protocol_provenance,
     global_individual_folds,
-    mcnemar_test,
     paired_cluster_bootstrap_diff_ci,
+    paired_cluster_permutation_test,
 )
 from fragmentmapper import __version__
 from fragmentmapper.core.abif import AbifFile
@@ -567,15 +568,11 @@ def _paired_tool_comparison(
     expected_pairs: List[Tuple[str, str]],
 ) -> dict:
     a_only = b_only = both_ok = both_bad = 0
-    hits_a_seq: List[int] = []
-    hits_b_seq: List[int] = []
     cl_a: Dict[str, List[int]] = defaultdict(list)
     cl_b: Dict[str, List[int]] = defaultdict(list)
     for pid, mname in expected_pairs:
         ha = fm_hits[(pid, mname)]
         hb = fman_hits[(pid, mname)]
-        hits_a_seq.append(ha)
-        hits_b_seq.append(hb)
         cl_a[pid].append(ha)
         cl_b[pid].append(hb)
         if ha == 1 and hb == 1:
@@ -587,11 +584,10 @@ def _paired_tool_comparison(
         else:
             both_bad += 1
     tot = len(expected_pairs)
-    diff_pt, diff_lo, diff_hi = paired_cluster_bootstrap_diff_ci(
-        {k: (sum(v), len(v)) for k, v in cl_a.items()},
-        {k: (sum(v), len(v)) for k, v in cl_b.items()},
-    )
-    mc = mcnemar_test(hits_a_seq, hits_b_seq)
+    cl_a_t = {k: (sum(v), len(v)) for k, v in cl_a.items()}
+    cl_b_t = {k: (sum(v), len(v)) for k, v in cl_b.items()}
+    diff_pt, diff_lo, diff_hi = paired_cluster_bootstrap_diff_ci(cl_a_t, cl_b_t)
+    perm = paired_cluster_permutation_test(cl_a_t, cl_b_t, n_perm=10000, seed=42)
     return {
         "n_paired": tot,
         "fm_only": a_only,
@@ -600,7 +596,7 @@ def _paired_tool_comparison(
         "both_wrong": both_bad,
         "diff_pct": diff_pt,
         "diff_ci95_cluster_bootstrap": [diff_lo, diff_hi],
-        **mc,
+        **perm,
     }
 
 
@@ -1043,7 +1039,7 @@ def write_peer_markdown(summary: dict, out_md: Path) -> None:
         "",
         "### 2A. Symmetric All-Call Head-to-Head Comparison",
         "",
-        "| Protocol & Tool | Held-Out Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | Paired Δ GT (Cluster 95% CI) | McNemar *p* |",
+        "| Protocol & Tool | Held-Out Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | Paired Δ GT (Cluster 95% CI) | Cluster Perm. *p* |",
         "|---|---:|---:|---:|---:|---:|",
         f"| **Matched (`120 RFU`, `±0.65 bp`) — FragmentMapper v{fm_v}** | {pm['fragmentmapper']['n_genotypes']:,} | **{pm['fragmentmapper']['allele_concordance_pct']:.2f}%** {_ci(pm['fragmentmapper']['allele_ci95'])} | **{pm['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(pm['fragmentmapper']['genotype_ci95'])} | **{pm['paired_comparison']['diff_pct']:+.2f}%** ({pm['paired_comparison']['diff_ci95_cluster_bootstrap'][0]:+.2f} to {pm['paired_comparison']['diff_ci95_cluster_bootstrap'][1]:+.2f}%) | `{_fmt_p(pm['paired_comparison']['p_value'])}` |",
         f"| **Matched (`120 RFU`, `±0.65 bp`, `ladd=100`) — Fragman {fman_v}** | {pm['fragman']['n_genotypes']:,} | {pm['fragman']['allele_concordance_pct']:.2f}% {_ci(pm['fragman']['allele_ci95'])} | {pm['fragman']['genotype_concordance_pct']:.2f}% {_ci(pm['fragman']['genotype_ci95'])} | *(reference)* | — |",
@@ -1305,13 +1301,13 @@ def main() -> None:
         f"  Banayo Pigs Matched 120 RFU (n={fm_m_eval['n_genotypes']}): "
         f"FM={fm_m_eval['genotype_concordance_pct']}% {fm_m_eval['genotype_ci95']} vs "
         f"Fragman={fman_m_eval['genotype_concordance_pct']}% {fman_m_eval['genotype_ci95']} "
-        f"(Δ={paired_m['diff_pct']:+.2f}%, McNemar p={paired_m['p_value']})"
+        f"(Δ={paired_m['diff_pct']:+.2f}%, cluster CI {paired_m['diff_ci95_cluster_bootstrap']}, cluster perm p={paired_m['p_value']})"
     )
     print(
         f"  Banayo Pigs Doc. Defaults (n={fm_d_eval['n_genotypes']}): "
         f"FM={fm_d_eval['genotype_concordance_pct']}% {fm_d_eval['genotype_ci95']} vs "
         f"Fragman={fman_d_eval['genotype_concordance_pct']}% {fman_d_eval['genotype_ci95']} "
-        f"(Δ={paired_d['diff_pct']:+.2f}%, McNemar p={paired_d['p_value']})"
+        f"(Δ={paired_d['diff_pct']:+.2f}%, cluster CI {paired_d['diff_ci95_cluster_bootstrap']}, cluster perm p={paired_d['p_value']})"
     )
     print(f"==> Head-to-head comparison completed in {summary['total_runtime_sec']}s")
 

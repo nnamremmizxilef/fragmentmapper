@@ -37,8 +37,8 @@ from benchmarks.stats_utils import (
     cluster_bootstrap_ci,
     git_and_protocol_provenance,
     global_individual_folds,
-    mcnemar_test,
     paired_cluster_bootstrap_diff_ci,
+    paired_cluster_permutation_test,
     plate_grouped_folds,
 )
 from fragmentmapper import __version__
@@ -599,10 +599,15 @@ def _compare_paired_record_sets(recs_a: List[dict], recs_b: List[dict], label_a:
     common = sorted(set(map_a.keys()) & set(map_b.keys()))
     hits_a = [map_a[k] for k in common]
     hits_b = [map_b[k] for k in common]
-    mc = mcnemar_test(hits_a, hits_b)
-    diff_pt, diff_lo, diff_hi = paired_cluster_bootstrap_diff_ci(
-        _records_to_cluster_hits(recs_a), _records_to_cluster_hits(recs_b)
-    )
+    cl_a: Dict[str, List[int]] = defaultdict(list)
+    cl_b: Dict[str, List[int]] = defaultdict(list)
+    for ind, mk in common:
+        cl_a[str(ind)].append(map_a[(ind, mk)])
+        cl_b[str(ind)].append(map_b[(ind, mk)])
+    cl_a_t = {k: (sum(v), len(v)) for k, v in cl_a.items()}
+    cl_b_t = {k: (sum(v), len(v)) for k, v in cl_b.items()}
+    diff_pt, diff_lo, diff_hi = paired_cluster_bootstrap_diff_ci(cl_a_t, cl_b_t)
+    perm = paired_cluster_permutation_test(cl_a_t, cl_b_t, n_perm=10000, seed=42)
     return {
         "comparison": f"{label_a} vs {label_b}",
         "label_a": label_a,
@@ -611,7 +616,7 @@ def _compare_paired_record_sets(recs_a: List[dict], recs_b: List[dict], label_a:
         "gt_b_pct": round(100.0 * sum(hits_b) / max(len(hits_b), 1), 2),
         "diff_pct": diff_pt,
         "diff_ci95_cluster_bootstrap": [diff_lo, diff_hi],
-        **mc,
+        **perm,
     }
 
 
@@ -1091,10 +1096,12 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
             "allele_concordance_pct": _pct(sum(r["al_hits"] for r in g_recs), 2 * len(g_recs)),
         }
 
-    # 6. Score the 25 Cross-Plate Anchor samples on S0005 (independent control files; timed cleanly)
+    # 6. Score the 25 Cross-Plate Anchor samples on S0005 (explicitly excluding anchor IDs N182 & Q475 from bin fitting!)
     anchor_dir = fsa_root / "Anchor samples"
     anchor_fsas = sorted(anchor_dir.glob("*.fsa"))
-    s0005_panel_bins = _fit_group_bins("G1", sorted(truth.keys()), "peak_preserving", 120.0, 0.65)["S0005"][0].bins
+    anchor_excluded_ids = ("N182", "Q475")
+    non_anchor_train_inds = [ind for ind in sorted(truth.keys()) if ind.upper() not in anchor_excluded_ids]
+    s0005_panel_bins = _fit_group_bins("G1", non_anchor_train_inds, "peak_preserving", 120.0, 0.65)["S0005"][0].bins
     s0005_anc_mk = Marker("S0005", "yellow", 190.0, 270.0, repeat=2, bins=s0005_panel_bins)
     anc_panel = Panel("Anchor_S0005", "ISAG-FAO-20", markers=[s0005_anc_mk])
     anchor_sizes: Dict[Tuple[str, int], List[float]] = defaultdict(list)
@@ -1228,6 +1235,7 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
         "per_marker_cv": per_marker_cv,
         "cross_plate_anchors": {
             "n_anchor_runs": len(anchor_fsas),
+            "anchor_ids_excluded_from_bin_fit": list(anchor_excluded_ids),
             "n_locus_calls": anchor_rep_tot,
             "genotype_repeatability_pct": _pct(anchor_rep_hits, anchor_rep_tot),
             "genotype_repeatability_ci95": list(_wilson_ci(anchor_rep_hits, anchor_rep_tot)),
@@ -1265,11 +1273,11 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
         )
     print(
         f"  Tier 3 Shipped Default (+1bp, auto_bins): GT={cv_def_auto_sum['genotype_concordance_pct']}% {cv_def_auto_sum['genotype_ci95']} | "
-        f"(±0.65: {cv_def_065_sum['genotype_concordance_pct']}% vs no-rescue {cv_def_nores_sum['genotype_concordance_pct']}%, McNemar p={paired_tests['shipped_default_with_vs_without_1bp_rescue']['p_value']})"
+        f"(±0.65: {cv_def_065_sum['genotype_concordance_pct']}% vs no-rescue {cv_def_nores_sum['genotype_concordance_pct']}%, cluster perm p={paired_tests['shipped_default_with_vs_without_1bp_rescue']['p_value']})"
     )
     print(
         f"  Tier 3 Baseline Ablation (120 RFU): PP={cv_120_sum['genotype_concordance_pct']}% vs RM={cv_rm_sum['genotype_concordance_pct']}% "
-        f"(Δ={paired_tests['peak_preserving_vs_rolling_min_120rfu']['diff_pct']:+.2f}%, cluster CI {paired_tests['peak_preserving_vs_rolling_min_120rfu']['diff_ci95_cluster_bootstrap']}, McNemar p={paired_tests['peak_preserving_vs_rolling_min_120rfu']['p_value']})"
+        f"(Δ={paired_tests['peak_preserving_vs_rolling_min_120rfu']['diff_pct']:+.2f}%, cluster CI {paired_tests['peak_preserving_vs_rolling_min_120rfu']['diff_ci95_cluster_bootstrap']}, cluster perm p={paired_tests['peak_preserving_vs_rolling_min_120rfu']['p_value']})"
     )
     print(
         f"  Plate-Grouped Transfer Sensitivity: GT={plate_cv_sum['genotype_concordance_pct']}% {plate_cv_sum['genotype_ci95']} (n={plate_cv_sum['n_genotypes']})"
@@ -2501,9 +2509,9 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
     lines.extend(
         [
             "",
-            "**Paired Statistical Comparisons on Identical Held-Out Genotypes (Whole-Pig Clustered Bootstrap Diff CI + McNemar's Test):**",
+            "**Cluster-Valid Paired Comparisons (Whole-Pig Cluster Bootstrap Diff 95% CI + Whole-Individual Sign-Flip Permutation Test, `n = 196` pigs):**",
             "",
-            "| Comparison (`A` vs `B`) | `A` Exact GT | `B` Exact GT | Paired Δ (`A - B`, Cluster 95% CI) | Discordant (`A+/B-` vs `A-/B+`) | McNemar *p* |",
+            "| Comparison (`A` vs `B`) | `A` Exact GT | `B` Exact GT | Paired Δ (`A - B`, Cluster 95% CI) | Pigs (`A > B` / `B > A` / Tied) | Cluster Perm. *p* |",
             "|---|---:|---:|---:|---:|---:|",
         ]
     )
@@ -2517,15 +2525,15 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
         lines.append(
             f"| {pt['label_a']} vs. {pt['label_b']} | {pt['gt_a_pct']:.2f}% | {pt['gt_b_pct']:.2f}% | "
             f"{pt['diff_pct']:+.2f}% ({dci[0]:+.2f} to {dci[1]:+.2f}%) | "
-            f"{pt['only_a']} vs {pt['only_b']} | {_fmt_p(pt['p_value'])} |"
+            f"{pt['clusters_a_better']} / {pt['clusters_b_better']} / {pt['clusters_tied']} | {_fmt_p(pt['p_value'])} |"
         )
 
     lines.extend(
         [
             "",
-            "**Plate Distribution Across Multiplex Groups (`AbifFile.header().container`):**",
+            "**Laboratory Plate Distribution Within Each Multiplex Marker Panel (`G1`–`G7` are 7 distinct marker panels, not plates; CE plate IDs read from `AbifFile.header().container`):**",
             "",
-            "| Multiplex Group | Individuals | Distinct Plates | Largest Single Plate (`n`, % of group) | Plate-Transfer Exact GT |",
+            "| Multiplex Marker Panel | Individuals | Distinct Lab Plates | Largest Single Plate (`n`, % of panel) | Whole-Plate Transfer Exact GT |",
             "|---|---:|---:|---|---:|",
         ]
     )
@@ -2566,7 +2574,7 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
             "",
             f"- **Poelchau & Hamrick (2012) *Bursera simaruba* AFLP (Preliminary / Experimental)** (`10.5061/dryad.jr421`, **{aflp['n_trees_scored']} calibrated trees × {aflp['n_loci']} loci = {aflp['n_binary_calls']:,} binary 0/1 calls**): uncurated nominal-bin concordance **{aflp['concordance_pct']:.2f}%** (tree-clustered 95% CI {_ci(aflp['concordance_ci95'])}; sensitivity {aflp['sensitivity_pct']:.2f}%, specificity {aflp['specificity_pct']:.2f}%, F1 {aflp['f1_pct']:.2f}%, Cohen's κ = {aflp['cohens_kappa']:.4f}). *Caveat:* AFLP support is preliminary/experimental and requires manual bin curation and locus-specific RFU thresholds.",
             f"- **AFLP Technical Replicate Repeatability** (`{aflp['technical_replicates']['n_pairs']}` `_rep_` pairs, `{aflp['technical_replicates']['n_binary_comparisons']:,}` locus comparisons): **{aflp['technical_replicates']['binary_repeatability_pct']:.2f}%** (pair-clustered 95% CI {_ci(aflp['technical_replicates']['binary_repeatability_ci95'])}; mismatch error **{aflp['technical_replicates']['mismatch_error_pct']:.2f}%**, median Jaccard **{aflp['technical_replicates']['median_jaccard']:.4f}**).",
-            f"- **Banayo et al. (2023) 25 Cross-Plate Anchor Runs (`S0005`)** (`{pigs['cross_plate_anchors']['n_anchor_runs']}` runs, `{pigs['cross_plate_anchors']['n_locus_calls']}` locus calls): genotype repeatability **{pigs['cross_plate_anchors']['genotype_repeatability_pct']:.2f}%**; cross-plate sizing SD across allele series: **min {pigs['cross_plate_anchors']['min_sizing_sd_bp']:.4f} bp**, **median {pigs['cross_plate_anchors']['median_sizing_sd_bp']:.4f} bp**, **max {pigs['cross_plate_anchors']['max_sizing_sd_bp']:.4f} bp**.",
+            f"- **Banayo et al. (2023) 25 Cross-Plate Anchor Runs (`S0005`)** (`{pigs['cross_plate_anchors']['n_anchor_runs']}` runs in `Anchor samples/`, excluded from all CV folds; anchor animals `N182` and `Q475` also explicitly excluded from `S0005` bin fitting): genotype repeatability **{pigs['cross_plate_anchors']['genotype_repeatability_pct']:.2f}%**; cross-plate sizing SD across allele series: **min {pigs['cross_plate_anchors']['min_sizing_sd_bp']:.4f} bp**, **median {pigs['cross_plate_anchors']['median_sizing_sd_bp']:.4f} bp**, **max {pigs['cross_plate_anchors']['max_sizing_sd_bp']:.4f} bp**.",
             f"- **Kuesters et al. (2025) `pooledpeaks` Technical Replicates & Software Agreement** (`10.21105/joss.07853`, 6 `a`/`b` pairs across 2012 Model 3730 & 2022 SeqStudio `MODL 3200`, `{pp['n_total_peaks_rep_a']}` peaks detected in replicate `a`):",
             f"  - At `≤ 0.8 bp` matching cutoff: `{pp['cutoff_sensitivity']['0.8_bp']['n_matched_shared_peaks']}/{pp['n_total_peaks_rep_a']}` ({pp['cutoff_sensitivity']['0.8_bp']['matched_pct_of_rep_a']:.1f}%) matched peaks, median `|Δbp|` = **{pp['cutoff_sensitivity']['0.8_bp']['median_abs_diff_bp']:.4f} bp**, SD = **{pp['cutoff_sensitivity']['0.8_bp']['overall_replicate_sd_bp']:.4f} bp** (2012 Model 3730: `{pp['cutoff_sensitivity']['0.8_bp']['run2012_3730_sd_bp']:.4f} bp`; 2022 SeqStudio: `{pp['cutoff_sensitivity']['0.8_bp']['run2022_seqstudio_sd_bp']:.4f} bp`).",
             f"  - At `≤ 1.0 bp` matching cutoff: `{pp['cutoff_sensitivity']['1.0_bp']['n_matched_shared_peaks']}/{pp['n_total_peaks_rep_a']}` ({pp['cutoff_sensitivity']['1.0_bp']['matched_pct_of_rep_a']:.1f}%) matched peaks, median `|Δbp|` = **{pp['cutoff_sensitivity']['1.0_bp']['median_abs_diff_bp']:.4f} bp**, SD = **{pp['cutoff_sensitivity']['1.0_bp']['overall_replicate_sd_bp']:.4f} bp**.",
@@ -2605,8 +2613,8 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
                 f"- **6-Dataset Unified Objective Calibration (`n = {pc['n_files']}`, harmonized: monotonic 200-pt curve + `≥ 6` peaks + `≥ 6`-peak median interior LOO `≤ 1.0 bp` at documented tool defaults):** FragmentMapper (`50 RFU`) **{pc['fragmentmapper_unified_pct']:.1f}%** vs. Fragman `{pr['tools']['fragman']['version']}` (`100 RFU`) **{pc['fragman_unified_pct']:.1f}%** vs. Fraggler `{pr['tools']['fraggler']['version']}` (`200 RFU`) **{pc['fraggler_unified_pct']:.1f}%** (matched-RFU sweep at 50 / 100 / 200 RFU reported in `PEER_COMPARISON.md`).",
                 f"- **Matched-Subset Interior LOO Sizing Error (`n = {ml['n_common_traces']}` commonly calibrated traces):** FragmentMapper **{ml['fragmentmapper']['median_bp']:.4f} bp** vs. Fragman **{ml['fragman']['median_bp']:.4f} bp**.",
                 f"- **Banayo et al. (2023) Pigs 20-SSR (`n = {ppig_m['fragmentmapper']['n_genotypes']:,}` global 5-fold CV, both tools learning training bins via their own callers):**",
-                f"  - *Matched `120 RFU / ±0.65 bp`:* FragmentMapper **{ppig_m['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(ppig_m['fragmentmapper']['genotype_ci95'])} exact GT vs. Fragman (`score.markers`-trained) **{ppig_m['fragman']['genotype_concordance_pct']:.2f}%** {_ci(ppig_m['fragman']['genotype_ci95'])} (paired Δ = **{ppig_m['paired_comparison']['diff_pct']:+.2f}%**, McNemar *p* = `{_fmt_p(ppig_m['paired_comparison']['p_value'])}`).",
-                f"  - *Documented Defaults (FM `50 RFU + 1-bp rescue` vs. Fragman `200 RFU / ±0.50 bp`):* FragmentMapper **{ppig_d['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(ppig_d['fragmentmapper']['genotype_ci95'])} exact GT vs. Fragman **{ppig_d['fragman']['genotype_concordance_pct']:.2f}%** {_ci(ppig_d['fragman']['genotype_ci95'])} (paired Δ = **{ppig_d['paired_comparison']['diff_pct']:+.2f}%**, McNemar *p* = `{_fmt_p(ppig_d['paired_comparison']['p_value'])}`).",
+                f"  - *Matched `120 RFU / ±0.65 bp`:* FragmentMapper **{ppig_m['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(ppig_m['fragmentmapper']['genotype_ci95'])} exact GT vs. Fragman (`score.markers`-trained) **{ppig_m['fragman']['genotype_concordance_pct']:.2f}%** {_ci(ppig_m['fragman']['genotype_ci95'])} (paired Δ = **{ppig_m['paired_comparison']['diff_pct']:+.2f}%**, whole-pig cluster 95% CI `{ppig_m['paired_comparison']['diff_ci95_cluster_bootstrap'][0]:+.2f}` to `{ppig_m['paired_comparison']['diff_ci95_cluster_bootstrap'][1]:+.2f}%`, cluster perm. *p* = `{_fmt_p(ppig_m['paired_comparison']['p_value'])}`).",
+                f"  - *Documented Defaults (FM `50 RFU + 1-bp rescue` vs. Fragman `200 RFU / ±0.50 bp`):* FragmentMapper **{ppig_d['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(ppig_d['fragmentmapper']['genotype_ci95'])} exact GT vs. Fragman **{ppig_d['fragman']['genotype_concordance_pct']:.2f}%** {_ci(ppig_d['fragman']['genotype_ci95'])} (paired Δ = **{ppig_d['paired_comparison']['diff_pct']:+.2f}%**, whole-pig cluster 95% CI `{ppig_d['paired_comparison']['diff_ci95_cluster_bootstrap'][0]:+.2f}` to `{ppig_d['paired_comparison']['diff_ci95_cluster_bootstrap'][1]:+.2f}%`, cluster perm. *p* = `{_fmt_p(ppig_d['paired_comparison']['p_value'])}`).",
                 f"- **Throughput:** 6-dataset calibration **{pspd['calib_512']['fragmentmapper_tps']:.1f} traces/s** ({pspd['calib_512']['fragmentmapper_tps'] / max(pspd['calib_512']['fragman_tps'], 0.1):.1f}× vs. Fragman, {pspd['calib_512']['fragmentmapper_tps'] / max(pspd['calib_512']['fraggler_tps'], 0.1):.1f}× vs. Fraggler); Banayo 20-SSR cohort **{pspd['pigs_cohort']['fragmentmapper_tps']:.1f} traces/s** ({pspd['pigs_cohort']['fragmentmapper_tps'] / max(pspd['pigs_cohort']['fragman_tps'], 0.1):.1f}× vs. Fragman).",
             ]
         )
