@@ -193,7 +193,7 @@ class ExportStudioDialog(QDialog):
         # Left configuration tabs
         self.tabs = QTabWidget()
         self.tabs.setMinimumWidth(340)
-        self.tabs.setMaximumWidth(560)
+        self.tabs.setMaximumWidth(600)
         self._build_plots_tab(initial_marker, initial_x_range, initial_dyes, initial_panes)
         self._build_table_files_tab()
         self._build_report_tab()
@@ -257,16 +257,31 @@ class ExportStudioDialog(QDialog):
         b_print = QPushButton("Print...")
         b_print.setToolTip("Send all previewed pages directly to a system printer or macOS/Windows PDF printer")
         b_print.clicked.connect(self.print_direct)
-        b_close = QPushButton("Close")
-        b_close.clicked.connect(self.accept)
+        self.btn_close = QPushButton("Close")
+        self.btn_close.clicked.connect(self.accept)
         bot.addWidget(b_print)
         bot.addStretch()
-        bot.addWidget(b_close)
+        bot.addWidget(self.btn_close)
         rl.addLayout(bot)
 
         split.addWidget(right)
+        split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
+        split.setSizes([520, 760])
         root.addWidget(split)
+
+    def set_embedded(self, embedded: bool):
+        if hasattr(self, "btn_close"):
+            self.btn_close.setVisible(not bool(embedded))
+
+    def _wrap_tab_scroll(self, content: QWidget) -> QScrollArea:
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        sa.setWidget(content)
+        return sa
 
     def _build_plots_tab(self, initial_marker, initial_x_range, initial_dyes, initial_panes):
         w = QWidget()
@@ -276,6 +291,7 @@ class ExportStudioDialog(QDialog):
 
         g_lay = QGroupBox("Page Layout && Region")
         fl = QFormLayout(g_lay)
+        fl.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         fl.setSpacing(7)
 
         self.layout_preset_cb = QComboBox()
@@ -352,6 +368,7 @@ class ExportStudioDialog(QDialog):
         # Colours & visual style
         g_style = QGroupBox("Channels, Colours && Styling")
         sf = QFormLayout(g_style)
+        sf.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         sf.setSpacing(7)
 
         self.preset_cb = QComboBox()
@@ -360,7 +377,7 @@ class ExportStudioDialog(QDialog):
         sf.addRow("Colour Palette:", self.preset_cb)
 
         dye_row = QHBoxLayout()
-        dye_row.setSpacing(5)
+        dye_row.setSpacing(3)
         self.dye_chks: List[QCheckBox] = []
         self.dye_col_btns: Dict[str, QPushButton] = {}
         default_vis = initial_dyes if initial_dyes is not None else [0, 1, 2, 3]
@@ -372,7 +389,7 @@ class ExportStudioDialog(QDialog):
             dye_row.addWidget(chk)
 
             cb_btn = QPushButton()
-            cb_btn.setFixedSize(20, 20)
+            cb_btn.setFixedSize(16, 16)
             if dname == "yellow":
                 cb_btn.setToolTip(
                     "Choose colour for yellow channel (defaults to high-contrast amber-gold #D99B00 "
@@ -445,6 +462,7 @@ class ExportStudioDialog(QDialog):
         # Output format & resolution
         g_out = QGroupBox("Export Format && Resolution")
         of = QFormLayout(g_out)
+        of.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         fmt_row = QHBoxLayout()
         self.plot_fmt_cb = QComboBox()
         self.plot_fmt_cb.addItems(["PNG (Raster)", "PDF (Multi-Page Vector)", "SVG (Editable Vector)", "TIFF (Publication)", "JPEG"])
@@ -462,7 +480,13 @@ class ExportStudioDialog(QDialog):
         of.addRow("", b_exp_plots)
         lay.addWidget(g_out)
         lay.addStretch()
-        self.tabs.addTab(w, "Plots")
+        self.tabs.addTab(self._wrap_tab_scroll(w), "Plots")
+        for cb in (self.layout_preset_cb, self.page_size_cb, self.panes_cb, self.cols_cb, self.region_cb, self.yscale_cb, self.preset_cb, self.exp_lbl_cb, self.plot_fmt_cb, self.dpi_cb):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(4)
+            cb.setMinimumWidth(0)
+        for sb in (self.xmin_sb, self.xmax_sb, self.lw_sb, self.fs_sb):
+            sb.setMinimumWidth(56)
 
     def _build_table_files_tab(self):
         w = QWidget()
@@ -600,7 +624,7 @@ class ExportStudioDialog(QDialog):
         tf.addRow("", b_exp_tbl)
         lay.addWidget(g_tbl, 1)
 
-        self.tabs.addTab(w, "Table && Files")
+        self.tabs.addTab(self._wrap_tab_scroll(w), "Table && Files")
         self._update_export_readiness_label()
 
     def _build_report_tab(self):
@@ -681,7 +705,7 @@ class ExportStudioDialog(QDialog):
         lay.addWidget(g_act)
         lay.addStretch()
 
-        self.tabs.addTab(w, "Analysis Report")
+        self.tabs.addTab(self._wrap_tab_scroll(w), "Analysis Report")
 
     # --------------------------------------------------------- Helpers
     def _on_region_changed(self):

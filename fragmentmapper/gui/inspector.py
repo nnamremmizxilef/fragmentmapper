@@ -226,7 +226,7 @@ class SampleInspectorDialog(QDialog):
     def _build_sample_sidebar(self) -> QWidget:
         panel = QWidget()
         panel.setObjectName("SidebarPanel")
-        panel.setMinimumWidth(165)
+        panel.setMinimumWidth(195)
         panel.setMaximumWidth(320)
         sl = QVBoxLayout(panel)
         sl.setContentsMargins(8, 8, 8, 8)

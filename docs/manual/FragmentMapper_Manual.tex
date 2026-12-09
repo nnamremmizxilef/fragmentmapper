@@ -1,4 +1,4 @@
-% FragmentMapper User Manual & Scientific Reference (v0.3.0)
+% FragmentMapper User Manual & Scientific Reference (v0.4.0)
 % Compile from repository root:
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
@@ -36,7 +36,7 @@
   linkcolor=FMPrimary,
   urlcolor=FMAccent,
   citecolor=FMPrimary,
-  pdftitle={FragmentMapper v0.3.0 User Manual \& Scientific Reference},
+  pdftitle={FragmentMapper v0.4.0 User Manual \& Scientific Reference},
   pdfauthor={Felix Zimmermann},
   pdfsubject={Capillary-Electrophoresis Fragment Analysis and Microsatellite Genotyping}
 }
@@ -57,7 +57,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\color{FMMuted}\leftmark}
-\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.3.0 Manual}
+\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.4.0 Manual}
 \fancyfoot[C]{\small\color{FMMuted}\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -115,7 +115,7 @@ for macOS, Windows, and Linux\par}
 \small
 \renewcommand{\arraystretch}{1.35}
 \begin{tabularx}{\linewidth}{@{}r X@{}}
-\textbf{Software Version:} & \textbf{0.3.0} \\
+\textbf{Software Version:} & \textbf{0.4.0} \\
 \textbf{Author \& License:} & Felix Zimmermann \textbullet{} MIT License (Open Source, Offline, Licence-Free) \\
 \textbf{Source \& Issues:} & \url{https://github.com/nnamremmizxilef/fragmentmapper} \\
 \textbf{Supported Inputs:} & \texttt{.fsa} / \texttt{.hid} (ABIF binary, read-only), \texttt{*\_Panels.txt}, \texttt{*\_Bins.txt} \\
@@ -143,18 +143,18 @@ or endorsed by any commercial instrument or software manufacturer.\\[4pt]
 Pre-built standalone packages for macOS, Windows, and Linux are published on \href{https://github.com/nnamremmizxilef/fragmentmapper/releases/latest}{GitHub Releases}:
 
 \begin{itemize}
-  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.3.0-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
-  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.3.0-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
-  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.3.0-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
+  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.4.0-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
+  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.4.0-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.4.0-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
   \item \textbf{From Source (macOS / Windows / Linux):} Install Python 3.10+, run \texttt{pip install -r requirements.txt}, and launch via \texttt{python -m fragmentmapper} (or double-click the macOS \texttt{.command} / Windows \texttt{.bat} launcher in the repository root).
 \end{itemize}
 
 \section{Offline Operation and Optional Updates}
 
-FragmentMapper operates \textbf{100\% offline} by default and makes no background network requests or startup telemetry calls, making it suitable for air-gapped laboratory computers. When an internet connection is available, users can optionally check for newer releases via \textit{Help $\rightarrow$ Check for Updates\dots} (or from the \textit{About FragmentMapper} dialog):
+FragmentMapper runs completely offline by default with no background network requests or startup telemetry, making it suitable for air-gapped laboratory workstations. When online, you can optionally check for newer releases via \textit{Help $\rightarrow$ Check for Updates\dots} (or from \textit{About FragmentMapper}):
 \begin{itemize}
-  \item Queries \href{https://github.com/nnamremmizxilef/fragmentmapper/releases}{GitHub Releases} \textbf{only when explicitly clicked}, showing version numbers, release notes, and the matching OS installer.
-  \item Clicking \ui{Download \& Install Update} streams the installer with live progress and cancellation support, verifies its \textbf{SHA-256 checksum} against the release's \texttt{SHA256SUMS.txt} manifest before replacing any local file, and launches the Windows \texttt{Setup.exe} wizard or opens the macOS \texttt{.dmg} disk image cleanly. Source checkouts also provide a safe fast-forward \ui{Update via Git Pull} option.
+  \item Queries \href{https://github.com/nnamremmizxilef/fragmentmapper/releases}{GitHub Releases} only when you click the menu item, showing version numbers, release notes, and the matching OS installer.
+  \item Clicking \ui{Download \& Install Update} streams the installer with live progress and cancel support, requires and verifies its SHA-256 checksum against the release's \texttt{SHA256SUMS.txt} manifest by default before installing (detecting corrupted or incomplete downloads), and launches the installer cleanly. Source checkouts also offer fast-forward \ui{Update via Git Pull}.
 \end{itemize}
 
 \section{Try Immediately with the Offline Demo Project}
@@ -194,16 +194,16 @@ Hover your cursor over any button, analysis parameter, checkbox, or table column
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{docs/images/01_samples_tab.png}
-  \caption{Main workspace showing the Projects sidebar, local SQLite archive counter, batch assignment controls, and the \texttt{Samples} table.}
+  \caption{Main workspace showing the expandable Projects sidebar with per-sample status dots, local SQLite archive counter, batch assignment controls, and the \texttt{Samples} table.}
 \end{figure}
 
 \begin{itemize}
-  \item \textbf{Tabbed Workspace \& Multi-Monitor Pop-Out:} Starting in v0.3.0, \ui{Samples Plot}, \ui{Size Match Editor}, \ui{Sample Inspector} (now directly on the main toolbar), \ui{Panel Manager}, \ui{Archive Browser}, and \ui{Export \& Print Studio} open by default as closable tabs inside the main workspace alongside the permanent \ui{Samples} and \ui{Genotypes} tabs. Click \ui{Pop Out} in any tool tab's header (or right-click the tab) to detach it onto a second monitor, click \ui{Dock as Tab} to return it, or switch the default globally via \textit{View $\rightarrow$ Open Tools as Workspace Tabs} or \textit{Settings\dots $\rightarrow$ Layout}.
-  \item \textbf{Projects Folder Organizer (Local \& Server Folders + Sidebar Undo/Redo):} Group projects into nested folders (\ui{+Folder}), filter instantly with \ui{Filter projects\dots}, reorder projects or folders via drag-and-drop or the header \ui{$\uparrow$ / $\downarrow$} controls, rename items (\key{F2} or right-click), or click \ui{Import Folder\dots} to import a local or mounted network/server folder directly as a Project (or a parent folder of plate subfolders as a Project Folder with one Project per plate). Projects display \textit{Local}, \textit{Network/Server}, or \textit{Offline} icons with source-path tooltips; right-click any project for \ui{Reveal Source Folder}, \ui{Relink Source Folder\dots} (always verifying \textbf{SHA-1 content checksums} so a moved folder can never bind mismatched trace data to existing calls), or \ui{Copy Traces Locally (Offline Copy)\dots}. Removing a project or folder (\key{Delete} or trash icon) strictly updates FragmentMapper's workspace and \textbf{never deletes or alters raw \texttt{.fsa}/\texttt{.hid} files on disk}. Dedicated header \ui{Undo / Redo} buttons (\key{Ctrl+Z}/\key{Cmd+Z} when the sidebar has focus) undo any move, rename, reorder, import, or accidental project removal.
-  \item \textbf{Spreadsheet-Speed Table Editing:} Double-clicking \textit{Sample Type}, \textit{Panel}, \textit{Size Standard}, or \textit{Analysis Method} opens the dropdown immediately and propagates your choice across all selected rows. Standard \key{Ctrl+C}/\key{Ctrl+V} copies and pastes cells or rectangular blocks, and \key{Ctrl+D} fills the top value down. All edits support multi-step \ui{Undo / Redo} (\key{Ctrl+Z}/\key{Ctrl+Y}).
-  \item \textbf{Project Panels Filter:} On shared lab computers with dozens of installed panels, click \ui{Project Panels\dots} to restrict dropdown menus to only the panels relevant to the active project.
-  \item \textbf{Multi-Level Sorting \& Review Bookmarks:} Hold \key{Shift} while clicking column headers (or click \ui{Multi-Sort\dots}) to sort by up to three columns (e.g.\ \textit{Sample Name} $\rightarrow$ \textit{Panel} $\rightarrow$ \textit{Well}). Tick \ui{Reviewed} (or filter via \ui{Unreviewed only}) to track review progress across large plates.
-  \item \textbf{Ploidy Column Display:} Use the top-right \ui{Allele columns} selector (\texttt{1, 2, 3, 4, 6, 8 alleles}) to show the exact number of allele, size, and height columns needed for haploid, diploid, or polyploid organisms.
+  \item \textbf{Tabbed Workspace \& Multi-Monitor Pop-Out:} Analytical tools (\ui{Samples Plot}, \ui{Size Match Editor}, \ui{Sample Inspector}, \ui{Panel Manager}, \ui{Archive Browser}, and \ui{Export \& Print Studio}) open as closable tabs inside the main window without resizing or expanding the window frame. Click \ui{Pop Out} in any tool tab's header (or right-click the tab) to move it onto a second monitor, click \ui{Dock as Tab} to return it, or change the default mode under \textit{View $\rightarrow$ Open Tools as Workspace Tabs}.
+  \item \textbf{Expandable Projects Organizer (Local \& Network Folders):} Group projects into nested folders (\ui{+Folder}), expand any project directly in the sidebar to see its samples with live sizing-status dots and review checkmarks, click a sample to highlight it in the table (or double-click to open its plot), and filter simultaneously across project and sample names via \ui{Filter projects \& samples\dots}. Click \ui{Import Folder\dots} to import a local or network plate folder directly as a project. Right-clicking a project offers \ui{Inspect Project Samples (Raw \& EPT)\dots}, \ui{Reveal Source Folder}, \ui{Relink Source Folder\dots} (verifying SHA-1 file hashes so moved folders never bind the wrong trace to existing calls), and \ui{Copy Traces Locally (Offline Copy)\dots}. Removing a project or folder only removes the entry from FragmentMapper and never touches raw \texttt{.fsa}/\texttt{.hid} files on disk; dedicated sidebar \ui{Undo / Redo} buttons reverse any move, rename, import, or removal.
+  \item \textbf{Spreadsheet-Speed Table Editing:} Double-clicking \textit{Sample Type}, \textit{Panel}, \textit{Size Standard}, or \textit{Analysis Method} opens the dropdown immediately and applies your choice to all selected rows. Standard \key{Ctrl+C}/\key{Ctrl+V} copies and pastes cells or blocks, and \key{Ctrl+D} fills the top value down. All edits support multi-step \ui{Undo / Redo} (\key{Ctrl+Z}/\key{Ctrl+Y}).
+  \item \textbf{Project Panels Filter:} On shared lab computers with dozens of installed panels, click \ui{Project Panels\dots} to keep the project's \textit{Panel} dropdown short and focused.
+  \item \textbf{Multi-Level Sorting \& Review Bookmarks:} Hold \key{Shift} while clicking column headers (or click \ui{Multi-Sort\dots}) to sort by up to three columns. Tick \ui{Reviewed} (or enable \ui{Unreviewed only}) to track your progress across large plates.
+  \item \textbf{Ploidy Column Display:} Use the top-right \ui{Allele columns} selector (\texttt{1--8 alleles}) to choose how many allele columns are shown in \ui{Genotypes} and table exports. Single-peak homozygote duplication always follows each call's biological ploidy (\texttt{ploidy = 2}), never the visual column count.
 \end{itemize}
 
 \section{\texttt{Genotypes} Tab and Quality Metrics}
@@ -214,7 +214,7 @@ Hover your cursor over any button, analysis parameter, checkbox, or table column
   \caption{The \texttt{Genotypes} tab with instant search, \texttt{Flagged only} and \texttt{Mismatches vs.\ Historical} filters, colour-coded review cues, and inline editable comments.}
 \end{figure}
 
-Every locus call receives a \textbf{Genotype Quality} score $\mathrm{GQ} \in [0,1]$, starting at $1.00$ and reduced by weighted penalties for any raised quality flag (Table~\ref{tab:flags}). Manually edited calls are highlighted in soft blue and preserved automatically on re-analysis; mismatches against imported historical genotypes (\textit{File $\rightarrow$ Import Historical Genotypes Table\dots}) are highlighted in soft red. For rapid exports without opening Export Studio, click \ui{Quick Export $\blacktriangledown$} (or press \key{Ctrl+E}) directly above the table to save \textbf{Long}, \textbf{Wide Matrix}, or \textbf{Binary 0/1 (AFLP)} tables in \texttt{.txt}/\texttt{.tsv}, \texttt{.csv}, or \texttt{.html}, or copy directly to the clipboard (with an optional \textit{Export currently filtered rows only} toggle).
+Every locus call receives a \textbf{Genotype Quality} score $\mathrm{GQ} \in [0,1]$, starting at $1.00$ and reduced by weighted penalties for any raised quality flag (Table~\ref{tab:flags}). Manually edited calls are highlighted in soft blue and preserved on re-analysis; if the sample's Panel, Size Standard, Analysis Method, Sample Type, manual sizing curve, or software version changes later, existing manual edits are tagged \flag{STALE} so outdated curations cannot slip into final tables unnoticed. Mismatches against imported historical genotypes (\textit{File $\rightarrow$ Import Historical Genotypes Table\dots}) are highlighted in soft red. For quick exports directly above the table, click \ui{Quick Export $\blacktriangledown$} (\key{Ctrl+E}) to save Long, Wide, or Binary 0/1 (AFLP) tables in \texttt{.txt}/\texttt{.tsv}, \texttt{.csv}, or \texttt{.html}, with built-in toggles to exclude \flag{STALE} manual calls, export \ui{Reviewed samples only}, or export only currently filtered rows.
 
 \begin{table}[htbp]
 \centering
@@ -234,7 +234,7 @@ Every locus call receives a \textbf{Genotype Quality} score $\mathrm{GQ} \in [0,
 \flag{LP} & $0.3$ & \textbf{Low Peak.} At least one called allele is below $2\times$ the channel's minimum RFU threshold; verify morphology against baseline noise. \\
 \flag{HB} & $0.3$ & \textbf{Heterozygote Imbalance.} Shorter allele in a diploid heterozygote is $<50\%$ of the taller allele's height; inspect for preferential amplification or elevated stutter. \\
 \flag{PU} & $0.3$ & \textbf{Spectral Pull-Up.} Bleed-through artefact detected via saturation-span, crater, or scaled shape-overlap analysis against another dye channel. \\
-\flag{STALE} & $0.3$ & \textbf{Stale Manual Edit.} Manually curated call was saved under an older Panel, Size Standard, or Analysis Method configuration hash; re-verify and re-save in \ui{Samples Plot} to clear. \\
+\flag{STALE} & $0.3$ & \textbf{Stale Manual Edit.} Manually curated call was saved under an older configuration hash (Panel, Size Standard, Method, Sample Type, manual sizing, or software version). Excluded from exports by default; re-verify and re-save in \ui{Samples Plot} to clear. \\
 \flag{XP} & $0.2$ & \textbf{Extra / Supplementary Peaks.} Substantial uncalled peak(s) remain beyond method ploidy; inspect for sample mixtures, contamination, or multi-allelic profiles. \\
 \bottomrule
 \end{tabularx}
@@ -385,17 +385,17 @@ Hovering over any field in \ui{Analysis Methods} shows a live explanation (unles
 
 \section{Sample Inspector: Metadata, Raw Traces \& EPT Run Telemetry}
 
-Click \ui{Sample Inspector} directly on the main toolbar, right-click any sample in the \ui{Samples} table or \ui{Samples Plot}, or press \key{Ctrl+I} to inspect the underlying read-only file across three diagnostic tabs:
+Open \ui{Sample Inspector} via the \ui{Inspect Raw / EPT} button in the \ui{Samples} tab bar, by right-clicking any project or sample in the sidebar, table, or \ui{Samples Plot}, or from \textit{Tools $\rightarrow$ Sample Inspector (Raw Data \& EPT)\dots} (\key{Ctrl+I}). When launched for a project, the left \ui{SAMPLES} sidebar lists every sample with live status dots, a search filter, and \key{< Prev} / \key{Next >} navigation so you can step through an entire plate without closing the inspector (your active ABIF tag filter and checked raw dye channels persist as you switch samples). Clicking a sample in the Projects sidebar while Sample Inspector is open also switches the inspector immediately. Three diagnostic tabs are provided:
 \begin{enumerate}
-  \item \textbf{Metadata \& ABIF Tags:} Summary header (instrument, model, capillary lane, run voltage \texttt{EPVt}, injection voltage/time \texttt{InVt}/\texttt{InSc}, oven temperature \texttt{Tmpr}, off-scale scan count) plus a searchable, TSV-copyable table of every binary tag in the file.
+  \item \textbf{Metadata \& ABIF Tags:} Summary header (instrument, model, capillary lane, sizing status badge, run voltage \texttt{EPVt}, injection voltage/time \texttt{InVt}/\texttt{InSc}, oven temperature \texttt{Tmpr}, off-scale scan count) plus a searchable, TSV-copyable table of every binary tag in the file.
   \item \textbf{Raw Traces (Uncorrected):} Displays raw un-baseline-corrected fluorescence traces per dye channel, with an optional dashed baseline-subtracted overlay to verify preprocessing.
   \item \textbf{EPT Run Telemetry:} Plots capillary electrophoresis run telemetry (\texttt{DATA5} Voltage in kV, \texttt{DATA6} Current in $\mu$A, \texttt{DATA7} Power in W, and \texttt{DATA8} Oven Temperature in $^\circ$C) with min/median/max statistics — making voltage dropouts, current spikes, or thermal instability immediately obvious (Figure~\ref{fig:ept}).
 \end{enumerate}
 
 \begin{figure}[htbp]
   \centering
-  \includegraphics[width=0.92\textwidth]{docs/images/08_sample_inspector_ept.png}
-  \caption{\texttt{Sample Inspector} showing summary run parameters and the 2$\times$2 capillary EPT run telemetry plots (Voltage, Current, Power, Oven Temperature).}
+  \includegraphics[width=0.96\textwidth]{docs/images/08_sample_inspector_ept.png}
+  \caption{Project-aware \texttt{Sample Inspector} hosted as a workspace tab, showing the searchable \texttt{SAMPLES} switcher sidebar, run summary card, and 2$\times$2 capillary EPT run telemetry plots.}
   \label{fig:ept}
 \end{figure}
 
@@ -418,7 +418,7 @@ Open \textit{Tools $\rightarrow$ Archive Browser} (\key{Ctrl+F}) to search acros
 Open via \ui{Export / Report\dots} (\key{Ctrl+P}). The right-hand \textbf{Live Print Preview} continuously displays \textbf{every page} of the active export (plots, tables, or the complete multi-page report with appended electropherograms) with zoom controls and direct system printing (\ui{Print\dots}):
 \begin{itemize}
   \item \textbf{Plots Tab:} Start from one-click \ui{Layout Presets} (\textit{Journal Single-Column SVG}, \textit{Journal Double-Column PDF}, \textit{A4 Multi-Sample Overview}, \textit{Presentation 16:9 PNG}) or customize vector/raster output (\texttt{PDF}, \texttt{SVG}, \texttt{PNG}, \texttt{TIFF}, \texttt{JPEG} at \texttt{150--1200 DPI}), \textit{Standard Capillary} (with high-contrast \texttt{\#D99B00} yellow), \textit{Okabe-Ito}, or custom dye palettes.
-  \item \textbf{Table \& Files Tab:} Customize sample export labels (prefix, find/replace), export unmodified renamed \texttt{.fsa} copies, and export genotype matrices in \textbf{Long}, \textbf{Wide} (for R, \texttt{adegenet}, \texttt{poppr}, Structure, or GenAlEx), or \textbf{Binary 0/1 (AFLP Presence--Absence)} (encoding unanalysed, failed-sizing, or \flag{SQ}-flagged samples cleanly as \texttt{NA}) in TSV/TXT, CSV, or HTML.
+  \item \textbf{Table \& Files Tab:} Customize sample export labels (prefix, find/replace), export unmodified renamed \texttt{.fsa} copies, and export genotype matrices in \textbf{Long}, \textbf{Wide} (for R, \texttt{adegenet}, \texttt{poppr}, Structure, or GenAlEx), or \textbf{Binary 0/1 (AFLP Presence--Absence)} (encoding unanalysed, \texttt{low}-quality/failed-sizing, or panel-absent bin entries cleanly as \texttt{NA} rather than false \texttt{0}) in TSV/TXT, CSV, or HTML. Dedicated \ui{Export Readiness} controls let you exclude \flag{STALE} manual calls (enabled by default) and filter to \ui{Reviewed samples only}, displaying a live \textit{Draft export} vs.\ \textit{Publication-ready} status banner.
   \item \textbf{Analysis Report Tab:} Enter your \ui{Operator / Analyst} name and \ui{Laboratory / Unit} (remembered automatically across sessions in preferences). The generated PDF/HTML document compiles: (1)~Project Overview \& Control QC Summary, (2)~Instrument \& Capillary Run Provenance (instrument/model, run/plate IDs, dates, dye set, run/injection voltages, injection time, oven temperature), (3)~Analysis Methods, Active Mobility Offsets, Size Standards \& Panel Specifications, (4)~Sample Inventory \& SQ Table, (5)~Formatted Genotype Table, (6)~Manual Audit Trail, and (7)~Appended Styled Electropherogram Pages.
 \end{itemize}
 
@@ -463,7 +463,7 @@ By default, calibrated fragment lengths $L(m)$ at scan $m$ are computed using th
   b = \frac{s_1 - s_3}{L_3 - L_1}, \qquad
   s_1 = \frac{L_1 - L_2}{m_1 - m_2},\; s_3 = \frac{L_3 - L_2}{m_3 - m_2},
 \end{equation}
-which matches $(L - L_0)(m - m_0) = c$ identically whenever curvature is non-zero and reduces smoothly to exact linear interpolation ($b = 0$) when $s_1 = s_3$. Interior intervals average the overlapping left- and right-shifted triplet curves. Interpolating cubic splines and global 2nd/3rd-order polynomials are also available, alongside built-in definitions for 500-Orange, 500-Red, 400HD-Red, 500-23frag-Red, and 600-Orange standards (plus automatic \texttt{MTRX(4)} spectral deconvolution for legacy single-capillary Model~310 \texttt{.fsa} files).
+which matches $(L - L_0)(m - m_0) = c$ identically whenever curvature is non-zero and reduces smoothly to exact linear interpolation ($b = 0$) when $s_1 = s_3$. Interior intervals average the overlapping left- and right-shifted triplet curves. Interpolating cubic splines and global 2nd/3rd-order polynomials are also available, alongside built-in definitions for 500-Orange, 500-Red, 400HD-Red, 500-23frag-Red, and 600-Orange standards. For legacy single-capillary Model~310 \texttt{.fsa} files containing raw un-deconvolved dye channels and a \texttt{MTRX(4)} colour matrix, \texttt{AbifFile.traces()} inspects the matrix orientation before applying it: standard inverse matrices (negative off-diagonals) are multiplied directly, well-conditioned forward mixing matrices (positive off-diagonals, condition number $<10^4$) are inverted cleanly, and singular or non-finite matrices are safely skipped.
 
 FragmentMapper computes a composite \textbf{Sizing Quality} score $\mathrm{SQ} \in [0,1]$ from full-ladder completeness (penalising both interior dropouts and truncated ends via $c_{\text{full}} \cdot (0.75 + 0.25\,c_{\text{int}})$), strict monotonicity verification (non-monotonic curves yield $\mathrm{SQ}=0$), and 4th-degree polynomial smoothness residuals $r_i$ ($n_{\text{matched}} \ge 6$, else $\mathrm{SQ}=0$):
 \begin{equation}
@@ -502,14 +502,18 @@ Adapted from Peccoud \cite{peccoud2025} and generalized to arbitrary ploidy ($1\
   \item Supports \textbf{two-pass non-aliasing per-project linear marker mobility offsets} $y = a + b x$ (polymer scale factors $0.93 \le b \le 1.07$), fitted via robust per-bin medians without modifying master panel definitions.
 \end{itemize}
 
-\section{External Validation and Performance Benchmarks}
+\section{Validation and Performance Benchmarks (v0.4.0 Frozen Protocol)}
 
-FragmentMapper v0.3.0 was benchmarked reproducibly via \texttt{benchmarks/download\_datasets.py} (SHA-256 dataset manifest in \texttt{benchmarks/dataset\_manifest.sha256}, pinned environments in \texttt{benchmarks/requirements\_bench.txt}) and \texttt{benchmarks/run\_validation.py} on \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 datasets representing 5 independent research groups} spanning 4 capillary instrument models (Models 310, 3730, 3730xl, and SeqStudio \texttt{MODL 3200}), 4- and 5-dye chemistries, and 4 internal size standards, plus an independently verified 50-trace ladder peak-identity ground-truth set and 8 encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
+FragmentMapper v0.4.0 was benchmarked reproducibly under the frozen protocol in \path{benchmarks/PROTOCOL.md} (Git commits \texttt{550e6c7a9152} and \texttt{3e1c13599e86}, clean working tree, protocol SHA-256 \texttt{93f855ae1f1d03ed}) using SHA-256-verified public datasets (\texttt{dataset\_manifest.sha256}) and directly installable dependency files (\texttt{requirements\_bench.txt}, \texttt{requirements\_fraggler.txt}, and \texttt{install\_r\_deps.R} inside \texttt{benchmarks/}). The suite spans \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 datasets representing 5 independent research groups} (4 instrument models: Models 310, 3730, 3730xl, and SeqStudio \texttt{MODL 3200}; 4- and 5-dye chemistries; 4 internal size standards), plus 8 encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
+
+\begin{fmcallout}{Developmental vs.\ Prospective Validation Scope}
+All six public datasets below were inspected during FragmentMapper v0.1.4--v0.3.0 development. Cross-validation on these cohorts therefore evaluates empirical bin-learning generalization and developmental benchmark behavior rather than an untouched prospective test of the calling algorithm. A prospective validation of this frozen v0.4.0 release on previously unseen laboratory runs is planned separately. In addition, algorithm-seeded ladder annotations used in v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent blind human ladder annotation and evaluation are supported by the standalone tool \texttt{benchmarks/annotate\_ladders\_blind.py}.
+\end{fmcallout}
 
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.98\textwidth]{docs/images/09_validation_benchmarks.png}
-  \caption{External validation and performance benchmarks for FragmentMapper v0.3.0 across 4,782 publicly archived \texttt{.fsa} traces from 6 datasets (5 independent research groups), 50-trace ladder peak-identity ground truth, leak-free 5-fold CV, and 100,000-sample SQLite archive scaling.}
+  \caption{Validation and performance benchmarks for FragmentMapper v0.4.0 under the frozen protocol across 4,782 publicly archived \texttt{.fsa} traces from 6 datasets (5 independent research groups), nested 5$\times$4 and plate-transfer microsatellite CV (whole-individual clustered bootstrap 95\% CIs), preliminary AFLP, and 100,000-sample SQLite archive scaling.}
   \label{fig:validation}
 \end{figure}
 
@@ -521,70 +525,68 @@ FragmentMapper v0.3.0 was benchmarked reproducibly via \texttt{benchmarks/downlo
 \renewcommand{\arraystretch}{1.15}
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X l r r r r@{}}
 \toprule
-\textbf{External Dataset (DOI)} & \textbf{Standard} & \textbf{Traces} & \textbf{Pass ($\mathrm{SQ}\ge 0.75$)} & \textbf{Unified} & \textbf{LOO $|\Delta\mathrm{bp}|$} \\
+\textbf{External Dataset (Citation)} & \textbf{Standard} & \textbf{Traces} & \textbf{Pass ($\mathrm{SQ}\ge 0.75$)} & \textbf{Unified} & \textbf{LOO $|\Delta\mathrm{bp}|$} \\
 \midrule
-Banayo et al.\ (2023) Pigs (\texttt{dryad.b8gtht7gg}) & 400HD-Red & 1,518 & 100.0\% & 100.0\% & 0.092 bp \\
-SW Florida Turtles 2013--15 (\texttt{dryad.q2kf0}) & 500(-250)-Orange & 929 & 95.8\% & 78.9\% & 0.688 bp \\
-Florida Turtles 2016 Repeats (\texttt{dryad.t38b3k2}) & 500(-250)-Orange & 611 & 93.0\% & 90.0\% & 0.582 bp \\
-\textit{Plukenetia} AFLP, Model 310 (\texttt{dryad.j702j}) & 600-Orange & 852 & 99.7\% & 99.8\% & 0.229 bp \\
-Poelchau \& Hamrick (2012) AFLP (\texttt{dryad.jr421}) & 500-23frag-Red & 860 & 99.2\% & 99.5\% & 0.139 bp \\
-Kuesters et al.\ (2025) \texttt{pooledpeaks} (\texttt{joss.07853}) & 600-Orange & 12 & 100.0\% & 100.0\% & 0.151 bp \\
+Banayo et al.\ (2023) Pigs \cite{banayo2023} & 400HD-Red & 1,518 & 100.0\% & 100.0\% & 0.092 bp \\
+Lasala et al.\ (2018) Turtles 2013--15 \cite{lasala2018} & 500(-250)-Orange & 929 & 95.8\% & 78.9\% & 0.688 bp \\
+Lasala et al.\ (2020) Turtles 2016 \cite{lasala2020} & 500(-250)-Orange & 611 & 93.0\% & 90.0\% & 0.582 bp \\
+Va\v{s}ek et al.\ (2017) \textit{Plukenetia}, 310 \cite{vasek2017} & 600-Orange & 852 & 99.7\% & 99.8\% & 0.229 bp \\
+Poelchau \& Hamrick (2012) AFLP \cite{poelchau2012} & 500-23frag-Red & 860 & 99.2\% & 99.5\% & 0.139 bp \\
+Kuesters et al.\ (2025) \texttt{pooledpeaks} \cite{kuesters2025} & 600-Orange & 12 & 100.0\% & 100.0\% & 0.151 bp \\
 \midrule
-\textbf{Total (100.0\% parsed \& EPT coverage)} & \textbf{4 standards} & \textbf{4,782} & \textbf{98.08\%} & \textbf{94.50\%} & \textbf{0.182 bp} \\
+\textbf{Total (100.0\% parsed \& EPT coverage)} & \textbf{4 standards} & \textbf{4,782} & \textbf{98.08\%} & \textbf{94.50\%} & \textbf{0.1825 bp} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Key empirical validation findings:
+Key empirical findings (all multi-locus genotyping and AFLP 95\% confidence intervals use whole-individual / whole-tree clustered nonparametric bootstrap resampling with $B = 2{,}000$ replicates, \texttt{seed = 42}):
 \begin{itemize}
-  \item \textbf{Independent 50-Trace Ladder Peak-Identity Ground Truth (\texttt{annotated\_ladders\_50.json}, 49 valid ladders = 1,043 verified peaks + 1 failed injection):} Exact fragment-identity sensitivity \textbf{97.22\%} (95\% CI 96.04--98.06\%), precision \textbf{96.20\%}, F1 \textbf{96.71\%}, non-ladder candidate specificity \textbf{98.27\%} (against 2,312 background peaks), full-ladder exact recovery on \textbf{24/49} traces, and \textbf{1/1} failed injection cleanly rejected.
-  \item \textbf{Sizing Algorithm Precision ($n = 4{,}690$ calibrated traces, interior LOO cross-validation):} \texttt{local\_southern} achieved the lowest median error (\textbf{0.1825 bp}, IQR 0.3751 bp), ahead of \texttt{poly3} (0.1829 bp, IQR 0.5363 bp), \texttt{cubic\_spline} (0.2208 bp, IQR 0.4812 bp), and \texttt{poly2} (0.6854 bp, IQR 0.8299 bp). Automatic Model~310 \texttt{MTRX(4)} deconvolution raised calibration from 90.0\% to 100.0\% ($n=100$), and 8/8 encrypted ABIF v3.00 \texttt{.hid} files were cleanly rejected.
-  \item \textbf{Diploid Microsatellite Concordance (Strict Off-Bin Scoring):} On Banayo et al.\ (2023) Philippine pigs (196 individuals $\times$ 20 ISAG--FAO dinucleotide SSRs = 3,761 held-out genotypes under leak-free 5-fold CV with training-fold-only allele catalogues and marker bounds), uncalibrated nominal bins (Tier~1) scored 26.62\% GT and unsupervised offset (Tier~2) scored 45.92\% GT. Under leak-free 5-fold CV (120~RFU, \texttt{peak\_preserving}), automated concordance reached \textbf{86.52\%} exact GT (95\% CI 85.39--87.57\%) / \textbf{92.20\%} alleles, rising to \textbf{94.38\%} exact GT / \textbf{96.72\%} alleles within the $\mathrm{GQ} \ge 0.75$ pass gate (71.0\% of calls; flagged calls 67.28\% GT), while flagging \textbf{33/36 (91.7\%)} novel unseen alleles as off-bin or low-GQ. Shipped \texttt{Microsatellite Default} (50~RFU) achieved 85.80\% GT (94.04\% at $\mathrm{GQ} \ge 0.75$); \texttt{rolling\_min} ablation (120~RFU) achieved 87.64\% GT on these clean 3730xl runs. Across 25 cross-plate \texttt{S0005} anchor runs, repeatability was \textbf{96.0\%} with cross-plate sizing SD \textbf{0.0763 bp} (min), \textbf{0.1107 bp} (median), and \textbf{0.1400 bp} (max). In developmental evaluation on SW Florida loggerhead turtles (37 individuals $\times$ 7 tetranucleotide SSRs, 259 genotypes), \ui{Run Mobility Offset} achieved \textbf{89.58\%} exact GT (95\% CI 85.26--92.74\%) / \textbf{94.21\%} alleles under both 150~RFU and shipped 50~RFU Default (rising to \textbf{94.32\%} GT / \textbf{97.16\%} alleles at $\mathrm{GQ} \ge 0.75$), outperforming \texttt{rolling\_min} (83.01\% GT) by +6.57 percentage points.
-  \item \textbf{Preliminary AFLP \& Multi-Instrument Replicates:} On Poelchau \& Hamrick (2012) \textit{Bursera simaruba} AFLP profiles (586 calibrated trees $\times$ 152 loci = 89,072 binary calls, uncurated nominal bins), preliminary concordance was \textbf{79.70\%} (F1 79.50\%, $\kappa = 0.594$) with 74.45\% technical replicate repeatability across 38 \texttt{\_rep\_} pairs (manual bin and RFU curation required for publication-grade AFLP). On Kuesters et al.\ (2025) \texttt{pooledpeaks} (6 replicate pairs across 2012 Model~3730 and 2022 \textbf{SeqStudio} \texttt{MODL 3200}, 211 rep-\texttt{a} peaks), replicate sizing SD was \textbf{0.0964 bp} at $\le 0.8\text{ bp}$ (122/211 matched; 3730: 0.1467 bp, SeqStudio: 0.0488 bp) and 0.1871 bp at $\le 1.0\text{ bp}$ (130/211 matched); software-to-software pooled \texttt{Shae\_10} frequency agreement vs.\ published \texttt{pooledpeaks} R output was Pearson $r = \mathbf{0.9999}$ ($\mathrm{MAE} = 0.0017$, $n = 33$).
-  \item \textbf{Throughput, Real Disk Indexing \& SQLite Scalability:} End-to-end batch scoring of all 1,518 Banayo pig traces (4,306 locus calls) completed in \textbf{39.50 s} (\textbf{38.4 traces/s}, \textbf{109.0 calls/s}; peak RSS \textbf{497.3 MB}). Real \texttt{.fsa} disk-read + ABIF parse + SHA-1 indexing of all 1,518 files took \textbf{2.13 s} (\textbf{711.3 files/s}, 1.14 MB DB). Across 1,000 $\rightarrow$ 100,000 synthetic indexed archive records (69.35 MB DB; raw SQLite batch metadata insert 69,687 rows/s), multi-facet search latency remained interactive at \textbf{5.82 ms} (p50) and \textbf{38.94 ms} (p95).
+  \item \textbf{Sizing Algorithm Precision ($n = 4{,}690$ calibrated traces, interior LOO):} \texttt{local\_southern} achieved the lowest median error (\textbf{0.1825 bp}, IQR 0.3751 bp), ahead of \texttt{poly3} (0.1829 bp, IQR 0.5363 bp), \texttt{cubic\_spline} (0.2208 bp, IQR 0.4812 bp), and \texttt{poly2} (0.6854 bp, IQR 0.8299 bp). Automatic Model~310 \texttt{MTRX(4)} deconvolution lifted calibration on Va\v{s}ek et al.\ (2017) ($n = 100$) from 90.0\% to 100.0\%, and 8/8 encrypted ABIF v3.00 \texttt{.hid} files were cleanly rejected.
+  \item \textbf{Banayo et al.\ (2023) Philippine Pigs (196 individuals $\times$ 20 ISAG--FAO dinucleotide SSRs = 3,761 genotypes):} All 20 loci per pig share one global 5-fold assignment (\texttt{seed = 42}), with allele catalogues, search windows, and empirical bins learned strictly inside training folds (including Tier~1 and Tier~2). Leak-free Tier~1 nominal bins scored 26.54\% exact GT (cluster 95\% CI 25.30--27.76\%) and leak-free Tier~2 test-fold unsupervised offset scored 46.72\% GT (45.50--48.01\%). Under \textbf{nested 5$\times$4 CV} \cite{varma2006} optimizing \texttt{(baseline, min\_rfu, bin\_hw)} strictly inside each training fold, exact diploid GT reached \textbf{88.04\%} (cluster 95\% CI 86.88--89.22\%) / \textbf{93.17\%} alleles (every outer fold selected \texttt{rolling\_min}, 50~RFU, $\pm 0.80\text{ bp}$), rising to \textbf{95.58\%} GT (94.47--96.58\%) in the $\mathrm{GQ} \ge 0.75$ pass gate (71.6\% retained / 28.4\% flagged) while flagging 38/42 (90.5\%) unseen test alleles. Evaluated exactly as shipped (including \texttt{apply\_project\_1bp\_rescue} on isolated per-fold copies and \texttt{auto\_bins} widths), \texttt{Microsatellite Default} (50~RFU, \texttt{peak\_preserving}) achieved \textbf{84.37\%} GT (82.77--85.92\%; 94.03\% at $\mathrm{GQ} \ge 0.75$, 70.0\% retained / 30.1\% flagged). In paired baseline ablation at 120~RFU ($\pm 0.65\text{ bp}$), \texttt{peak\_preserving} scored 86.71\% vs.\ \texttt{rolling\_min} 87.64\% (paired $\Delta = -0.93\%$, cluster CI $-1.63\%$ to $-0.26\%$, McNemar $p = 0.0110$). Under whole-plate transfer CV \cite{roberts2017} (plates kept intact per group \texttt{G1--G7}, where the largest single plate holds 45--90\% of each group), exact GT was \textbf{82.32\%} (81.01--83.62\%). Across 25 cross-plate \texttt{S0005} anchor runs, repeatability was \textbf{96.0\%} (sizing SD min 0.0763, median 0.1107, max 0.1400~bp).
+  \item \textbf{Lasala et al.\ (2020) Loggerhead Turtles (Developmental Diagnostic):} Single-family cohort (mother + 36 hatchlings, 7 tetranucleotide SSRs = 259 genotypes; nominal bins derived directly from \texttt{llz526*.txt} genotypes of the same 37 animals; excluded from peer benchmarking). \ui{Run Mobility Offset} achieved \textbf{89.58\%} exact GT (cluster 95\% CI 84.56--93.82\%) / \textbf{94.21\%} alleles under both 150~RFU and shipped 50~RFU Default (94.32\% GT at $\mathrm{GQ} \ge 0.75$, 68.0\% retained / 32.0\% flagged), vs.\ 83.01\% GT (76.83--89.19\%) for \texttt{rolling\_min}.
+  \item \textbf{Preliminary AFLP \& Multi-Instrument Replicates:} On Poelchau \& Hamrick (2012) \textit{Bursera simaruba} AFLP (586 trees $\times$ 152 loci = 89,072 binary calls, uncurated nominal bins), preliminary concordance was \textbf{79.70\%} (tree-clustered 95\% CI 79.09--80.29\%, F1 79.50\%, $\kappa = 0.5941$) with 74.45\% replicate repeatability (pair-clustered CI 70.97--77.77\%) across 38 \texttt{\_rep\_} pairs. On Kuesters et al.\ (2025) \texttt{pooledpeaks} (6 replicate pairs across 2012 Model~3730 and 2022 SeqStudio \texttt{MODL 3200}), replicate sizing SD was \textbf{0.0964 bp} at $\le 0.8\text{ bp}$ (122/211 peaks; 3730: 0.1467~bp, SeqStudio: 0.0488~bp) and 0.1871~bp at $\le 1.0\text{ bp}$ (130/211 peaks); software-to-software \texttt{Shae\_10} frequency agreement vs.\ published \texttt{pooledpeaks} R output was $r = \mathbf{0.9999}$ ($\mathrm{MAE} = 0.0017$, $n = 33$).
+  \item \textbf{Throughput, Real Disk Indexing \& SQLite Scalability:} End-to-end batch scoring of all 1,518 Banayo traces (4,306 locus calls) finished in \textbf{38.42 s} (\textbf{39.5 traces/s}, 112.1 calls/s). Real \texttt{.fsa} disk-read + ABIF parse + SHA-1 indexing of all 1,518 files took \textbf{2.13 s} (\textbf{713.8 files/s}, 1.14 MB DB). Across 1,000 $\rightarrow$ 100,000 synthetic indexed archive records (69.35 MB DB), multi-facet search latency remained at \textbf{6.30 ms} (p50) and \textbf{37.85 ms} (p95).
 \end{itemize}
 
 \subsection{Fair Head-to-Head Peer Comparison: FragmentMapper vs.\ Fragman and Fraggler (Sizing Only)}
 
-FragmentMapper v0.3.0 was compared fairly against \texttt{Fragman 1.1.0} (R/CRAN \cite{covarrubias2016}) and \texttt{Fraggler 3.0.3} (Python/PyPI \cite{rosenbaum2024}) via \texttt{benchmarks/run\_peer\_comparison.py} on identical external \texttt{.fsa} traces, size standards, RFU thresholds, 50-trace ladder ground truth, and leak-free 5-fold CV splits (Figure~\ref{fig:peer} and Table~\ref{tab:peer}). Because \texttt{Fraggler} is a general fragment-sizing toolkit without SSR stutter modeling, it is evaluated strictly on size-standard calibration and sizing (excluded from diploid SSR genotyping).
+FragmentMapper v0.4.0 was compared against \texttt{Fragman 1.1.0} (R/CRAN \cite{covarrubias2016}) and \texttt{Fraggler 3.0.3} (Python/PyPI \cite{rosenbaum2024}) via \texttt{benchmarks/run\_peer\_comparison.py} under harmonized calibration criteria ($\ge 6$ matched peaks, strictly monotonic 200-point fitted curve, and $\ge 6$-peak median interior LOO $|\Delta\mathrm{bp}| \le 1.0\text{ bp}$), both at documented tool defaults and across a matched-RFU sweep (50, 100, 200~RFU; Figure~\ref{fig:peer} and Table~\ref{tab:peer}). For diploid SSR genotyping on Banayo et al.\ (2023) pigs, both FragmentMapper and \texttt{Fragman} learned training bins strictly through their own native callers (\texttt{call\_marker} vs.\ \texttt{Fragman::score.markers} with its full stutter engine) on identical global 5-fold splits. \texttt{Fraggler} is evaluated strictly on sizing/calibration (excluded from SSR genotyping), and the developmental turtle family cohort is excluded from peer tables and charts.
 
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.98\textwidth]{docs/images/10_peer_comparison.png}
-  \caption{Fair head-to-head comparison of FragmentMapper v0.3.0 against Fragman 1.1.0 (R) and Fraggler 3.0.3 (Python, sizing-only) across unified calibration ($n = 512$), 50-trace ladder peak identity, diploid SSR concordance (with 95\% Wilson CIs), interior LOO sizing error, and wall-clock throughput.}
+  \caption{Fair head-to-head comparison of FragmentMapper v0.4.0 against Fragman 1.1.0 (R) and Fraggler 3.0.3 (Python, sizing-only) across harmonized 512-trace calibration (defaults and matched-RFU sweep), symmetric all-call Banayo pigs 5-fold CV (whole-pig clustered 95\% CIs), interior LOO sizing error, and wall-clock throughput.}
   \label{fig:peer}
 \end{figure}
 
 \begin{table}[htbp]
 \centering
-\caption{Fair head-to-head benchmark summary comparing FragmentMapper v0.3.0, Fragman 1.1.0 (R), and Fraggler 3.0.3 (Python, sizing-only) on identical external \texttt{.fsa} datasets.}
+\caption{Fair head-to-head benchmark summary comparing FragmentMapper v0.4.0, Fragman 1.1.0 (R), and Fraggler 3.0.3 (Python, sizing-only) under the frozen v0.4.0 protocol.}
 \label{tab:peer}
 \small
 \renewcommand{\arraystretch}{1.15}
 \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X c c c@{}}
 \toprule
-\textbf{Benchmark Dimension} & \textbf{FragmentMapper v0.3.0} & \textbf{Fragman 1.1.0 (R)} & \textbf{Fraggler 3.0.3 (Py)} \\
+\textbf{Benchmark Dimension} & \textbf{FragmentMapper v0.4.0} & \textbf{Fragman 1.1.0 (R)} & \textbf{Fraggler 3.0.3 (Py)} \\
 \midrule
-6-Dataset Unified Calibration ($n = 512$) & \textbf{94.5\%} (nat.\ 98.0\%) & 56.2\% ($r{\ge}0.99$: 92.0\%) & 19.3\% (nat.\ 27.7\%) \\
-50-Trace Ladder Peak-Identity F1 & \textbf{96.71\%} (Sens 97.2\%) & 55.53\% (Sens 54.7\%) & 38.69\% (Sens 27.8\%) \\
-Matched LOO $|\Delta\mathrm{bp}|$ ($n = 461$ / $n = 121$) & \textbf{0.233 / 0.106 bp} & 0.884 / 0.379 bp & --- / 0.143 bp \\
-Banayo Pigs 20-SSR (3,761 leak-free CV) & \textbf{86.5\% GT / 92.2\% al.} & 55.8\% GT / 67.3\% al. & \textit{Excluded (sizing)} \\
-Banayo Pigs $\mathrm{GQ} \ge 0.75$ Pass (71.0\%) & \textbf{94.4\% GT / 96.7\% al.} & --- & --- \\
-Florida Turtles 7-SSR (259, dev.) & \textbf{89.6\% GT / 94.2\% al.} & 36.3\% GT / 53.7\% al. & \textit{Excluded (sizing)} \\
-Florida Turtles $\mathrm{GQ} \ge 0.75$ Pass (68.0\%) & \textbf{94.3\% GT / 97.2\% al.} & --- & --- \\
-6-Dataset Calibration Speed ($n = 512$) & \textbf{48.4 traces/s} & 4.6 traces/s & 38.7 traces/s \\
-Banayo Cohort Speed ($n = 1{,}324$) & \textbf{38.8 traces/s} & 5.8 traces/s & \textit{Excluded (sizing)} \\
+Harmonized Calibration, Defaults ($n = 512$) & \textbf{94.5\%} (50 RFU) & 56.2\% (100 RFU) & 19.3\% (200 RFU) \\
+Matched-RFU Calibration (50 / 100 / 200 RFU) & \textbf{94.5 / 93.2 / 90.6\%} & 58.6 / 56.2 / 56.2\% & 19.3 / 19.5 / 19.3\% \\
+Matched LOO $|\Delta\mathrm{bp}|$ ($n = 460$ / 3-way $n = 114$) & \textbf{0.234 / 0.103 bp} & 0.881 / 0.362 bp & --- / 0.135 bp \\
+Banayo Pigs CV, Matched 120 RFU ($n = 3{,}761$) & \textbf{86.68\%} (85.4--87.9) & 57.14\% (54.7--59.6) & \textit{Excluded (sizing)} \\
+Banayo Pigs CV, Doc.\ Defaults ($n = 3{,}761$) & \textbf{84.37\%} (82.7--85.9) & 36.96\% (34.7--39.2) & \textit{Excluded (sizing)} \\
+6-Dataset Calibration Speed ($n = 512$) & \textbf{48.7 traces/s} & 4.6 traces/s & 40.8 traces/s \\
+Banayo Cohort Speed ($n = 1{,}324$, matched) & \textbf{38.9 traces/s} & 4.9 traces/s & \textit{Excluded (sizing)} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-On \texttt{pooledpeaks}, \texttt{Fragman 1.1.0} parsed the 2012 Model~3730 traces (6/6) but failed on 2022 \textbf{SeqStudio} (\texttt{MODL 3200}) \texttt{DATA5}-format traces (0/6), whereas FragmentMapper calibrated 12/12 cleanly. Testing \texttt{Fraggler} on both Florida turtle studies with its native \texttt{ROX500} ladder (including the 250~nt fragment) still yielded 10\% and 6\% pass rates because its contiguous spacing rule rejects the anomalous 250~nt migration / 200--300\,nt gap. \texttt{STRyper} \cite{peccoud2025} is a macOS Swift GUI-only application without a headless CLI batch runner and is therefore compared architecturally rather than in scripted batch execution.
+Paired exact-genotype differences on Banayo et al.\ (2023) pigs were $+29.54\%$ (cluster 95\% CI $+27.20$ to $+31.92\%$, McNemar $p < 0.0001$) at matched 120~RFU and $+47.41\%$ ($+45.15$ to $+49.49\%$, McNemar $p < 0.0001$) at documented defaults. Separately, FragmentMapper's $\mathrm{GQ} \ge 0.75$ quality gate achieved 94.43\% GT (71.1\% retained / 28.9\% flagged) at matched 120~RFU and 94.03\% GT (70.0\% retained / 30.1\% flagged) at shipped defaults. On \texttt{pooledpeaks}, \texttt{Fragman 1.1.0} parsed the 2012 Model~3730 traces (6/6) but failed on 2022 SeqStudio (\texttt{MODL 3200}) \texttt{DATA5}-format traces (0/6), whereas FragmentMapper calibrated 12/12. \texttt{STRyper} \cite{peccoud2025} is a macOS Swift GUI application without a headless CLI batch runner and is compared architecturally rather than in scripted batch execution.
 
-\section*{Licensing, Third-Party Notices \& Development Acknowledgment}
-\addcontentsline{toc}{section}{Licensing, Third-Party Notices \& Development Acknowledgment}
-FragmentMapper is released under the MIT License (Copyright \textcopyright{} 2026 Felix Zimmermann). Standalone binary installers dynamically bundle PySide6/Qt under LGPLv3; full third-party license details and relinking notes are documented in \texttt{THIRD\_PARTY\_NOTICES.md}. FragmentMapper was conceived, designed, directed, and scientifically validated by Felix Zimmermann, with \textbf{Gemini 4 Neon} used as an AI-assisted software development tool during code implementation, testing, and documentation.
+\section*{Licensing, Third-Party Notices \& Acknowledgments}
+\addcontentsline{toc}{section}{Licensing, Third-Party Notices \& Acknowledgments}
+FragmentMapper is released under the MIT License (Copyright \textcopyright{} 2026 Felix Zimmermann). Standalone binary installers dynamically bundle PySide6/Qt under LGPLv3; full third-party license details and relinking notes are documented in \texttt{THIRD\_PARTY\_NOTICES.md}. AI coding assistance was used during software implementation and testing.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{15}
 \bibitem{peccoud2025}
 Peccoud J (2025).
 STRyper: a macOS application for microsatellite genotyping and chromatogram management.
@@ -616,10 +618,50 @@ Fraggler: A Python Package and CLI Tool for Automated Fragment Analysis.
 \url{https://doi.org/10.21105/joss.06869}
 
 \bibitem{kuesters2025}
-Kuesters KM, Blanton JM, Kovach JD, Blank WA, et al. (2025).
+Kuesters KM, Blanton JM, Kovach JD, Blank WA, et al.\ (2025).
 pooledpeaks: Open-Source Fragment Scoring and Analysis Workflow for Population Genetic Analyses of Microsatellite Markers in Pooled Samples.
 \textit{Journal of Open Source Software}, 10(109): 7853.
 \url{https://doi.org/10.21105/joss.07853}
+
+\bibitem{banayo2023}
+Banayo JBM, et al.\ (2023).
+Philippine pig 20-locus ISAG--FAO microsatellite dataset. Dryad Digital Repository.
+\url{https://doi.org/10.5061/dryad.b8gtht7gg}
+
+\bibitem{lasala2018}
+Lasala JA, Hughes CR, Wyneken J (2018).
+Breeding sex ratio and population size of loggerhead turtles from Southwestern Florida.
+\textit{PLOS ONE}, 13(1): e0191615.
+\url{https://doi.org/10.5061/dryad.q2kf0}
+
+\bibitem{lasala2020}
+Lasala JA, Hughes CR, Wyneken J (2020).
+Female loggerhead sea turtles (\textit{Caretta caretta}) exhibit fidelity to nesting sites and mates across seasons.
+\textit{Ecology and Evolution}, 10(1): 163--174.
+\url{https://doi.org/10.5061/dryad.t38b3k2}
+
+\bibitem{vasek2017}
+Va\v{s}ek J, \v{C}ilo A, \v{C}ern\'a K, et al.\ (2017).
+Genetic diversity of \textit{Plukenetia volubilis} assessed by AFLP markers.
+\textit{PLOS ONE}, 12(9): e0184259.
+\url{https://doi.org/10.5061/dryad.j702j}
+
+\bibitem{poelchau2012}
+Poelchau MF, Hamrick JL (2012).
+Differential effects of landscape-level environmental features on genetic structure in three codistributed tree species in Central America. Dryad Digital Repository.
+\url{https://doi.org/10.5061/dryad.jr421}
+
+\bibitem{varma2006}
+Varma S, Simon R (2006).
+Bias in error estimation when using cross-validation for model selection.
+\textit{BMC Bioinformatics}, 7: 91.
+\url{https://doi.org/10.1186/1471-2105-7-91}
+
+\bibitem{roberts2017}
+Roberts DR, Bahn V, Ciuti S, Boyce MS, Elith J, Guillera-Arroita G, et al.\ (2017).
+Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure.
+\textit{Ecography}, 40(8): 913--929.
+\url{https://doi.org/10.1111/ecog.02881}
 \end{thebibliography}
 
 % ==================================================================== APPENDIX A
