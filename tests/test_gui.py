@@ -517,18 +517,18 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     es.close()
     es_all.close()
 
-    # Default theme is Slate Dark + Graphite with Status Bar hidden by default
+    # Default theme is Neutral Mist + Ocean Blue with Status Bar hidden by default
     defaults = UiPreferences()
-    assert defaults.theme == "Slate Dark"
-    assert defaults.accent == "Graphite"
+    assert defaults.theme == "Neutral Mist"
+    assert defaults.accent == "Ocean Blue"
     assert defaults.show_statusbar is False
 
     # Appearance & Layout Preferences: live theme/layout switching, statusbar toggle, global tooltip toggle & restoration
     orig_prefs = win.prefs
     dlg_p = AppearancePreferencesDialog(orig_prefs, parent=win)
     qapp.processEvents()
-    light_prefs = UiPreferences(
-        theme="Pure Light",
+    dark_prefs = UiPreferences(
+        theme="Slate Dark",
         accent="Forest Teal",
         table_density="Spacious",
         show_sidebar=False,
@@ -537,9 +537,9 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
         toolbar_style="Icons Only",
         plot_grid="X Grid",
     )
-    win._apply_preferences(light_prefs, save=False, retheme_app=True)
+    win._apply_preferences(dark_prefs, save=False, retheme_app=True)
     qapp.processEvents()
-    assert not is_dark_theme()
+    assert is_dark_theme()
     assert win.sidebar.isHidden()
     assert not win.statusBar().isHidden()
     assert win.a_show_statusbar.isChecked()
@@ -549,9 +549,9 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     from fragmentmapper.gui import theme as _theme
     assert _theme._TOOLTIP_FILTER is not None
     assert _theme._TOOLTIP_FILTER.eventFilter(win, QEvent(QEvent.ToolTip)) is True
-    dark_default = UiPreferences()
-    win._apply_preferences(dark_default, save=False, retheme_app=True)
-    assert is_dark_theme()
+    mist_default = UiPreferences()
+    win._apply_preferences(mist_default, save=False, retheme_app=True)
+    assert not is_dark_theme()
     assert not win.sidebar.isHidden()
     assert win.statusBar().isHidden()
     assert not win.a_show_statusbar.isChecked()
@@ -737,7 +737,7 @@ def test_v030_tabbed_workspace_and_ui_fixes(tmp_path, qapp):
     assert isinstance(sm_page.tool_widget, SizeMatchEditor)
     sm = sm_page.tool_widget
     assert isinstance(sm.btn_zoom_back, QToolButton) and isinstance(sm.btn_zoom_fwd, QToolButton)
-    assert sm.btn_zoom_back.width() == 28 and sm.btn_zoom_back.height() == 26
+    assert sm.btn_zoom_back.width() == 26 and sm.btn_zoom_back.height() == 24
 
     win.library(1)
     qapp.processEvents()
@@ -972,7 +972,9 @@ def test_v031_ux_improvements(tmp_path, qapp):
     assert isinstance(insp_page, ToolTabPage)
     insp = insp_page.tool_widget
     assert isinstance(insp, SampleInspectorDialog)
-    assert insp.sample_sidebar.isVisible()
+    # Unified single-sidebar architecture: inner sidebar is hidden while docked in a tab
+    # and automatically shown when popped out into a separate window
+    assert insp.sample_sidebar.isHidden()
     assert insp.sample_list.count() == 8
     assert insp.close_bar.isHidden()
 
@@ -1032,5 +1034,234 @@ def test_v031_ux_improvements(tmp_path, qapp):
     es.chk_reviewed_only.setChecked(True)
     qapp.processEvents()
     assert "Publication-ready" in es.lbl_export_readiness.text()
+
+    win.close()
+
+
+def test_v041_unified_sidebar_multiselect_and_accent(tmp_path, qapp, monkeypatch):
+    """Verify v0.4.1 UX & polish fixes:
+    1) Neutral Mist + Ocean Blue default theme and live Accent Colour styling;
+    2) Unified single-sidebar architecture (duplicate inner sidebars hidden when docked,
+       automatically shown on Pop Out);
+    3) Size Match Editor loads all project samples even when 1 sample is selected, supports
+       ‹/› stepping + explicit Batch scope + smooth splitter resizing (low right-pane min width);
+    4) Cmd/Ctrl+Click ExtendedSelection multi-select across Projects tree, PlotWindow, SizeMatch,
+       and PanelManager + multi-sample live sync + QC filter chips + non-destructive multi-remove;
+    5) Export & Print Studio top Sample Scope bar synced live with Projects sidebar.
+    """
+    from PySide6.QtWidgets import QAbstractItemView
+    from dataclasses import replace
+    from fragmentmapper.gui.main_window import DetachedToolWindow, ProjectTreeWidget, ToolTabPage
+    from fragmentmapper.gui.theme import active_theme_tokens, build_qss
+
+    ar = Archive(str(tmp_path / "v041_ux.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+
+    # 1. Default theme = Neutral Mist + Ocean Blue; Accent Colour truly styles primary UI chrome
+    prefs_default = UiPreferences()
+    assert prefs_default.theme == "Neutral Mist"
+    assert prefs_default.accent == "Ocean Blue"
+    burg_prefs = UiPreferences(theme="Neutral Mist", accent="Burgundy")
+    qss_burg = build_qss(burg_prefs)
+    burg_hex = str(active_theme_tokens(burg_prefs)["accent"])
+    assert f"background-color: {burg_hex};" in qss_burg
+    assert f"border-top: 2px solid {burg_hex};" in qss_burg
+
+    win = MainWindow(ar)
+    win._apply_preferences(
+        UiPreferences(theme="Neutral Mist", accent="Ocean Blue", tool_open_mode="Tabs in Main Window"),
+        save=False,
+        retheme_app=True,
+    )
+    win.open_project(pid)
+    win.show()
+    win.resize(max(1320, win.minimumSizeHint().width() + 40), 780)
+    qapp.processEvents()
+
+    # Live accent switch updates application QSS immediately (save=False to avoid altering host QSettings)
+    win._apply_preferences(replace(win.prefs, accent="Burgundy"), save=False, retheme_app=True)
+    qapp.processEvents()
+    assert burg_hex in qapp.styleSheet()
+    assert win.prefs.accent == "Burgundy"
+    assert win._accent_actions["Burgundy"].isChecked()
+    assert win.n_alleles.isVisible()
+    win._apply_preferences(replace(win.prefs, accent="Ocean Blue"), save=False, retheme_app=True)
+    qapp.processEvents()
+    assert win.n_alleles.isVisible()
+
+    # 2. Multi-select enabled in Projects organizer + single-row selection opens full Size Match roster
+    assert win.proj_tree.selectionMode() == QAbstractItemView.ExtendedSelection
+    win._select_sample_in_table(int(win.sm.rows[2]["sample_id"]))
+    qapp.processEvents()
+    assert len(win._selected_sample_rows()) == 1
+
+    # Open Size Match Editor while 1 sample is selected -> MUST load all 8 project samples!
+    win.size_match()
+    qapp.processEvents()
+    sm_page = win.tabs.currentWidget()
+    assert isinstance(sm_page, ToolTabPage)
+    sm = sm_page.tool_widget
+    assert isinstance(sm, SizeMatchEditor)
+    assert len(sm.rows) == 8
+    assert sm.list.count() == 8
+    assert sm.list.selectionMode() == QAbstractItemView.ExtendedSelection
+    assert sm.cur["row"]["sample_id"] == int(win.sm.rows[2]["sample_id"])
+    # Inner duplicate sidebar is hidden while docked; Batch scope defaults to active sample
+    assert sm.sidebar.isHidden()
+    assert sm.batch_scope_cb.currentData() == "active"
+    assert "(1)" in sm.b_apply.text()
+    assert sm.lbl_sample_pos.text() == "3/8"
+
+    # Stepping with ‹ / › moves between samples and updates position counter
+    sm.step_sample(1)
+    qapp.processEvents()
+    assert sm.lbl_sample_pos.text() == "4/8"
+    assert sm.cur["row"]["sample_id"] == int(win.sm.rows[3]["sample_id"])
+    # Switching Batch scope to All updates apply target count to 8
+    idx_all = sm.batch_scope_cb.findData("all")
+    sm.batch_scope_cb.setCurrentIndex(idx_all)
+    qapp.processEvents()
+    assert "(8)" in sm.b_apply.text()
+
+    # Pop Out Size Match Editor -> inner SAMPLES sidebar appears AND drags left/right smoothly!
+    assert sm.right_pane.minimumSizeHint().width() < 780
+    sm_win = win._pop_out_tab_page(sm_page)
+    qapp.processEvents()
+    assert isinstance(sm_win, DetachedToolWindow)
+    assert sm.sidebar.isVisible()
+    sm.split.setSizes([200, 900])
+    qapp.processEvents()
+    w_small = sm.sidebar.width()
+    sm.split.setSizes([340, 760])
+    qapp.processEvents()
+    w_large = sm.sidebar.width()
+    assert w_large >= w_small + 80, f"SizeMatch sidebar splitter failed to resize ({w_small} -> {w_large})"
+    # Re-dock -> inner sidebar hides again
+    sm_page2 = win._dock_tool_window(sm_win)
+    qapp.processEvents()
+    assert sm.sidebar.isHidden()
+
+    # 3. Open PlotWindow, SampleInspector, and ExportStudio as docked tabs -> inner sidebars hidden
+    win.plot_selected()
+    qapp.processEvents()
+    pw_page = win.tabs.currentWidget()
+    pw = pw_page.tool_widget
+    assert isinstance(pw, PlotWindow)
+    assert pw.sample_sidebar.isHidden()
+    assert pw.list.selectionMode() == QAbstractItemView.ExtendedSelection
+    assert len(pw.all_rows) == 8
+
+    win.inspect_selected_sample(project_id=pid)
+    qapp.processEvents()
+    insp_page = win.tabs.currentWidget()
+    insp = insp_page.tool_widget
+    assert isinstance(insp, SampleInspectorDialog)
+    assert insp.sample_sidebar.isHidden()
+    insp_win = win._pop_out_tab_page(insp_page)
+    qapp.processEvents()
+    assert insp.sample_sidebar.isVisible()
+    win._dock_tool_window(insp_win)
+    qapp.processEvents()
+    assert insp.sample_sidebar.isHidden()
+
+    # Export Studio opened with 1 row selected in table defaults cleanly to ALL project samples (8/8)
+    win.open_export_studio(0)
+    qapp.processEvents()
+    es_page = win.tabs.currentWidget()
+    es = es_page.tool_widget
+    assert isinstance(es, ExportStudioDialog)
+    assert es.scope_cb.currentData() == "all"
+    assert len(es.active_samples_and_labels()) == 8
+    assert "8/8" in es.lbl_scope_count.text()
+
+    # 4. Unified live multi-select sync from PROJECTS sidebar to ALL docked tools!
+    proj_it = win.proj_tree.topLevelItem(0)
+    proj_it.setExpanded(True)
+    qapp.processEvents()
+    assert proj_it.childCount() == 8
+
+    win.proj_tree.clearSelection()
+    for k in (1, 3, 5):
+        proj_it.child(k).setSelected(True)
+    win.proj_tree.setCurrentItem(proj_it.child(5), 0, QItemSelectionModel.NoUpdate)
+    qapp.processEvents()
+
+    sel_sids = {int(proj_it.child(k).data(0, ProjectTreeWidget.ROLE_ID)) for k in (1, 3, 5)}
+    assert {int(r["sample_id"]) for r in win._selected_sample_rows()} == sel_sids
+    assert pw.checked_sids == sel_sids and len(pw.rows) == 3
+    assert sm.batch_scope_cb.currentData() == "selected"
+    assert "(3)" in sm.b_apply.text()
+    assert es.scope_cb.currentData() == "selected"
+    assert len(es.active_samples_and_labels()) == 3
+    assert "3/8" in es.lbl_scope_count.text()
+    assert insp.sid == int(proj_it.child(5).data(0, ProjectTreeWidget.ROLE_ID))
+
+    # Clicking the active project header resets docked Plot, SizeMatch, and Export Studio to ALL 8 samples
+    win.proj_tree.clearSelection()
+    proj_it.setSelected(True)
+    win.proj_tree.setCurrentItem(proj_it)
+    win._on_project_tree_clicked(proj_it)
+    qapp.processEvents()
+    assert len(pw.rows) == 8
+    assert sm.batch_scope_cb.currentData() == "all"
+    assert es.scope_cb.currentData() == "all"
+    assert len(es.active_samples_and_labels()) == 8
+
+    # 5. Sidebar QC filter chips filter expanded project samples cleanly
+    win._proj_qc_btns["flagged"].click()
+    qapp.processEvents()
+    proj_it_f = win.proj_tree.topLevelItem(0)
+    assert proj_it_f.isExpanded()
+    assert 1 <= proj_it_f.childCount() < 8
+    win._proj_qc_btns["all"].click()
+    qapp.processEvents()
+    assert win.proj_tree.topLevelItem(0).childCount() == 8
+
+    # 6. Multi-sample removal from Projects sidebar syncs ALL open project tools non-destructively
+    s_rem = [int(win.sm.rows[6]["sample_id"]), int(win.sm.rows[7]["sample_id"])]
+    fsa_paths = [win.sm.rows[6]["path"], win.sm.rows[7]["path"]]
+    win._remove_samples_from_projects({pid: s_rem}, confirm=False)
+    qapp.processEvents()
+    assert len(win.sm.rows) == 6
+    assert len(pw.all_rows) == 6
+    assert len(es.all_rows) == 6
+    assert insp.sample_list.count() == 6
+    assert all(os.path.exists(p) for p in fsa_paths)  # original .fsa files untouched on disk!
+
+    # Live Slate Dark + Forest Teal switch preserves Alleles combo & Export Studio multi-page preview height
+    win._apply_preferences(
+        UiPreferences(theme="Slate Dark", accent="Forest Teal", tool_open_mode="Tabs in Main Window"),
+        save=False,
+        retheme_app=True,
+    )
+    qapp.processEvents()
+    assert win.n_alleles.isVisible()
+    es.tabs.setCurrentIndex(1)
+    qapp.processEvents()
+    assert es.preview_container.height() >= 2500
+    win._apply_preferences(UiPreferences(), save=False, retheme_app=True)
+    qapp.processEvents()
+
+    # 7. Panel Manager multi-select marker deletion removes multiple selected markers at once
+    from PySide6.QtWidgets import QMessageBox
+    win.library(0)
+    qapp.processEvents()
+    lib = win.tabs.currentWidget().tool_widget
+    assert lib.pm.mt.selectionMode() == QAbstractItemView.ExtendedSelection
+    assert lib.pm.bt.selectionMode() == QAbstractItemView.ExtendedSelection
+    n_mk_before = lib.pm.mt.rowCount()
+    assert n_mk_before >= 4
+    lib.pm.mt.clearSelection()
+    lib.pm.mt.selectionModel().select(
+        lib.pm.mt.model().index(0, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows
+    )
+    lib.pm.mt.selectionModel().select(
+        lib.pm.mt.model().index(1, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows
+    )
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    lib.pm.del_marker()
+    qapp.processEvents()
+    assert lib.pm.mt.rowCount() == n_mk_before - 2
 
     win.close()

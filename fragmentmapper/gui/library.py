@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QStyledItemDelegate,
@@ -55,9 +57,9 @@ from ..core.peaks import BASELINE_METHODS, CROSSTALK_MODES
 from ..core.project import ProjectAnalyser
 from ..core.sizing import SIZING_METHODS
 from .common import app_icon, dye_qcolor
-from .theme import active_theme_tokens
+from .theme import active_theme_tokens, theme_dye_hex
 
-MARKER_COLS = ["Marker", "Dye", "Min (bp)", "Max (bp)", "Repeat", "Stutter Ratio", "Control Alleles"]
+MARKER_COLS = ["Marker", "Dye", "Min (bp)", "Max (bp)", "Repeat", "Stutter", "Controls"]
 BIN_COLS = ["Allele", "Size (bp)", "Left (-bp)", "Right (+bp)", "Virtual"]
 
 
@@ -87,15 +89,16 @@ class PanelVisualMap(QWidget):
         self.update()
 
     def paintEvent(self, _ev):
+        tok = active_theme_tokens()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        p.fillRect(0, 0, w, h, QColor("#FFFFFF"))
-        p.setPen(QPen(QColor("#D2D2D7"), 1))
+        p.fillRect(0, 0, w, h, QColor(str(tok["bg_surface"])))
+        p.setPen(QPen(QColor(str(tok["border"])), 1))
         p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 5, 5)
 
         if not self.panel or not self.panel.markers:
-            p.setPen(QColor("#8E8E93"))
+            p.setPen(QColor(str(tok["text_muted"])))
             p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, "Select or create a panel to preview multiplex marker layout")
             p.end()
             return
@@ -127,9 +130,9 @@ class PanelVisualMap(QWidget):
         while tick_bp <= hi_bp:
             if tick_bp >= lo_bp:
                 tx = x_of(tick_bp)
-                p.setPen(QPen(QColor("#ECECEF"), 1))
+                p.setPen(QPen(QColor(str(tok["border_subtle"])), 1))
                 p.drawLine(int(tx), int(top_pad), int(tx), int(h - bot_pad))
-                p.setPen(QColor("#6E6E73"))
+                p.setPen(QColor(str(tok["text_muted"])))
                 p.drawText(QRectF(tx - 24, h - bot_pad + 2, 48, 16), Qt.AlignCenter, f"{tick_bp}")
             tick_bp += step
 
@@ -141,7 +144,8 @@ class PanelVisualMap(QWidget):
 
         for r_idx, dye in enumerate(dyes_used):
             yc = top_pad + r_idx * row_h
-            col = QColor(DYE_HEX.get(dye, "#3A3A3C"))
+            d_hex = theme_dye_hex(dye)
+            col = QColor(d_hex)
             p.setPen(col)
             p.drawText(QRectF(8, yc, left_pad - 12, row_h), Qt.AlignRight | Qt.AlignVCenter, dye.capitalize())
 
@@ -153,12 +157,12 @@ class PanelVisualMap(QWidget):
                 x0, x1 = x_of(m.min_bp), x_of(m.max_bp)
                 bw = max(6.0, x1 - x0)
                 rect = QRectF(x0, yc + 2, bw, max(10.0, row_h - 4))
-                fill = QColor("#C9342B" if overlaps else DYE_HEX.get(dye, "#3A3A3C"))
-                fill.setAlpha(45 if not overlaps else 75)
+                fill = QColor("#C9342B" if overlaps else d_hex)
+                fill.setAlpha(55 if not overlaps else 85)
                 p.setBrush(fill)
                 p.setPen(QPen(QColor("#C9342B") if overlaps else col, 1.2))
                 p.drawRoundedRect(rect, 3, 3)
-                p.setPen(QColor("#1D1D1F"))
+                p.setPen(QColor(str(tok["text"])))
                 if bw >= 34:
                     p.drawText(rect, Qt.AlignCenter, m.name)
         p.end()
@@ -179,17 +183,19 @@ class PanelManager(QWidget):
         lay.setSpacing(8)
 
         bl = QHBoxLayout()
-        b_imp = QPushButton("Import Panels + Bins (.txt)...")
+        bl.setSpacing(6)
+        b_imp = QPushButton("Import Panels...")
         b_imp.setObjectName("PrimaryButton")
+        b_imp.setToolTip("Import Panels and Allele Bins from tab-delimited .txt files")
         b_imp.clicked.connect(self.import_kit)
         bl.addWidget(b_imp)
 
         for text, tip, fn in (
-            ("Export Panels + Bins (.txt)...", "Export the selected kit's panels and allele bins to tab-delimited text files", self.export_kit),
+            ("Export Panels...", "Export the selected kit's panels and allele bins to tab-delimited .txt files", self.export_kit),
             ("New Panel", "Create a new empty multiplex marker panel", self.new_panel),
-            ("Generate AFLP Panel...", "Automatically generate a dominant/AFLP panel and bin set from all calibrated peaks across the open project", self.generate_aflp_panel_dialog),
-            ("Duplicate Panel", "Make an editable copy of the currently selected panel", self.duplicate_panel),
-            ("Delete Panel", "Delete the currently selected panel from the archive library", self.delete_panel),
+            ("AFLP Panel...", "Automatically generate a dominant/AFLP panel and bin set from all calibrated peaks across the open project", self.generate_aflp_panel_dialog),
+            ("Duplicate", "Make an editable copy of the currently selected panel", self.duplicate_panel),
+            ("Delete", "Delete the currently selected panel from the archive library", self.delete_panel),
         ):
             b = QPushButton(text)
             b.setToolTip(tip)
@@ -202,10 +208,12 @@ class PanelManager(QWidget):
         lay.addWidget(self.vmap)
 
         split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Kit / Panel"])
-        self.tree.setMinimumWidth(215)
-        self.tree.setMaximumWidth(275)
+        self.tree.setMinimumWidth(185)
+        self.tree.setMaximumWidth(420)
         self.tree.currentItemChanged.connect(self._select_panel)
         split.addWidget(self.tree)
 
@@ -222,13 +230,14 @@ class PanelManager(QWidget):
         self.mt.setHorizontalHeaderLabels(MARKER_COLS)
         self.mt.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.mt.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.mt.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.mt.setItemDelegateForColumn(1, _DyeDelegate(self.mt))
         self.mt.currentCellChanged.connect(lambda r, *_: self._show_bins(r))
         self.mt.itemChanged.connect(self._marker_edited)
         rl.addWidget(self.mt, 2)
 
         mb = QHBoxLayout()
-        for text, fn in (("Add Marker", self.add_marker), ("Delete Marker", self.del_marker)):
+        for text, fn in (("Add Marker", self.add_marker), ("Delete Marker(s)", self.del_marker)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             mb.addWidget(b)
@@ -244,6 +253,7 @@ class PanelManager(QWidget):
         self.bt.verticalHeader().setVisible(False)
         self.bt.setHorizontalHeaderLabels(BIN_COLS)
         self.bt.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.bt.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.bt.itemChanged.connect(self._bin_edited)
         rl.addWidget(self.bt, 3)
 
@@ -340,7 +350,7 @@ class PanelManager(QWidget):
         self.bt.setRowCount(0)
         m = self._marker(row)
         self.bin_label.setText(
-            f"<b>Allele Bins</b>" + (f" &mdash; <span style='color:#1D1D1F;'>{m.name}</span> ({len(m.bins)} bins)" if m else "")
+            f"<b>Allele Bins</b>" + (f" &mdash; <b>{m.name}</b> ({len(m.bins)} bins)" if m else "")
         )
         if m:
             for b in m.bins:
@@ -512,9 +522,23 @@ class PanelManager(QWidget):
         self.mt.selectRow(len(self.cur.markers) - 1)
 
     def del_marker(self):
-        m = self._marker()
-        if m and QMessageBox.question(self, "Delete Marker", f"Delete marker {m.name}?") == QMessageBox.Yes:
-            self.cur.markers.remove(m)
+        if not self.cur:
+            return
+        rows = sorted({i.row() for i in self.mt.selectedIndexes()}, reverse=True)
+        rows = [r for r in rows if 0 <= r < len(self.cur.markers)]
+        if not rows:
+            m = self._marker()
+            if m is not None:
+                rows = [self.cur.markers.index(m)]
+        if not rows:
+            return
+        if len(rows) == 1:
+            prompt = f"Delete marker {self.cur.markers[rows[0]].name}?"
+        else:
+            prompt = f"Delete {len(rows)} selected markers?"
+        if QMessageBox.question(self, "Delete Marker", prompt) == QMessageBox.Yes:
+            for r in rows:
+                del self.cur.markers[r]
             self._save()
             self._show_markers()
 
@@ -862,8 +886,8 @@ class MethodEditor(QWidget):
 
         left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMinimumWidth(295)
-        self.list.setMaximumWidth(360)
+        self.list.setMinimumWidth(215)
+        self.list.setMaximumWidth(270)
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
         lb = QHBoxLayout()
@@ -874,9 +898,15 @@ class MethodEditor(QWidget):
         lb.addWidget(b_dup)
         lb.addWidget(b_del)
         left.addLayout(lb)
-        lay.addLayout(left, 1)
+        lay.addLayout(left, 0)
 
-        right = QVBoxLayout()
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_host = QWidget()
+        right = QVBoxLayout(right_host)
+        right.setContentsMargins(0, 0, 8, 0)
+        right.setSpacing(10)
 
         # Context-sensitive use-case guidance card for the selected analysis method
         tok = active_theme_tokens()
@@ -893,8 +923,10 @@ class MethodEditor(QWidget):
         right.addWidget(self.method_info_lbl)
 
         cols_row = QHBoxLayout()
+        cols_row.setSpacing(14)
         f = QFormLayout()
-        f.setSpacing(8)
+        f.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        f.setSpacing(7)
         self.w = {}
 
         def add_tip_row(label_text: str, widget: QWidget, tip: str):
@@ -904,6 +936,7 @@ class MethodEditor(QWidget):
             f.addRow(lbl, widget)
 
         self.w["name"] = QLineEdit()
+        self.w["name"].setMinimumWidth(165)
         add_tip_row("Method Name:", self.w["name"], "Unique name for this analysis method preset")
 
         def spin(key, lo, hi, dec=2, step=0.05):
@@ -911,26 +944,34 @@ class MethodEditor(QWidget):
             sb.setRange(lo, hi)
             sb.setDecimals(dec)
             sb.setSingleStep(step)
+            sb.setMinimumWidth(110)
             self.w[key] = sb
             return sb
 
         self.w["sizing_method"] = QComboBox()
         self.w["sizing_method"].addItems(SIZING_METHODS)
+        self.w["sizing_method"].setMinimumWidth(165)
         self.w["baseline_method"] = QComboBox()
         self.w["baseline_method"].addItems(BASELINE_METHODS)
+        self.w["baseline_method"].setMinimumWidth(165)
         self.w["baseline_method"].currentTextChanged.connect(
             lambda txt: self.w["baseline_window"].setEnabled(txt != "peak_preserving")
         )
         self.w["smoothing"] = QComboBox()
         self.w["smoothing"].addItems(["none", "light", "heavy"])
+        self.w["smoothing"].setMinimumWidth(165)
         self.w["baseline_window"] = QSpinBox()
         self.w["baseline_window"].setRange(0, 2001)
+        self.w["baseline_window"].setMinimumWidth(110)
         self.w["ploidy"] = QSpinBox()
         self.w["ploidy"].setRange(1, 8)
+        self.w["ploidy"].setMinimumWidth(110)
         self.w["calling_mode"] = QComboBox()
         self.w["calling_mode"].addItems(CALLING_MODES)
+        self.w["calling_mode"].setMinimumWidth(165)
         self.w["crosstalk_mode"] = QComboBox()
         self.w["crosstalk_mode"].addItems(CROSSTALK_MODES)
+        self.w["crosstalk_mode"].setMinimumWidth(165)
         self.w["stutter_filter"] = QCheckBox("Filter stutter peaks")
 
         add_tip_row(
@@ -1073,7 +1114,8 @@ class MethodEditor(QWidget):
         b.clicked.connect(self._save)
         right.addWidget(b, alignment=Qt.AlignLeft)
         right.addStretch()
-        lay.addLayout(right, 3)
+        right_scroll.setWidget(right_host)
+        lay.addWidget(right_scroll, 1)
         self._fill()
 
     def _fill(self, select: Optional[str] = None):
@@ -1196,7 +1238,24 @@ class LibraryManager(QDialog):
         for w in (self.pm, self.ss, self.me):
             w.changed.connect(self.changed.emit)
         lay.addWidget(self.tabs, 1)
-        b = QPushButton("Done")
-        b.setObjectName("PrimaryButton")
-        b.clicked.connect(self.accept)
-        lay.addWidget(b, alignment=Qt.AlignRight)
+        self.btn_done = QPushButton("Done")
+        self.btn_done.setObjectName("PrimaryButton")
+        self.btn_done.clicked.connect(self.accept)
+        lay.addWidget(self.btn_done, alignment=Qt.AlignRight)
+
+    def set_embedded(self, embedded: bool):
+        if hasattr(self, "btn_done"):
+            self.btn_done.setVisible(not bool(embedded))
+
+    def apply_appearance(self, _prefs=None):
+        """Live-refresh PanelVisualMap, method info card accent, and dye colors on theme/accent switch."""
+        tok = active_theme_tokens()
+        if hasattr(self, "pm"):
+            self.pm.vmap.update()
+            self.pm._show_markers()
+        if hasattr(self, "me") and hasattr(self.me, "method_info_lbl"):
+            self.me.method_info_lbl.setStyleSheet(
+                f"background-color: {tok['accent_tint']}; color: {tok['text']}; "
+                f"border: 1px solid {tok['border']}; border-left: 3px solid {tok['accent']}; "
+                f"border-radius: 5px; padding: 7px 10px; font-size: 11.5px;"
+            )

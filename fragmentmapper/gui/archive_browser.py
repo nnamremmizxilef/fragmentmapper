@@ -13,12 +13,14 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -27,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .common import app_icon
+from .theme import active_theme_tokens
 
 if TYPE_CHECKING:
     from .main_window import MainWindow
@@ -53,12 +56,19 @@ class ArchiveBrowser(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
 
-        # --- Left Filter Facets Sidebar ---
+        # --- Left Filter Facets Sidebar (scrollable so short screens never clip buttons) ---
+        sidebar_scroll = QScrollArea()
+        sidebar_scroll.setWidgetResizable(True)
+        sidebar_scroll.setFrameShape(QFrame.NoFrame)
+        sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sidebar_scroll.setMinimumWidth(270)
+        sidebar_scroll.setMaximumWidth(400)
+
         sidebar = QWidget()
         sidebar.setObjectName("SidebarPanel")
-        sidebar.setMinimumWidth(265)
-        sidebar.setMaximumWidth(320)
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(12, 12, 12, 12)
         sl.setSpacing(8)
@@ -73,11 +83,12 @@ class ArchiveBrowser(QDialog):
         sl.addWidget(self.smart_cb)
 
         sf_btns = QHBoxLayout()
-        sf_btns.setSpacing(6)
+        sf_btns.setSpacing(5)
         self.btn_save_sf = QPushButton("Save Filter...")
         self.btn_save_sf.setToolTip("Save the current search facets as a reusable Smart Filter")
         self.btn_save_sf.clicked.connect(lambda: self.save_smart_filter())
-        self.btn_del_sf = QPushButton("Delete")
+        self.btn_del_sf = QPushButton("Del")
+        self.btn_del_sf.setToolTip("Delete the selected custom Smart Filter")
         self.btn_del_sf.setEnabled(False)
         self.btn_del_sf.clicked.connect(self.delete_smart_filter)
         sf_btns.addWidget(self.btn_save_sf, 1)
@@ -89,7 +100,8 @@ class ArchiveBrowser(QDialog):
         sl.addWidget(hdr)
 
         form = QFormLayout()
-        form.setSpacing(7)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        form.setSpacing(6)
         form.setLabelAlignment(Qt.AlignLeft)
 
         self.text = QLineEdit()
@@ -155,6 +167,10 @@ class ArchiveBrowser(QDialog):
         form.addRow("Call Filter:", self.call_filter)
 
         sl.addLayout(form)
+        for cb in (self.smart_cb, self.date_preset, self.run_cb, self.plate_cb, self.inst_cb, self.proj_cb, self.marker_cb, self.call_filter):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(5)
+            cb.setMinimumWidth(0)
 
         btn_search = QPushButton("Search Archive")
         btn_search.setObjectName("PrimaryButton")
@@ -174,8 +190,9 @@ class ArchiveBrowser(QDialog):
         rl.setSpacing(8)
 
         top_bar = QHBoxLayout()
+        tok = active_theme_tokens()
         self.summary_lbl = QLabel()
-        self.summary_lbl.setStyleSheet("color: #515154; font-weight: 500;")
+        self.summary_lbl.setStyleSheet(f"color: {tok['text_secondary']}; font-weight: 500;")
         top_bar.addWidget(self.summary_lbl)
         top_bar.addStretch()
         b_exp = QPushButton("Export Results (.csv)...")
@@ -202,6 +219,7 @@ class ArchiveBrowser(QDialog):
         self.t.horizontalHeader().setStretchLastSection(True)
         self.t.setHorizontalHeaderLabels(self.cols)
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.t.setSortingEnabled(True)
         self.t.selectionModel().selectionChanged.connect(lambda *_: self._update_sel_summary())
@@ -209,25 +227,29 @@ class ArchiveBrowser(QDialog):
 
         bl = QHBoxLayout()
         self.sel_info = QLabel("0 selected")
-        self.sel_info.setStyleSheet("color: #6E6E73;")
+        self.sel_info.setStyleSheet(f"color: {tok['text_muted']};")
         bl.addWidget(self.sel_info)
         bl.addStretch()
 
-        b_imp = QPushButton("Import Folder into Archive...")
+        b_imp = QPushButton("Import Folder...")
+        b_imp.setToolTip("Recursively index all .fsa/.hid trace files inside a folder into the local SQLite archive")
         b_imp.clicked.connect(self._bulk_import_and_refresh)
         bl.addWidget(b_imp)
 
-        b_new_proj = QPushButton("New Project from Selected...")
+        b_new_proj = QPushButton("New Project...")
+        b_new_proj.setToolTip("Create a new project containing the selected archive rows")
         b_new_proj.clicked.connect(self.create_project_from_selected)
         bl.addWidget(b_new_proj)
 
-        b_add = QPushButton("Add Selected to Current Project")
+        b_add = QPushButton("Add to Project")
         b_add.setObjectName("PrimaryButton")
+        b_add.setToolTip("Add the selected archive rows to the currently open project")
         b_add.clicked.connect(self.add_to_current)
         bl.addWidget(b_add)
         rl.addLayout(bl)
 
-        split.addWidget(sidebar)
+        sidebar_scroll.setWidget(sidebar)
+        split.addWidget(sidebar_scroll)
         split.addWidget(right)
         split.setStretchFactor(1, 1)
         lay.addWidget(split)
@@ -236,6 +258,13 @@ class ArchiveBrowser(QDialog):
         self._populate_facets()
         self._populate_smart_filters()
         self.search()
+
+    def apply_appearance(self, _prefs=None):
+        tok = active_theme_tokens()
+        if hasattr(self, "summary_lbl"):
+            self.summary_lbl.setStyleSheet(f"color: {tok['text_secondary']}; font-weight: 500;")
+        if hasattr(self, "sel_info"):
+            self.sel_info.setStyleSheet(f"color: {tok['text_muted']};")
 
     def _populate_smart_filters(self, select_name: str = ""):
         self.smart_cb.blockSignals(True)

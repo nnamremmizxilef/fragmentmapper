@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTableWidget,
@@ -113,13 +114,30 @@ def _algorithm_residuals(x: np.ndarray, s: np.ndarray, alg: str) -> Tuple[np.nda
 class SizeMatchEditor(QDialog):
     sizingChanged = Signal(list)
 
-    def __init__(self, archive: Archive, analyser: ProjectAnalyser, pid: int, rows: List[dict], parent=None):
+    def __init__(
+        self,
+        archive: Archive,
+        analyser: ProjectAnalyser,
+        pid: int,
+        rows: List[dict],
+        parent=None,
+        *,
+        active_sample_id: Optional[int] = None,
+        checked_sample_ids: Optional[set[int]] = None,
+    ):
         super().__init__(parent)
         self.ar, self.an, self.pid = archive, analyser, pid
         self.rows = list(rows)
+        self._embedded = False
+        self._show_inner_sidebar = True
+        self._external_selected_sids: set[int] = (
+            set(checked_sample_ids) if checked_sample_ids is not None else {int(r["sample_id"]) for r in self.rows}
+        )
+        self._syncing_scope = False
         self.an.reload_library()
         self.setWindowTitle("Size Match Editor")
         self.setWindowIcon(app_icon())
+        self.setMinimumSize(0, 0)
         self.resize(1420, 810)
 
         # Per-sample persistent in-memory drafts keyed by sample_id so switching samples never loses edits
@@ -145,20 +163,30 @@ class SizeMatchEditor(QDialog):
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Horizontal)
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(6)
 
-        # --- Left Sidebar: Checkable & Deselectable Sample List ---
-        sidebar = QWidget()
-        sidebar.setObjectName("SidebarPanel")
-        sidebar.setMinimumWidth(190)
-        sidebar.setMaximumWidth(335)
-        sl = QVBoxLayout(sidebar)
+        # --- Left Sidebar: Checkable & Multi-Selectable Sample List ---
+        self.sidebar = QWidget()
+        self.sidebar.setObjectName("SidebarPanel")
+        self.sidebar.setMinimumWidth(165)
+        self.sidebar.setMaximumWidth(540)
+        sl = QVBoxLayout(self.sidebar)
         sl.setContentsMargins(10, 10, 10, 10)
         sl.setSpacing(6)
 
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(6)
         hdr = QLabel("SAMPLES")
         hdr.setObjectName("SidebarTitle")
-        sl.addWidget(hdr)
+        hdr_row.addWidget(hdr)
+        hdr_row.addStretch(1)
+        self.sel_lbl = QLabel()
+        self.sel_lbl.setStyleSheet("color: #6E6E73; font-size: 11px;")
+        hdr_row.addWidget(self.sel_lbl)
+        sl.addLayout(hdr_row)
 
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Filter samples...")
@@ -171,52 +199,96 @@ class SizeMatchEditor(QDialog):
         sl.addWidget(self.low_sq_chk)
 
         chk_row = QHBoxLayout()
+        chk_row.setContentsMargins(0, 0, 0, 0)
         chk_row.setSpacing(4)
         for text, mode in (("All", "all"), ("None", "none"), ("Low SQ", "low")):
             b = QPushButton(text)
-            b.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+            b.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+            b.setStyleSheet(
+                "QPushButton { padding: 2px 7px; font-size: 11px; min-height: 20px; min-width: 0px; }"
+            )
             b.clicked.connect(lambda _=False, m=mode: self._set_checks(m))
             chk_row.addWidget(b)
-        chk_row.addStretch()
-        self.sel_lbl = QLabel()
-        self.sel_lbl.setStyleSheet("color: #6E6E73; font-size: 11px;")
-        chk_row.addWidget(self.sel_lbl)
+        chk_row.addStretch(1)
         sl.addLayout(chk_row)
 
         self.list = QListWidget()
         self.list.setObjectName("SidebarList")
-        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._sample_list_context_menu)
+        init_row = 0
         for i, r in enumerate(self.rows):
+            sid_i = int(r["sample_id"])
             it = QListWidgetItem()
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            it.setCheckState(Qt.Checked)
+            is_chk = True if checked_sample_ids is None else (sid_i in checked_sample_ids)
+            it.setCheckState(Qt.Checked if is_chk else Qt.Unchecked)
             it.setData(Qt.UserRole, i)
             self.list.addItem(it)
             self._refresh_list_item(i)
+            if active_sample_id is not None and sid_i == int(active_sample_id):
+                init_row = i
         self.list.itemChanged.connect(lambda *_: self._update_sel_label())
         self.list.currentRowChanged.connect(self.load)
         sl.addWidget(self.list, 1)
 
         # --- Center + Right Workspace ---
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(12, 10, 12, 10)
+        self.right_pane = QWidget()
+        self.right_pane.setMinimumWidth(460)
+        self.right_pane.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        rl = QVBoxLayout(self.right_pane)
+        rl.setContentsMargins(10, 8, 10, 8)
         rl.setSpacing(6)
 
-        # Top control bar (Sample info + Algorithm + Min RFU + Lower plot)
+        _compact_btn_qss = "QPushButton { padding: 3px 9px; font-size: 11.5px; min-height: 22px; min-width: 0px; }"
+
+        # Top control card: Line 1 = Sample summary; Line 2 = Algorithm + Min RFU + Lower Plot + Override SQ
         ctrl_card = QFrame()
         ctrl_card.setObjectName("SurfaceCard")
-        cl = QHBoxLayout(ctrl_card)
-        cl.setContentsMargins(10, 6, 10, 6)
-        cl.setSpacing(10)
+        ctrl_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        cl_outer = QVBoxLayout(ctrl_card)
+        cl_outer.setContentsMargins(9, 6, 9, 6)
+        cl_outer.setSpacing(5)
 
+        info_row = QHBoxLayout()
+        info_row.setContentsMargins(0, 0, 0, 0)
+        info_row.setSpacing(6)
         self.info = QLabel()
-        self.info.setWordWrap(True)
-        cl.addWidget(self.info, 1)
+        self.info.setWordWrap(False)
+        self.info.setMinimumWidth(0)
+        self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        info_row.addWidget(self.info, 1)
 
-        cl.addWidget(QLabel("Algorithm:"))
+        self.lbl_sample_pos = QLabel()
+        self.lbl_sample_pos.setStyleSheet("color: #6E6E73; font-size: 11px;")
+        info_row.addWidget(self.lbl_sample_pos)
+
+        self.btn_prev_sample = QToolButton()
+        self.btn_prev_sample.setText("‹")
+        self.btn_prev_sample.setFixedSize(22, 22)
+        self.btn_prev_sample.setStyleSheet("QToolButton { font-size: 14px; font-weight: 600; padding: 0px; }")
+        self.btn_prev_sample.setToolTip("Previous sample")
+        self.btn_prev_sample.clicked.connect(lambda: self.step_sample(-1))
+        info_row.addWidget(self.btn_prev_sample)
+
+        self.btn_next_sample = QToolButton()
+        self.btn_next_sample.setText("›")
+        self.btn_next_sample.setFixedSize(22, 22)
+        self.btn_next_sample.setStyleSheet("QToolButton { font-size: 14px; font-weight: 600; padding: 0px; }")
+        self.btn_next_sample.setToolTip("Next sample")
+        self.btn_next_sample.clicked.connect(lambda: self.step_sample(1))
+        info_row.addWidget(self.btn_next_sample)
+        cl_outer.addLayout(info_row)
+
+        cl = QHBoxLayout()
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(5)
+
+        cl.addWidget(QLabel("Alg:"))
         self.alg_cb = QComboBox()
         self.alg_cb.addItems(SIZING_METHODS)
+        self.alg_cb.setMinimumWidth(118)
         self.alg_cb.setToolTip(
             "Calibration curve used to map scan numbers to base pairs (local_southern is standard for SSRs)"
         )
@@ -228,38 +300,47 @@ class SizeMatchEditor(QDialog):
         self.min_rfu_sb.setRange(5, 10000)
         self.min_rfu_sb.setSingleStep(10)
         self.min_rfu_sb.setValue(50)
+        self.min_rfu_sb.setMaximumWidth(64)
         self.min_rfu_sb.setToolTip("Minimum fluorescence height (RFU) to detect candidate peaks in the size-standard channel")
         self.min_rfu_sb.valueChanged.connect(self._redetect_peaks)
         cl.addWidget(self.min_rfu_sb)
 
-        cl.addWidget(QLabel("Lower Plot:"))
+        cl.addWidget(QLabel("Lower:"))
         self.bot_mode_cb = QComboBox()
         self.bot_mode_cb.addItems(["Residuals (nt)", "Calibration Curve"])
+        self.bot_mode_cb.setMinimumWidth(120)
         self.bot_mode_cb.setToolTip("Switch lower diagnostic plot between sizing residuals (nt) and the full scan→nt calibration curve")
         self.bot_mode_cb.currentIndexChanged.connect(lambda _: self.draw(preserve_zoom=True))
         cl.addWidget(self.bot_mode_cb)
 
+        cl.addStretch(1)
+
         self.btn_override_sq = QPushButton("Override SQ")
         self.btn_override_sq.setCheckable(True)
+        self.btn_override_sq.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.btn_override_sq.setStyleSheet(_compact_btn_qss)
         self.btn_override_sq.setToolTip(
             "Manually certify sizing as Pass (SQ = 1.00) for all checked samples after visually confirming every ladder peak is correct"
         )
         self.btn_override_sq.clicked.connect(self._on_override_sq_toggled)
         cl.addWidget(self.btn_override_sq)
+        cl_outer.addLayout(cl)
 
         rl.addWidget(ctrl_card)
 
-        # Explicit Scale Window & Peak Selection Bar
+        # Explicit Scale Window & Peak Selection Bar (compact so splitter drags smoothly)
         scale_card = QFrame()
         scale_card.setObjectName("SurfaceCard")
+        scale_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         zl = QHBoxLayout(scale_card)
-        zl.setContentsMargins(10, 5, 10, 5)
-        zl.setSpacing(7)
+        zl.setContentsMargins(9, 5, 9, 5)
+        zl.setSpacing(5)
 
-        zl.addWidget(QLabel("Scan Window:"))
+        zl.addWidget(QLabel("Scan:"))
         self.x_min_sb = QSpinBox()
         self.x_min_sb.setRange(0, 200000)
         self.x_min_sb.setSingleStep(200)
+        self.x_min_sb.setMaximumWidth(74)
         self.x_min_sb.setKeyboardTracking(False)
         self.x_min_sb.valueChanged.connect(self._apply_spinbox_zoom)
         zl.addWidget(self.x_min_sb)
@@ -269,23 +350,25 @@ class SizeMatchEditor(QDialog):
         self.x_max_sb.setRange(10, 200000)
         self.x_max_sb.setSingleStep(200)
         self.x_max_sb.setValue(9000)
+        self.x_max_sb.setMaximumWidth(74)
         self.x_max_sb.setKeyboardTracking(False)
         self.x_max_sb.valueChanged.connect(self._apply_spinbox_zoom)
         zl.addWidget(self.x_max_sb)
 
-        zl.addWidget(QLabel("Max RFU:"))
+        zl.addWidget(QLabel("RFU:"))
         self.y_max_sb = QSpinBox()
         self.y_max_sb.setRange(20, 200000)
         self.y_max_sb.setSingleStep(100)
         self.y_max_sb.setValue(2000)
+        self.y_max_sb.setMaximumWidth(74)
         self.y_max_sb.setKeyboardTracking(False)
         self.y_max_sb.valueChanged.connect(self._apply_spinbox_zoom)
         zl.addWidget(self.y_max_sb)
 
         self.btn_zoom_back = QToolButton()
         self.btn_zoom_back.setIcon(icon("back"))
-        self.btn_zoom_back.setIconSize(QSize(14, 14))
-        self.btn_zoom_back.setFixedSize(28, 26)
+        self.btn_zoom_back.setIconSize(QSize(13, 13))
+        self.btn_zoom_back.setFixedSize(26, 24)
         self.btn_zoom_back.setStyleSheet("QToolButton { padding: 2px; }")
         self.btn_zoom_back.setToolTip("Zoom / Pan Back (Alt+Left)")
         self.btn_zoom_back.setEnabled(False)
@@ -294,20 +377,22 @@ class SizeMatchEditor(QDialog):
 
         self.btn_zoom_fwd = QToolButton()
         self.btn_zoom_fwd.setIcon(icon("forward"))
-        self.btn_zoom_fwd.setIconSize(QSize(14, 14))
-        self.btn_zoom_fwd.setFixedSize(28, 26)
+        self.btn_zoom_fwd.setIconSize(QSize(13, 13))
+        self.btn_zoom_fwd.setFixedSize(26, 24)
         self.btn_zoom_fwd.setStyleSheet("QToolButton { padding: 2px; }")
         self.btn_zoom_fwd.setToolTip("Zoom / Pan Forward (Alt+Right)")
         self.btn_zoom_fwd.setEnabled(False)
         self.btn_zoom_fwd.clicked.connect(self.zoom_forward)
         zl.addWidget(self.btn_zoom_fwd)
 
-        self.btn_reset_zoom = QPushButton("Reset Zoom")
+        self.btn_reset_zoom = QPushButton("Reset")
+        self.btn_reset_zoom.setStyleSheet(_compact_btn_qss)
         self.btn_reset_zoom.setToolTip("Reset window to the calibrated size-standard region")
         self.btn_reset_zoom.clicked.connect(self.reset_zoom)
         zl.addWidget(self.btn_reset_zoom)
 
-        self.btn_full_zoom = QPushButton("Full Trace")
+        self.btn_full_zoom = QPushButton("Full")
+        self.btn_full_zoom.setStyleSheet(_compact_btn_qss)
         self.btn_full_zoom.setToolTip("Show entire capillary scan trace from scan 0 to end")
         self.btn_full_zoom.clicked.connect(self.zoom_full_trace)
         zl.addWidget(self.btn_full_zoom)
@@ -319,13 +404,15 @@ class SizeMatchEditor(QDialog):
         sc_vf.setContext(Qt.WidgetWithChildrenShortcut)
         sc_vf.activated.connect(self.zoom_forward)
 
-        zl.addStretch()
+        self.sel_peak_lbl = QLabel("Peak: none")
+        self.sel_peak_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.sel_peak_lbl.setMinimumWidth(0)
+        self.sel_peak_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.sel_peak_lbl.setStyleSheet("color: #6E6E73; font-size: 11px; padding-left: 4px;")
+        zl.addWidget(self.sel_peak_lbl, 1)
 
-        self.sel_peak_lbl = QLabel("Selected Peak: none")
-        self.sel_peak_lbl.setStyleSheet("color: #515154; font-size: 11.5px;")
-        zl.addWidget(self.sel_peak_lbl)
-
-        self.btn_assign_peak = QPushButton("Assign Size ▾")
+        self.btn_assign_peak = QPushButton("Assign ▾")
+        self.btn_assign_peak.setStyleSheet(_compact_btn_qss)
         self.btn_assign_peak.setEnabled(False)
         self.btn_assign_peak.setToolTip("Assign or remove a standard fragment size for the highlighted peak")
         self.btn_assign_peak.clicked.connect(self._open_assign_menu_from_btn)
@@ -334,7 +421,9 @@ class SizeMatchEditor(QDialog):
         rl.addWidget(scale_card)
 
         # Plot + Fragment Table horizontal split
-        inner_split = QSplitter(Qt.Horizontal)
+        self.inner_split = QSplitter(Qt.Horizontal)
+        self.inner_split.setChildrenCollapsible(False)
+        self.inner_split.setHandleWidth(6)
 
         self.glw = pg.GraphicsLayoutWidget()
         self.glw.setBackground(str(active_theme_tokens()["plot_bg"]))
@@ -357,53 +446,86 @@ class SizeMatchEditor(QDialog):
         self.glw.ci.layout.setRowStretchFactor(0, 3)
         self.glw.ci.layout.setRowStretchFactor(1, 2)
         self.glw.scene().sigMouseClicked.connect(self._clicked)
-        inner_split.addWidget(self.glw)
+        self.inner_split.addWidget(self.glw)
 
-        # Right-side Interactive Standard Fragments Table
+        # Right-side Interactive Standard Fragments Table + Explicit Batch Scope
         frag_panel = QWidget()
-        frag_panel.setMinimumWidth(220)
-        frag_panel.setMaximumWidth(355)
+        frag_panel.setMinimumWidth(265)
+        frag_panel.setMaximumWidth(480)
         fl = QVBoxLayout(frag_panel)
-        fl.setContentsMargins(4, 0, 0, 0)
+        fl.setContentsMargins(6, 0, 0, 0)
         fl.setSpacing(4)
         fl.addWidget(QLabel("<b>Standard Fragments</b> <span style='color:#6E6E73;font-size:11px;'>(untick to exclude)</span>"))
+
+        scope_row = QHBoxLayout()
+        scope_row.setContentsMargins(0, 0, 0, 0)
+        scope_row.setSpacing(5)
+        lbl_sc = QLabel("Batch:")
+        lbl_sc.setStyleSheet("font-size: 11px; font-weight: 600;")
+        scope_row.addWidget(lbl_sc)
+        self.batch_scope_cb = QComboBox()
+        self.batch_scope_cb.setToolTip(
+            "Controls which samples receive fragment exclusions, Algorithm switches, Override SQ, and Auto-Match Batch.\n"
+            "Manual peak clicks on the plot ALWAYS apply strictly to the active sample."
+        )
+        self.batch_scope_cb.currentIndexChanged.connect(self._on_batch_scope_changed)
+        scope_row.addWidget(self.batch_scope_cb, 1)
+        fl.addLayout(scope_row)
+
         self.scope_lbl = QLabel()
-        self.scope_lbl.setStyleSheet("color: #0066CC; font-size: 11px;")
+        self.scope_lbl.setMinimumWidth(0)
+        self.scope_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.scope_lbl.setStyleSheet("color: #6E6E73; font-size: 10.5px;")
         fl.addWidget(self.scope_lbl)
 
         self.frag_table = QTableWidget(0, 4)
         self.frag_table.setAlternatingRowColors(True)
         self.frag_table.verticalHeader().setVisible(False)
-        self.frag_table.verticalHeader().setDefaultSectionSize(24)
-        self.frag_table.setHorizontalHeaderLabels(["Size (nt)", "Scan", "RFU", "Residual"])
+        self.frag_table.verticalHeader().setDefaultSectionSize(22)
+        self.frag_table.setStyleSheet(
+            "QTableWidget::item { padding: 1px 3px; font-size: 11px; } "
+            "QHeaderView::section { padding: 2px 3px; font-size: 11px; }"
+        )
+        self.frag_table.setHorizontalHeaderLabels(["Size", "Scan", "RFU", "Resid."])
         self.frag_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.frag_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.frag_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.frag_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
+        self.frag_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Interactive)
+        self.frag_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Interactive)
+        self.frag_table.setColumnWidth(0, 74)
+        self.frag_table.setColumnWidth(1, 58)
+        self.frag_table.setColumnWidth(2, 52)
         self.frag_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.frag_table.itemChanged.connect(self._on_frag_toggled)
         self.frag_table.itemClicked.connect(self._on_frag_clicked)
         fl.addWidget(self.frag_table, 1)
-        inner_split.addWidget(frag_panel)
-        inner_split.setStretchFactor(0, 3)
-        inner_split.setStretchFactor(1, 1)
+        self.inner_split.addWidget(frag_panel)
+        self.inner_split.setStretchFactor(0, 3)
+        self.inner_split.setStretchFactor(1, 1)
+        self.inner_split.setSizes([660, 290])
 
-        rl.addWidget(inner_split, 1)
+        rl.addWidget(self.inner_split, 1)
 
-        # Bottom action buttons
-        bl = QHBoxLayout()
+        # Quiet single-line interaction hint above compact action buttons (avoids locking horizontal splitter width)
         self.tip_lbl = QLabel(
             "Shift+Drag or Alt+Drag draws a zoom box · Drag pans · Click or right-click any peak to highlight it and assign a fragment size."
         )
-        self.tip_lbl.setStyleSheet("color: #6E6E73; font-size: 11.5px;")
-        bl.addWidget(self.tip_lbl)
-        bl.addStretch()
+        self.tip_lbl.setWordWrap(False)
+        self.tip_lbl.setMinimumWidth(0)
+        self.tip_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.tip_lbl.setStyleSheet("color: #6E6E73; font-size: 11px;")
+        rl.addWidget(self.tip_lbl)
+
+        bl = QHBoxLayout()
+        bl.setSpacing(5)
 
         self.btn_undo = QPushButton("Undo")
+        self.btn_undo.setStyleSheet(_compact_btn_qss)
         self.btn_undo.setEnabled(False)
         self.btn_undo.clicked.connect(self.undo.undo)
         bl.addWidget(self.btn_undo)
 
         self.btn_redo = QPushButton("Redo")
+        self.btn_redo.setStyleSheet(_compact_btn_qss)
         self.btn_redo.setEnabled(False)
         self.btn_redo.clicked.connect(self.undo.redo)
         bl.addWidget(self.btn_redo)
@@ -419,40 +541,247 @@ class SizeMatchEditor(QDialog):
         self._sc_redo.setContext(Qt.WidgetWithChildrenShortcut)
         self._sc_redo.activated.connect(self.undo.redo)
 
+        bl.addStretch(1)
+
         b_auto = QPushButton("Auto-Match")
+        b_auto.setStyleSheet(_compact_btn_qss)
         b_auto.setToolTip("Re-run automatic size-standard matching on the active sample")
         b_auto.clicked.connect(self.auto)
         bl.addWidget(b_auto)
 
-        b_auto_chk = QPushButton("Auto-Match Checked")
-        b_auto_chk.setToolTip("Re-run automatic size-standard matching on all checked samples")
-        b_auto_chk.clicked.connect(self.auto_checked)
-        bl.addWidget(b_auto_chk)
+        self.b_auto_batch = QPushButton("Auto Batch")
+        self.b_auto_batch.setStyleSheet(_compact_btn_qss)
+        self.b_auto_batch.setToolTip("Re-run automatic size-standard matching on all samples in the current Batch scope")
+        self.b_auto_batch.clicked.connect(self.auto_checked)
+        bl.addWidget(self.b_auto_batch)
 
-        b_clr = QPushButton("Clear Peaks")
+        b_clr = QPushButton("Clear")
+        b_clr.setStyleSheet(_compact_btn_qss)
+        b_clr.setToolTip("Clear assigned size-standard peaks on the active sample")
         b_clr.clicked.connect(self.clear)
         bl.addWidget(b_clr)
 
         self.b_apply = QPushButton("Apply && Re-Analyze")
         self.b_apply.setObjectName("PrimaryButton")
+        self.b_apply.setStyleSheet(_compact_btn_qss)
         self.b_apply.setToolTip("Save calibration edits & algorithm for all checked / modified samples and re-call genotypes")
         self.b_apply.clicked.connect(self.apply)
         bl.addWidget(self.b_apply)
 
-        b_close = QPushButton("Close")
-        b_close.clicked.connect(self.close)
-        bl.addWidget(b_close)
+        self.b_close = QPushButton("Close")
+        self.b_close.setStyleSheet(_compact_btn_qss)
+        self.b_close.clicked.connect(self.close)
+        bl.addWidget(self.b_close)
 
         rl.addLayout(bl)
 
-        split.addWidget(sidebar)
-        split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        lay.addWidget(split)
+        self.split.addWidget(self.sidebar)
+        self.split.addWidget(self.right_pane)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([245, 920])
+        lay.addWidget(self.split)
 
+        self._refresh_batch_scope_combo(
+            default_mode=(
+                "selected"
+                if (checked_sample_ids is not None and 1 < len(checked_sample_ids) < len(self.rows))
+                else ("active" if (checked_sample_ids is not None and len(checked_sample_ids) == 1) else "all")
+            )
+        )
         self._update_sel_label()
         if self.rows:
-            self.list.setCurrentRow(0)
+            self.list.setCurrentRow(init_row)
+            self._update_sample_nav()
+
+    def set_workspace_mode(self, embedded_in_tab: bool, show_inner_sidebar: bool = True):
+        """Hide duplicate inner sample sidebar when docked next to the unified Projects sidebar."""
+        self._embedded = bool(embedded_in_tab)
+        self._show_inner_sidebar = bool(show_inner_sidebar)
+        if hasattr(self, "b_close"):
+            self.b_close.setVisible(not self._embedded)
+        if hasattr(self, "sidebar"):
+            self.sidebar.setVisible(self._show_inner_sidebar)
+
+    def set_embedded(self, embedded: bool):
+        self.set_workspace_mode(embedded_in_tab=bool(embedded), show_inner_sidebar=not bool(embedded))
+
+    def apply_appearance(self, _prefs=None):
+        """Live-refresh plot background, axis labels, icons, and muted text when theme or accent changes."""
+        tok = active_theme_tokens()
+        muted = str(tok["text_muted"])
+        if hasattr(self, "glw"):
+            self.glw.setBackground(str(tok["plot_bg"]))
+            style_clean_plot(
+                self.p_trace,
+                bottom_label="Scan Number",
+                left_label="Fluorescence (RFU)",
+                left_width=58,
+            )
+        if hasattr(self, "btn_zoom_back"):
+            self.btn_zoom_back.setIcon(icon("back"))
+            self.btn_zoom_fwd.setIcon(icon("forward"))
+        for lbl, extra in (
+            (getattr(self, "sel_lbl", None), "font-size: 11px;"),
+            (getattr(self, "lbl_sample_pos", None), "font-size: 11px;"),
+            (getattr(self, "sel_peak_lbl", None), "font-size: 11px; padding-left: 4px;"),
+            (getattr(self, "scope_lbl", None), "font-size: 10.5px;"),
+            (getattr(self, "tip_lbl", None), "font-size: 11px;"),
+        ):
+            if lbl is not None:
+                lbl.setStyleSheet(f"color: {muted}; {extra}")
+        if self.cur is not None:
+            self.draw(preserve_zoom=True)
+
+    def step_sample(self, delta: int):
+        if not self.rows:
+            return
+        cur = max(0, self.list.currentRow())
+        nxt = max(0, min(len(self.rows) - 1, cur + delta))
+        if nxt != cur:
+            self.list.setCurrentRow(nxt)
+
+    def _update_sample_nav(self):
+        n = len(self.rows)
+        cur = self.list.currentRow()
+        if hasattr(self, "lbl_sample_pos"):
+            self.lbl_sample_pos.setText(f"{cur + 1}/{n}" if n > 0 and cur >= 0 else "")
+            self.btn_prev_sample.setVisible(n > 1)
+            self.btn_next_sample.setVisible(n > 1)
+            self.btn_prev_sample.setEnabled(cur > 0)
+            self.btn_next_sample.setEnabled(0 <= cur < n - 1)
+
+    def select_sample(self, sid: int):
+        """Switch active sample in Size Match Editor to *sid* if present."""
+        for i, r in enumerate(self.rows):
+            if int(r["sample_id"]) == int(sid):
+                self.list.setCurrentRow(i)
+                it = self.list.item(i)
+                if it is not None:
+                    self.list.scrollToItem(it)
+                self._update_sample_nav()
+                break
+
+    def set_external_selection(
+        self, active_sid: Optional[int] = None, selected_sids: Optional[List[int]] = None
+    ):
+        """Sync active sample and batch scope when user clicks/Cmd-clicks in the unified Projects sidebar."""
+        valid = {int(r["sample_id"]) for r in self.rows}
+        sel_clean = [int(s) for s in (selected_sids or []) if int(s) in valid]
+        if active_sid is not None and int(active_sid) in valid:
+            self.select_sample(int(active_sid))
+        elif sel_clean:
+            self.select_sample(sel_clean[0])
+        if not sel_clean or len(sel_clean) == len(self.rows):
+            self._external_selected_sids = set(valid)
+            mode = "all"
+        elif len(sel_clean) == 1:
+            self._external_selected_sids = {sel_clean[0]}
+            mode = "active"
+        else:
+            self._external_selected_sids = set(sel_clean)
+            mode = "selected"
+        self._refresh_batch_scope_combo(default_mode=mode)
+        self._apply_batch_scope_to_checks(mode)
+
+    def _refresh_batch_scope_combo(self, default_mode: Optional[str] = None):
+        if not hasattr(self, "batch_scope_cb"):
+            return
+        cur_mode = default_mode or self.batch_scope_cb.currentData() or "active"
+        n_all = len(self.rows)
+        n_sel = len(self._external_selected_sids)
+        n_low = sum(
+            1
+            for i in range(self.list.count())
+            if self.list.item(i).data(Qt.UserRole + 1) != "pass"
+        )
+        self._syncing_scope = True
+        try:
+            self.batch_scope_cb.blockSignals(True)
+            self.batch_scope_cb.clear()
+            self.batch_scope_cb.addItem("This sample only", "active")
+            if 1 < n_sel < n_all:
+                self.batch_scope_cb.addItem(f"Selected ({n_sel})", "selected")
+            self.batch_scope_cb.addItem(f"Low / Check SQ ({n_low})", "low_sq")
+            self.batch_scope_cb.addItem(f"All samples ({n_all})", "all")
+            idx = self.batch_scope_cb.findData(cur_mode)
+            if idx < 0:
+                idx = 0
+            self.batch_scope_cb.setCurrentIndex(idx)
+            self.batch_scope_cb.blockSignals(False)
+        finally:
+            self._syncing_scope = False
+
+    def _apply_batch_scope_to_checks(self, mode: str):
+        cur_row = self.list.currentRow()
+        self.list.blockSignals(True)
+        try:
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                sid_i = int(self.rows[i]["sample_id"])
+                st = it.data(Qt.UserRole + 1)
+                if mode == "all":
+                    chk = True
+                elif mode == "low_sq":
+                    chk = st != "pass"
+                elif mode == "selected":
+                    chk = sid_i in self._external_selected_sids
+                else:  # "active"
+                    chk = i == cur_row
+                it.setCheckState(Qt.Checked if chk else Qt.Unchecked)
+        finally:
+            self.list.blockSignals(False)
+        self._update_sel_label()
+
+    def _on_batch_scope_changed(self, _idx: int = 0):
+        if self._syncing_scope:
+            return
+        mode = str(self.batch_scope_cb.currentData() or "active")
+        self._apply_batch_scope_to_checks(mode)
+
+    def _sample_list_context_menu(self, pos: QPoint):
+        sel_items = self.list.selectedItems()
+        if not sel_items:
+            it = self.list.itemAt(pos)
+            if it is not None:
+                sel_items = [it]
+        if not sel_items:
+            return
+        n = len(sel_items)
+        menu = QMenu(self)
+        menu.addAction(
+            f"Check Selected ({n})",
+            lambda: self._set_items_check_state(sel_items, Qt.Checked),
+        )
+        menu.addAction(
+            f"Uncheck Selected ({n})",
+            lambda: self._set_items_check_state(sel_items, Qt.Unchecked),
+        )
+        menu.addAction(
+            f"Check Only Selected ({n})",
+            lambda: self._check_only_items(sel_items),
+        )
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    def _set_items_check_state(self, items: List[QListWidgetItem], state: Qt.CheckState):
+        self.list.blockSignals(True)
+        try:
+            for it in items:
+                it.setCheckState(state)
+        finally:
+            self.list.blockSignals(False)
+        self._update_sel_label()
+
+    def _check_only_items(self, items: List[QListWidgetItem]):
+        keep = {id(it) for it in items}
+        self.list.blockSignals(True)
+        try:
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                it.setCheckState(Qt.Checked if id(it) in keep else Qt.Unchecked)
+        finally:
+            self.list.blockSignals(False)
+        self._update_sel_label()
 
     # ---------------------------------------------- Draft State & Batch Helpers
     def _sync_undo_btns(self):
@@ -658,13 +987,16 @@ class SizeMatchEditor(QDialog):
     def _update_sel_label(self):
         n_chk = len(self._checked_indices())
         self.sel_lbl.setText(f"{n_chk}/{len(self.rows)} checked")
+        n_targets = len(self._batch_target_indices()) if self.cur is not None else n_chk
+        if hasattr(self, "b_apply"):
+            self.b_apply.setText(f"Apply && Re-Analyze ({max(1, n_targets)})" if self.rows else "Apply && Re-Analyze")
+        if hasattr(self, "b_auto_batch"):
+            self.b_auto_batch.setText(f"Auto Batch ({n_targets})" if n_targets > 1 else "Auto Batch")
         if hasattr(self, "scope_lbl"):
-            if n_chk > 1:
-                self.scope_lbl.setText(f"Fragment & algorithm changes apply to all {n_chk} checked samples")
-            elif n_chk == 1:
-                self.scope_lbl.setText("Applies to 1 checked sample (+ active view)")
+            if n_targets > 1:
+                self.scope_lbl.setText(f"Peak clicks = 1 sample · Fragment/Alg = {n_targets} samples")
             else:
-                self.scope_lbl.setText("Applies to active sample only")
+                self.scope_lbl.setText("Peak clicks & standard edits apply to active sample")
 
     # ------------------------------------------------- Zoom & Scale Controls
     def _on_view_range_changed(self, _vb, ranges, *_):
@@ -750,20 +1082,20 @@ class SizeMatchEditor(QDialog):
         self._clear_peak_fill_items()
         c = self.cur
         if c is None or self.selected_peak_scan is None:
-            self.sel_peak_lbl.setText("Selected Peak: none")
+            self.sel_peak_lbl.setText("Peak: none")
             self.btn_assign_peak.setEnabled(False)
             return
 
         pk = c["peaks"]
         sig = c["sig"]
         if len(pk.scan) == 0:
-            self.sel_peak_lbl.setText("Selected Peak: none")
+            self.sel_peak_lbl.setText("Peak: none")
             self.btn_assign_peak.setEnabled(False)
             return
 
         j = int(np.argmin(np.abs(pk.scan - self.selected_peak_scan)))
         if abs(float(pk.scan[j]) - self.selected_peak_scan) > 3.0:
-            self.sel_peak_lbl.setText("Selected Peak: none")
+            self.sel_peak_lbl.setText("Peak: none")
             self.btn_assign_peak.setEnabled(False)
             return
 
@@ -833,6 +1165,9 @@ class SizeMatchEditor(QDialog):
         self.selected_peak_scan = None
         self._status_note = ""
         self.cur = draft
+        self._update_sample_nav()
+        if hasattr(self, "batch_scope_cb") and self.batch_scope_cb.currentData() == "active":
+            self._apply_batch_scope_to_checks("active")
         self._sync_override_sq_btn()
         self.draw(preserve_zoom=False)
         self._reset_view_history()
@@ -1236,9 +1571,9 @@ class SizeMatchEditor(QDialog):
         self.reset_zoom()
 
     def auto_checked(self):
-        indices = self._checked_indices()
+        indices = self._batch_target_indices()
         if not indices:
-            QMessageBox.information(self, "Auto-Match Checked", "Tick one or more samples on the left first.")
+            QMessageBox.information(self, "Auto-Match Batch", "No samples selected in the current Batch scope.")
             return
         changed_sids = []
         alg = self.alg_cb.currentText()

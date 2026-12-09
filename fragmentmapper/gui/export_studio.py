@@ -77,7 +77,7 @@ from ..core.panels import DYE_COLOURS, DYE_HEX
 from ..core.project import ProjectAnalyser
 from ..core.tables import _call_flags, _panel_marker_bins, _sample_sizing_valid
 from .common import app_icon
-from .theme import current_preferences, is_dark_theme, save_preferences, ui_font_family
+from .theme import active_theme_tokens, current_preferences, is_dark_theme, save_preferences, ui_font_family
 
 COLOUR_PRESETS: Dict[str, Dict[str, str]] = {
     "Standard Capillary": {**DYE_HEX, "yellow": "#D99B00"},
@@ -165,9 +165,12 @@ class ExportStudioDialog(QDialog):
         self.an.reload_library()
 
         all_proj_rows = [dict(r) for r in self.ar.project_samples(pid)]
-        selected_sids = {r["sample_id"] for r in sample_rows} if sample_rows else {r["sample_id"] for r in all_proj_rows}
+        all_valid = {int(r["sample_id"]) for r in all_proj_rows}
+        req_sids = {int(r["sample_id"]) for r in sample_rows if int(r["sample_id"]) in all_valid} if sample_rows else set()
         self.all_rows = all_proj_rows
-        self.initial_sids = selected_sids or {r["sample_id"] for r in all_proj_rows}
+        self._sidebar_sids: set[int] = req_sids if (0 < len(req_sids) < len(all_valid)) else set()
+        self.initial_sids = set(self._sidebar_sids) if self._sidebar_sids else set(all_valid)
+        self._syncing_scope: bool = False
         self._ana_cache = {}
         self.colours: Dict[str, str] = dict(COLOUR_PRESETS["Standard Capillary"])
         self.preview_page = 0
@@ -189,17 +192,48 @@ class ExportStudioDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
         split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
 
-        # Left configuration tabs
+        # Left pane: unified Sample Scope bar + configuration tabs
+        left_wrap = QWidget()
+        left_wrap.setMinimumWidth(340)
+        left_wrap.setMaximumWidth(620)
+        ll = QVBoxLayout(left_wrap)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(6)
+
+        scope_card = QFrame()
+        scope_card.setObjectName("SurfaceCard")
+        sc_lay = QHBoxLayout(scope_card)
+        sc_lay.setContentsMargins(10, 6, 10, 6)
+        sc_lay.setSpacing(8)
+        lbl_sc = QLabel("<b>Samples:</b>")
+        sc_lay.addWidget(lbl_sc)
+        self.scope_cb = QComboBox()
+        self.scope_cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.scope_cb.setMinimumContentsLength(10)
+        self.scope_cb.setToolTip(
+            "Choose which samples are included across Plots, Genotype Tables, and Analysis Reports.\n"
+            "Selecting samples in the Projects sidebar updates 'Selected' automatically."
+        )
+        self.scope_cb.currentIndexChanged.connect(self._on_scope_combo_changed)
+        sc_lay.addWidget(self.scope_cb, 1)
+        self.lbl_scope_count = QLabel()
+        self.lbl_scope_count.setObjectName("MutedLabel")
+        self.lbl_scope_count.setStyleSheet("font-size: 11px; font-weight: 600;")
+        sc_lay.addWidget(self.lbl_scope_count)
+        ll.addWidget(scope_card)
+
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(340)
-        self.tabs.setMaximumWidth(600)
         self._build_plots_tab(initial_marker, initial_x_range, initial_dyes, initial_panes)
         self._build_table_files_tab()
         self._build_report_tab()
         self.tabs.setCurrentIndex(initial_tab)
         self.tabs.currentChanged.connect(lambda _: self.refresh_preview())
-        split.addWidget(self.tabs)
+        ll.addWidget(self.tabs, 1)
+        split.addWidget(left_wrap)
+        self._refresh_scope_combo(default_mode="selected" if self._sidebar_sids else "all")
 
         # Right all-pages live print preview pane
         right = QWidget()
@@ -209,8 +243,9 @@ class ExportStudioDialog(QDialog):
 
         pbar = QHBoxLayout()
         pbar.addWidget(QLabel("<b>Live Print Preview</b>"))
+        tok = active_theme_tokens()
         self.lbl_page = QLabel("1 page")
-        self.lbl_page.setStyleSheet("color: #515154; padding: 0 8px;")
+        self.lbl_page.setStyleSheet(f"color: {tok['text_muted']}; padding: 0 8px;")
         pbar.addWidget(self.lbl_page)
         pbar.addStretch()
 
@@ -220,7 +255,7 @@ class ExportStudioDialog(QDialog):
         self.btn_zoom_out.setToolTip("Zoom preview pages out")
         self.btn_zoom_out.clicked.connect(lambda: self._set_preview_zoom(self._preview_zoom - 0.15))
         self.lbl_zoom = QLabel("100%")
-        self.lbl_zoom.setStyleSheet("color: #515154; min-width: 40px;")
+        self.lbl_zoom.setStyleSheet(f"color: {tok['text_muted']}; min-width: 40px;")
         self.lbl_zoom.setAlignment(Qt.AlignCenter)
         self.btn_zoom_in = QToolButton()
         self.btn_zoom_in.setText("+")
@@ -273,6 +308,187 @@ class ExportStudioDialog(QDialog):
     def set_embedded(self, embedded: bool):
         if hasattr(self, "btn_close"):
             self.btn_close.setVisible(not bool(embedded))
+
+    def set_workspace_mode(self, embedded_in_tab: bool, show_inner_sidebar: bool = True):
+        self.set_embedded(bool(embedded_in_tab))
+
+    def apply_appearance(self, _prefs=None):
+        """Live-refresh preview surround, muted labels, and dye swatches when theme or accent changes."""
+        tok = active_theme_tokens()
+        dark = is_dark_theme()
+        bg_canvas = "#1E2028" if dark else "#DCDCE2"
+        bdr_canvas = "#353846" if dark else "#C7C7CC"
+        if hasattr(self, "scroll"):
+            self.scroll.setStyleSheet(
+                f"QScrollArea {{ background-color: {bg_canvas}; border: 1px solid {bdr_canvas}; border-radius: 6px; }}"
+            )
+        if hasattr(self, "preview_container"):
+            self.preview_container.setStyleSheet(f"background-color: {bg_canvas};")
+        if hasattr(self, "lbl_page"):
+            self.lbl_page.setStyleSheet(f"color: {tok['text_muted']}; padding: 0 8px;")
+        if hasattr(self, "lbl_zoom"):
+            self.lbl_zoom.setStyleSheet(f"color: {tok['text_muted']}; min-width: 40px;")
+        if hasattr(self, "lbl_export_readiness"):
+            self.lbl_export_readiness.setStyleSheet(f"font-size: 11px; color: {tok['text_muted']};")
+        if hasattr(self, "dye_col_btns"):
+            self._refresh_swatch_buttons()
+        self.refresh_preview()
+
+    def refresh_samples(self):
+        """Reload project samples and reviewed flags when the project changes while Export Studio is open."""
+        prev_checked = self._checked_sids_in_table()
+        prev_labels = {}
+        if hasattr(self, "samp_table"):
+            for i in range(self.samp_table.rowCount()):
+                it0 = self.samp_table.item(i, 0)
+                it2 = self.samp_table.item(i, 2)
+                if it0 is not None and it2 is not None:
+                    prev_labels[int(it0.data(Qt.UserRole))] = it2.text()
+        self.all_rows = [dict(r) for r in self.ar.project_samples(self.pid)]
+        valid = {int(r["sample_id"]) for r in self.all_rows}
+        self._sidebar_sids = {s for s in self._sidebar_sids if s in valid}
+        keep_checked = {s for s in prev_checked if s in valid} or set(valid)
+        self._ana_cache.clear()
+        if hasattr(self, "samp_table"):
+            self.samp_table.blockSignals(True)
+            try:
+                self.samp_table.setRowCount(len(self.all_rows))
+                for i, r in enumerate(self.all_rows):
+                    sid = int(r["sample_id"])
+                    it0 = QTableWidgetItem(r["file_name"])
+                    it0.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    it0.setCheckState(Qt.Checked if sid in keep_checked else Qt.Unchecked)
+                    it0.setData(Qt.UserRole, sid)
+                    self.samp_table.setItem(i, 0, it0)
+                    it1 = QTableWidgetItem(r.get("sample_name") or "")
+                    it1.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    self.samp_table.setItem(i, 1, it1)
+                    stem = os.path.splitext(r["file_name"])[0]
+                    it2 = QTableWidgetItem(prev_labels.get(sid, r.get("sample_name") or stem))
+                    self.samp_table.setItem(i, 2, it2)
+            finally:
+                self.samp_table.blockSignals(False)
+        self._sync_scope_combo_from_table()
+        self._update_export_readiness_label()
+        self.refresh_preview()
+
+    def _reviewed_sids(self) -> set:
+        return {int(r["sample_id"]) for r in self.all_rows if bool(int(r.get("reviewed") or 0))}
+
+    def _checked_sids_in_table(self) -> set:
+        out = set()
+        if not hasattr(self, "samp_table"):
+            return set(self.initial_sids)
+        for i in range(self.samp_table.rowCount()):
+            it0 = self.samp_table.item(i, 0)
+            if it0 is not None and it0.checkState() == Qt.Checked:
+                out.add(int(it0.data(Qt.UserRole)))
+        return out
+
+    def _refresh_scope_combo(self, default_mode: Optional[str] = None):
+        if not hasattr(self, "scope_cb"):
+            return
+        cur_mode = default_mode or str(self.scope_cb.currentData() or "all")
+        n_all = len(self.all_rows)
+        n_sel = len(self._sidebar_sids)
+        n_rev = len(self._reviewed_sids())
+        n_chk = len(self._checked_sids_in_table())
+        self._syncing_scope = True
+        try:
+            self.scope_cb.blockSignals(True)
+            self.scope_cb.clear()
+            self.scope_cb.addItem(f"All project samples ({n_all})", "all")
+            if 0 < n_sel < n_all:
+                self.scope_cb.addItem(f"Selected in sidebar ({n_sel})", "selected")
+            self.scope_cb.addItem(f"Reviewed only ({n_rev})", "reviewed")
+            if cur_mode == "custom":
+                self.scope_cb.addItem(f"Custom selection ({n_chk})", "custom")
+            idx = self.scope_cb.findData(cur_mode)
+            if idx < 0:
+                idx = 0
+            self.scope_cb.setCurrentIndex(idx)
+            self.scope_cb.blockSignals(False)
+        finally:
+            self._syncing_scope = False
+        if hasattr(self, "lbl_scope_count"):
+            self.lbl_scope_count.setText(f"{n_chk}/{n_all} included")
+
+    def _on_scope_combo_changed(self, _idx: int = 0):
+        if self._syncing_scope or not hasattr(self, "samp_table"):
+            return
+        mode = str(self.scope_cb.currentData() or "all")
+        if mode == "custom":
+            return
+        all_valid = {int(r["sample_id"]) for r in self.all_rows}
+        if mode == "selected" and self._sidebar_sids:
+            target = set(self._sidebar_sids)
+        elif mode == "reviewed":
+            target = self._reviewed_sids()
+        else:
+            target = all_valid
+        self.samp_table.blockSignals(True)
+        try:
+            for i in range(self.samp_table.rowCount()):
+                it0 = self.samp_table.item(i, 0)
+                if it0 is not None:
+                    sid = int(it0.data(Qt.UserRole))
+                    it0.setCheckState(Qt.Checked if sid in target else Qt.Unchecked)
+        finally:
+            self.samp_table.blockSignals(False)
+        if hasattr(self, "chk_reviewed_only"):
+            self.chk_reviewed_only.blockSignals(True)
+            self.chk_reviewed_only.setChecked(mode == "reviewed")
+            self.chk_reviewed_only.blockSignals(False)
+        self._refresh_scope_combo(default_mode=mode)
+        self._update_export_readiness_label()
+        self._reset_and_preview()
+
+    def _sync_scope_combo_from_table(self):
+        chk = self._checked_sids_in_table()
+        all_valid = {int(r["sample_id"]) for r in self.all_rows}
+        rev = self._reviewed_sids()
+        if chk == all_valid:
+            mode = "all"
+        elif self._sidebar_sids and chk == self._sidebar_sids:
+            mode = "selected"
+        elif chk == rev and len(rev) > 0:
+            mode = "reviewed"
+        else:
+            mode = "custom"
+        self._refresh_scope_combo(default_mode=mode)
+        self._update_export_readiness_label()
+
+    def set_external_selection(self, selected_sids: Optional[List[int]] = None):
+        """Sync Export Studio sample scope live when the user selects samples in the Projects sidebar."""
+        all_valid = {int(r["sample_id"]) for r in self.all_rows}
+        if not all_valid:
+            return
+        clean = {int(s) for s in (selected_sids or []) if int(s) in all_valid}
+        if 0 < len(clean) < len(all_valid):
+            self._sidebar_sids = clean
+            mode = "selected"
+            target = clean
+        else:
+            self._sidebar_sids = set()
+            mode = "all"
+            target = all_valid
+        if hasattr(self, "samp_table"):
+            self.samp_table.blockSignals(True)
+            try:
+                for i in range(self.samp_table.rowCount()):
+                    it0 = self.samp_table.item(i, 0)
+                    if it0 is not None:
+                        sid = int(it0.data(Qt.UserRole))
+                        it0.setCheckState(Qt.Checked if sid in target else Qt.Unchecked)
+            finally:
+                self.samp_table.blockSignals(False)
+        if hasattr(self, "chk_reviewed_only"):
+            self.chk_reviewed_only.blockSignals(True)
+            self.chk_reviewed_only.setChecked(False)
+            self.chk_reviewed_only.blockSignals(False)
+        self._refresh_scope_combo(default_mode=mode)
+        self._update_export_readiness_label()
+        self._reset_and_preview()
 
     def _wrap_tab_scroll(self, content: QWidget) -> QScrollArea:
         sa = QScrollArea()
@@ -497,25 +713,29 @@ class ExportStudioDialog(QDialog):
         g_ren = QGroupBox("Included Samples && Custom Display / Export Names")
         rl = QVBoxLayout(g_ren)
         btn_row = QHBoxLayout()
-        for txt, fn in (
-            ("Check All", lambda: self._check_sample_rows(True)),
-            ("Uncheck All", lambda: self._check_sample_rows(False)),
-            ("Use Sample Name", self._names_from_sample),
-            ("Add Prefix...", self._names_add_prefix),
-            ("Find/Replace...", self._names_find_replace),
+        btn_row.setSpacing(4)
+        for txt, tip, fn in (
+            ("All", "Check all project samples", lambda: self._check_sample_rows(True)),
+            ("None", "Uncheck all samples", lambda: self._check_sample_rows(False)),
+            ("Use Names", "Reset export labels to Sample Names", self._names_from_sample),
+            ("Prefix...", "Prepend a prefix to all export labels", self._names_add_prefix),
+            ("Replace...", "Find and replace text in export labels", self._names_find_replace),
         ):
             b = QPushButton(txt)
-            b.setStyleSheet("padding: 3px 7px; font-size: 11px;")
+            b.setToolTip(tip)
+            b.setStyleSheet("padding: 3px 6px; font-size: 11px;")
             b.clicked.connect(fn)
             btn_row.addWidget(b)
         btn_row.addStretch()
         rl.addLayout(btn_row)
 
         self.samp_table = QTableWidget(len(self.all_rows), 3)
+        self.samp_table.setMinimumWidth(0)
         self.samp_table.setAlternatingRowColors(True)
         self.samp_table.verticalHeader().setVisible(False)
         self.samp_table.verticalHeader().setDefaultSectionSize(24)
-        self.samp_table.setHorizontalHeaderLabels(["Original File", "Sample Name", "Export Label / File Stem"])
+        self.samp_table.setHorizontalHeaderLabels(["File", "Sample", "Export Label"])
+        self.samp_table.horizontalHeader().setMinimumSectionSize(48)
         self.samp_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         for i, r in enumerate(self.all_rows):
             sid = r["sample_id"]
@@ -532,10 +752,11 @@ class ExportStudioDialog(QDialog):
             stem = os.path.splitext(r["file_name"])[0]
             it2 = QTableWidgetItem(r.get("sample_name") or stem)
             self.samp_table.setItem(i, 2, it2)
-        self.samp_table.itemChanged.connect(lambda _: self.refresh_preview())
+        self.samp_table.itemChanged.connect(self._on_samp_table_item_changed)
         rl.addWidget(self.samp_table, 1)
 
-        b_fsa = QPushButton("Export Renamed .fsa Trace Copies...")
+        b_fsa = QPushButton("Export Renamed .fsa...")
+        b_fsa.setToolTip("Write unmodified copies of the checked .fsa trace files using the custom Export Labels above")
         b_fsa.clicked.connect(self.export_renamed_fsa)
         rl.addWidget(b_fsa, alignment=Qt.AlignRight)
         lay.addWidget(g_ren, 2)
@@ -543,7 +764,8 @@ class ExportStudioDialog(QDialog):
         # Genotype table configuration
         g_tbl = QGroupBox("Genotype Table Styling && Export")
         tf = QFormLayout(g_tbl)
-        tf.setSpacing(7)
+        tf.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        tf.setSpacing(6)
 
         self.tbl_shape_cb = QComboBox()
         self.tbl_shape_cb.addItems([
@@ -559,9 +781,11 @@ class ExportStudioDialog(QDialog):
         tf.addRow("Table Layout:", self.tbl_shape_cb)
 
         p_row = QHBoxLayout()
+        p_row.setSpacing(5)
         self.tbl_ploidy_sb = QSpinBox()
         self.tbl_ploidy_sb.setRange(1, 8)
         self.tbl_ploidy_sb.setValue(2)
+        self.tbl_ploidy_sb.setMinimumWidth(52)
         self.tbl_ploidy_sb.setToolTip("Number of allele columns exported per marker (Long & Wide layouts)")
         self.tbl_ploidy_sb.valueChanged.connect(self.refresh_preview)
         self.tbl_missing_cb = QComboBox()
@@ -571,15 +795,20 @@ class ExportStudioDialog(QDialog):
         self.tbl_delim_cb = QComboBox()
         self.tbl_delim_cb.addItems(["Tab-Delimited (.txt / .tsv)", "Comma-Separated (.csv)", "Styled HTML Table (.html)"])
         self.tbl_delim_cb.setToolTip("Output file format for the exported genotype table")
-        p_row.addWidget(QLabel("Alleles:"))
         p_row.addWidget(self.tbl_ploidy_sb)
-        p_row.addSpacing(8)
-        p_row.addWidget(QLabel("Missing:"))
+        p_row.addWidget(QLabel("Miss:"))
         p_row.addWidget(self.tbl_missing_cb, 1)
-        tf.addRow("Alleles & Missing:", p_row)
+        tf.addRow("Alleles / Missing:", p_row)
         tf.addRow("Output Format:", self.tbl_delim_cb)
 
-        col_row = QHBoxLayout()
+        col_grid = QWidget()
+        cg = QVBoxLayout(col_grid)
+        cg.setContentsMargins(0, 0, 0, 0)
+        cg.setSpacing(3)
+        col_r1 = QHBoxLayout()
+        col_r1.setSpacing(8)
+        col_r2 = QHBoxLayout()
+        col_r2.setSpacing(8)
         self.chk_sizes = QCheckBox("Sizes")
         self.chk_sizes.setChecked(True)
         self.chk_heights = QCheckBox("Heights")
@@ -590,12 +819,22 @@ class ExportStudioDialog(QDialog):
         self.chk_hist.setChecked(False)
         self.chk_comm = QCheckBox("Comments")
         self.chk_comm.setChecked(True)
-        for c in (self.chk_sizes, self.chk_heights, self.chk_gq, self.chk_hist, self.chk_comm):
+        for c in (self.chk_sizes, self.chk_heights, self.chk_gq):
             c.toggled.connect(self.refresh_preview)
-            col_row.addWidget(c)
-        tf.addRow("Include Fields:", col_row)
+            col_r1.addWidget(c)
+        col_r1.addStretch(1)
+        for c in (self.chk_hist, self.chk_comm):
+            c.toggled.connect(self.refresh_preview)
+            col_r2.addWidget(c)
+        col_r2.addStretch(1)
+        cg.addLayout(col_r1)
+        cg.addLayout(col_r2)
+        tf.addRow("Include Fields:", col_grid)
 
-        qc_row = QHBoxLayout()
+        qc_box = QWidget()
+        qb = QVBoxLayout(qc_box)
+        qb.setContentsMargins(0, 0, 0, 0)
+        qb.setSpacing(3)
         self.chk_exclude_stale = QCheckBox("Exclude STALE manual calls")
         self.chk_exclude_stale.setChecked(True)
         self.chk_exclude_stale.setToolTip(
@@ -608,10 +847,9 @@ class ExportStudioDialog(QDialog):
             "Export only samples marked Reviewed for final publication-ready tables (uncheck for draft exports)"
         )
         self.chk_reviewed_only.toggled.connect(self._on_export_readiness_changed)
-        qc_row.addWidget(self.chk_exclude_stale)
-        qc_row.addWidget(self.chk_reviewed_only)
-        qc_row.addStretch(1)
-        tf.addRow("Export Readiness:", qc_row)
+        qb.addWidget(self.chk_exclude_stale)
+        qb.addWidget(self.chk_reviewed_only)
+        tf.addRow("Readiness:", qc_box)
 
         self.lbl_export_readiness = QLabel()
         self.lbl_export_readiness.setWordWrap(True)
@@ -625,6 +863,10 @@ class ExportStudioDialog(QDialog):
         lay.addWidget(g_tbl, 1)
 
         self.tabs.addTab(self._wrap_tab_scroll(w), "Table && Files")
+        for cb in (self.tbl_shape_cb, self.tbl_missing_cb, self.tbl_delim_cb):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(4)
+            cb.setMinimumWidth(0)
         self._update_export_readiness_label()
 
     def _build_report_tab(self):
@@ -782,11 +1024,16 @@ class ExportStudioDialog(QDialog):
             c = self.colours.get(dname, "#333333")
             btn.setStyleSheet(f"background-color: {c}; border: {border}; border-radius: 3px;")
 
+    def _on_samp_table_item_changed(self, _item=None):
+        self._sync_scope_combo_from_table()
+        self.refresh_preview()
+
     def _check_sample_rows(self, checked: bool):
         self.samp_table.blockSignals(True)
         for i in range(self.samp_table.rowCount()):
             self.samp_table.item(i, 0).setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self.samp_table.blockSignals(False)
+        self._sync_scope_combo_from_table()
         self.refresh_preview()
 
     def _names_from_sample(self):
@@ -1189,6 +1436,7 @@ class ExportStudioDialog(QDialog):
         sl.addWidget(lbl_img)
 
         self.preview_layout.addWidget(sheet, 0, Qt.AlignHCenter)
+        sheet.show()
 
         cap = QLabel(f"Page {page_num} of {total_pages}", self.preview_container)
         cap.setFixedHeight(16)
@@ -1197,6 +1445,7 @@ class ExportStudioDialog(QDialog):
             f"color: {'#9EA3B0' if is_dark_theme() else '#515154'}; font-size: 10.5px; background: transparent;"
         )
         self.preview_layout.addWidget(cap, 0, Qt.AlignHCenter)
+        cap.show()
 
     def _render_html_pages_to_images(
         self, html_str: str, zoom: float = 1.0, dpr: float = 1.5, max_pages: int = 24
@@ -1317,7 +1566,16 @@ class ExportStudioDialog(QDialog):
                 note.setStyleSheet("color:#6E6E73; font-style:italic;")
                 self.preview_layout.addWidget(note, 0, Qt.AlignHCenter)
             self.lbl_page.setText(f"{total_pages} report page{'s' if total_pages != 1 else ''}")
-        self.preview_container.adjustSize()
+
+        # Force preview_container geometry update so QScrollArea never squashes sheets after live theme/tab switches
+        self.preview_container.setMinimumSize(0, 0)
+        self.preview_layout.invalidate()
+        self.preview_layout.activate()
+        min_sz = self.preview_layout.minimumSize()
+        vp = self.scroll.viewport().size()
+        self.preview_container.setMinimumHeight(min_sz.height())
+        self.preview_container.resize(max(vp.width(), min_sz.width()), max(vp.height(), min_sz.height()))
+        self.preview_container.updateGeometry()
 
     # --------------------------------------------------- Plot File Export
     def export_plots_file(self):

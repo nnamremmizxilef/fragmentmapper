@@ -141,6 +141,7 @@ class SampleInspectorDialog(QDialog):
         self._all_tags: List[tuple] = []
         self._checked_dyes: Dict[int, bool] = {}
         self._embedded: bool = False
+        self._show_inner_sidebar: bool = True
         self._syncing_list: bool = False
 
         self.setWindowTitle("Sample Inspector — Raw Data & EPT Run Telemetry")
@@ -154,6 +155,7 @@ class SampleInspectorDialog(QDialog):
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(6)
 
         # --- Left Pane: Project Sample Switcher Sidebar ---
         self.sample_sidebar = self._build_sample_sidebar()
@@ -177,7 +179,7 @@ class SampleInspectorDialog(QDialog):
         self.splitter.addWidget(right)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([230, 900])
+        self.splitter.setSizes([245, 900])
         self._root_lay.addWidget(self.splitter, 1)
 
         # Standalone modal close bar (hidden automatically when embedded in workspace tab)
@@ -199,12 +201,20 @@ class SampleInspectorDialog(QDialog):
             self._refresh_all_views()
 
     # ------------------------------------------------------------ embedding API
-    def set_embedded(self, embedded: bool):
-        """Adapt spacing and dialog buttons when hosted inside a MainWindow workspace tab."""
-        self._embedded = bool(embedded)
+    def set_workspace_mode(self, embedded_in_tab: bool, show_inner_sidebar: bool = True):
+        """Adapt spacing, close bar, and inner sample sidebar when docked vs. popped out."""
+        self._embedded = bool(embedded_in_tab)
+        self._show_inner_sidebar = bool(show_inner_sidebar)
         self.close_bar.setVisible(not self._embedded)
         m = 6 if self._embedded else 10
         self._root_lay.setContentsMargins(m, m, m, m)
+        show_sb = self._project_mode and self._show_inner_sidebar
+        self.sample_sidebar.setVisible(show_sb)
+        self._right_lay.setContentsMargins(8 if show_sb else 0, 0, 0, 0)
+
+    def set_embedded(self, embedded: bool):
+        """Adapt spacing and dialog buttons when hosted inside a MainWindow workspace tab."""
+        self.set_workspace_mode(embedded_in_tab=bool(embedded), show_inner_sidebar=not bool(embedded))
 
     def apply_appearance(self, _prefs=None):
         """Live-refresh theme colors, status dots, and plot backgrounds."""
@@ -226,8 +236,8 @@ class SampleInspectorDialog(QDialog):
     def _build_sample_sidebar(self) -> QWidget:
         panel = QWidget()
         panel.setObjectName("SidebarPanel")
-        panel.setMinimumWidth(195)
-        panel.setMaximumWidth(320)
+        panel.setMinimumWidth(165)
+        panel.setMaximumWidth(540)
         sl = QVBoxLayout(panel)
         sl.setContentsMargins(8, 8, 8, 8)
         sl.setSpacing(6)
@@ -387,8 +397,9 @@ class SampleInspectorDialog(QDialog):
         for r in self.sample_rows:
             if "sample_id" not in r and "id" in r:
                 r["sample_id"] = int(r["id"])
-        self.sample_sidebar.setVisible(True)
-        self._right_lay.setContentsMargins(8, 0, 0, 0)
+        show_sb = self._project_mode and self._show_inner_sidebar
+        self.sample_sidebar.setVisible(show_sb)
+        self._right_lay.setContentsMargins(8 if show_sb else 0, 0, 0, 0)
         target = int(select_sid) if select_sid is not None else self.sid
         if not any(int(r["sample_id"]) == target for r in self.sample_rows) and self.sample_rows:
             target = int(self.sample_rows[0]["sample_id"])

@@ -327,8 +327,8 @@ class UiPreferences:
     """User-customizable desktop appearance and workspace layout preferences."""
 
     # Look & Theme
-    theme: str = "Slate Dark"
-    accent: str = "Graphite"
+    theme: str = "Neutral Mist"
+    accent: str = "Ocean Blue"
     font_scale: str = "Standard"
     table_density: str = "Standard"
     dye_palette: str = "Standard Capillary"
@@ -740,7 +740,7 @@ QToolButton {
     background-color: transparent;
     border: 1px solid transparent;
     border-radius: 5px;
-    padding: 4px 9px;
+    padding: 4px 7px;
     font-weight: 500;
     color: {text};
 }
@@ -749,23 +749,25 @@ QToolButton:hover {
     border-color: {border};
 }
 QToolButton:pressed, QToolButton:checked {
-    background-color: {bg_pressed};
-    border-color: {border_strong};
+    background-color: {accent_tint};
+    border-color: {accent};
+    color: {text};
 }
 QToolButton:disabled {
     color: {text_disabled};
 }
 QToolButton#AnalyzeToolBtn {
-    background-color: {analyse_bg};
+    background-color: {accent_tint};
     color: {text};
-    border: 1px solid {analyse_border};
+    border: 1px solid {accent};
     border-radius: 5px;
     padding: 4px 12px;
     font-weight: 600;
 }
 QToolButton#AnalyzeToolBtn:hover {
-    background-color: {analyse_hover_bg};
-    border-color: {analyse_hover_border};
+    background-color: {accent};
+    color: #FFFFFF;
+    border-color: {accent_hover};
 }
 
 /* --- Left Sidebar --- */
@@ -798,7 +800,7 @@ QListWidget#SidebarList::item:hover, QTreeWidget#SidebarTree::item:hover {
     background-color: {bg_sidebar_hover};
 }
 QListWidget#SidebarList::item:selected, QTreeWidget#SidebarTree::item:selected {
-    background-color: {bg_sidebar_sel};
+    background-color: {accent_tint};
     color: {text};
     font-weight: 600;
 }
@@ -844,6 +846,7 @@ QTabBar::tab:selected {
     background-color: {bg_surface};
     color: {text};
     font-weight: 600;
+    border-top: 2px solid {accent};
     border-bottom: 1px solid {bg_surface};
 }
 QToolButton#TabCloseButton,
@@ -1011,16 +1014,17 @@ QPushButton:disabled {
     border-color: {border};
 }
 QPushButton#PrimaryButton {
-    background-color: {primary_bg};
-    color: {primary_fg};
-    border: 1px solid {primary_border};
+    background-color: {accent};
+    color: #FFFFFF;
+    border: 1px solid {accent_hover};
     font-weight: 600;
 }
 QPushButton#PrimaryButton:hover {
-    background-color: {primary_hover};
+    background-color: {accent_hover};
+    border-color: {accent_hover};
 }
 QPushButton#PrimaryButton:pressed {
-    background-color: {primary_pressed};
+    background-color: {accent_hover};
 }
 
 /* --- GroupBox & Splitters --- */
@@ -1039,13 +1043,25 @@ QGroupBox::title {
     color: {text_secondary};
 }
 QSplitter::handle {
-    background-color: {border};
+    background-color: transparent;
 }
 QSplitter::handle:horizontal {
-    width: 1px;
+    width: 6px;
+    border-left: 1px solid {border};
+    margin: 0px;
 }
 QSplitter::handle:vertical {
-    height: 1px;
+    height: 6px;
+    border-top: 1px solid {border};
+    margin: 0px;
+}
+QSplitter::handle:horizontal:hover,
+QSplitter::handle:horizontal:pressed {
+    border-left: 2px solid {accent};
+}
+QSplitter::handle:vertical:hover,
+QSplitter::handle:vertical:pressed {
+    border-top: 2px solid {accent};
 }
 
 /* --- Status bar --- */
@@ -1156,6 +1172,8 @@ def apply_desktop_theme(app: QApplication, prefs: Optional[UiPreferences] = None
     pal.setColor(QPalette.Link, QColor(str(tok["accent"])))
     app.setPalette(pal)
     app.setStyleSheet(build_qss(p))
+    for w in app.topLevelWidgets():
+        w.update()
 
     pg.setConfigOptions(antialias=False, background=str(tok["plot_bg"]), foreground=str(tok["plot_label"]))
     return p

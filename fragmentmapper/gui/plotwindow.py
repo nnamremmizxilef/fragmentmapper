@@ -456,17 +456,26 @@ class PlotWindow(QMainWindow):
         undo: QUndoStack,
         marker: Optional[str] = None,
         parent=None,
+        initial_checked_sids: Optional[set] = None,
     ):
         super().__init__(parent)
         self.ar, self.an, self.pid = archive, analyser, pid
         self.all_rows = [dict(r) for r in rows]
-        self.checked_sids = {r["sample_id"] for r in self.all_rows}
+        all_valid = {int(r["sample_id"]) for r in self.all_rows}
+        if initial_checked_sids is not None:
+            filtered = {int(s) for s in initial_checked_sids if int(s) in all_valid}
+            self.checked_sids = filtered if filtered else set(all_valid)
+        else:
+            self.checked_sids = set(all_valid)
         self.undo = undo
         self.page = 0
         self.cache: "OrderedDict[int, CachedSampleData]" = OrderedDict()
         self.panes: List[Pane] = []
         self.selected = None
-        self.last_active_sid: Optional[int] = self.all_rows[0]["sample_id"] if self.all_rows else None
+        first_checked = next((r["sample_id"] for r in self.all_rows if r["sample_id"] in self.checked_sids), None)
+        self.last_active_sid: Optional[int] = (
+            first_checked if first_checked is not None else (self.all_rows[0]["sample_id"] if self.all_rows else None)
+        )
         self._fitting_y = False
         self._last_hover_t = 0.0
         self._hovered_pane: Optional[Pane] = None
@@ -525,15 +534,19 @@ class PlotWindow(QMainWindow):
     # ------------------------------------------------------------- ui
     def _build_ui(self):
         prefs = current_preferences()
+        _tb_qss = (
+            "QToolBar { spacing: 1px; padding: 2px 3px; }"
+            "QToolButton { padding: 2px 4px; font-size: 11px; }"
+            "QCheckBox { spacing: 3px; font-size: 11px; padding: 0px 2px; }"
+            "QLabel { font-size: 11px; }"
+            "QComboBox { padding: 2px 16px 2px 5px; min-height: 17px; font-size: 11px; }"
+        )
         tb = QToolBar("Plot")
         tb.setMovable(False)
-        tb.setIconSize(pg.QtCore.QSize(15, 15))
+        tb.setIconSize(pg.QtCore.QSize(14, 14))
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tb.setStyleSheet(_tb_qss)
         self.addToolBar(tb)
-
-        lbl_dye = QLabel("Channels:")
-        lbl_dye.setStyleSheet("font-weight:600; padding-right:2px;")
-        tb.addWidget(lbl_dye)
 
         self.dye_btns = []
         n_dyes = max((r.get("n_dyes") or 5) for r in self.all_rows) if self.all_rows else 5
@@ -548,38 +561,39 @@ class PlotWindow(QMainWindow):
             self.dye_btns.append(b)
         self._style_dye_buttons()
 
-        self.split_dyes_chk = QCheckBox("Split Dyes")
+        self.split_dyes_chk = QCheckBox("Split")
         self.split_dyes_chk.setToolTip(
-            "Expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange)"
+            "Split Dyes: expand each sample into separate single-colour sub-panes (Blue, Green, Yellow, Red, Orange)"
         )
         self.split_dyes_chk.toggled.connect(self._on_split_dyes_toggled)
         tb.addWidget(self.split_dyes_chk)
 
-        self.overlay_samples_chk = QCheckBox("Overlay Samples")
+        self.overlay_samples_chk = QCheckBox("Overlay")
         self.overlay_samples_chk.setToolTip(
-            "When Split Dyes is active, overlay all samples on the current page in one pane per dye channel"
+            "Overlay Samples: when Split Dyes is active, overlay all samples on the current page in one pane per dye channel"
         )
         self.overlay_samples_chk.setEnabled(False)
         self.overlay_samples_chk.toggled.connect(self._on_overlay_samples_toggled)
         tb.addWidget(self.overlay_samples_chk)
 
         tb.addSeparator()
-        tb.addWidget(QLabel("Samples/Page:"))
+        tb.addWidget(QLabel("Page:"))
         self.pp_cb = QComboBox()
         self.pp_cb.setEditable(True)
         self.pp_cb.setInsertPolicy(QComboBox.NoInsert)
-        self.pp_cb.setFixedWidth(66)
+        self.pp_cb.setFixedWidth(60)
         self.pp_cb.addItems(["1", "2", "4", "6", "8", "12", "16"])
         self.pp_cb.setValidator(QIntValidator(1, 16, self))
         init_pp = prefs.default_samples_per_page if len(self.all_rows) > 1 else 1
         self.pp_cb.setCurrentText(str(init_pp))
-        self.pp_cb.setToolTip("Choose from the dropdown or type any number from 1 to 16")
+        self.pp_cb.setToolTip("Samples per page: choose from dropdown or type any integer from 1 to 16")
         self.pp_cb.activated.connect(lambda _: self._on_per_page_changed())
         self.pp_cb.lineEdit().editingFinished.connect(self._on_per_page_changed)
         tb.addWidget(self.pp_cb)
 
         tb.addWidget(QLabel("Marker:"))
         self.marker_cb = QComboBox()
+        self.marker_cb.setMaximumWidth(160)
         self.marker_cb.addItem("(Genotyping Region)")
         self.marker_cb.addItem("(Full Trace)")
         names = []
@@ -592,20 +606,21 @@ class PlotWindow(QMainWindow):
         tb.addWidget(self.marker_cb)
 
         tb.addSeparator()
-        self.a_reg = QAction(icon("region"), "Genotyping Region", self)
+        self.a_reg = QAction(icon("region"), "Region", self)
         self.a_reg.setShortcut("Ctrl+G")
         self.a_reg.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.a_reg.setToolTip("Zoom X axis to the active panel's genotyping marker range (Ctrl+G)")
         self.a_reg.triggered.connect(self.zoom_genotyping_region)
         tb.addAction(self.a_reg)
 
-        a_full = QAction("Full Trace", self)
+        a_full = QAction("Full", self)
         a_full.setShortcut("Ctrl+0")
         a_full.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        a_full.setToolTip("Zoom X axis to the full calibrated trace (Ctrl+0)")
         a_full.triggered.connect(self.zoom_full_trace)
         tb.addAction(a_full)
 
-        a_reset = QAction("Default Layout", self)
+        a_reset = QAction("Reset", self)
         a_reset.setShortcut("Ctrl+Shift+0")
         a_reset.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         a_reset.setToolTip(
@@ -615,11 +630,12 @@ class PlotWindow(QMainWindow):
         tb.addAction(a_reset)
 
         tb.addSeparator()
-        for text, key, fn in (
-            ("◀ Prev", QKeySequence.MoveToPreviousPage, lambda: self.show_page(self.page - 1, preserve_x=True)),
-            ("Next ▶", QKeySequence.MoveToNextPage, lambda: self.show_page(self.page + 1, preserve_x=True)),
+        for text, tip, key, fn in (
+            ("◀", "Previous page (Page Up)", QKeySequence.MoveToPreviousPage, lambda: self.show_page(self.page - 1, preserve_x=True)),
+            ("▶", "Next page (Page Down)", QKeySequence.MoveToNextPage, lambda: self.show_page(self.page + 1, preserve_x=True)),
         ):
             a = QAction(text, self)
+            a.setToolTip(tip)
             a.setShortcut(key)
             a.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             a.triggered.connect(fn)
@@ -629,23 +645,24 @@ class PlotWindow(QMainWindow):
         self.addToolBarBreak()
         tb2 = QToolBar("Overlays & Editing")
         tb2.setMovable(False)
-        tb2.setIconSize(pg.QtCore.QSize(15, 15))
+        tb2.setIconSize(pg.QtCore.QSize(14, 14))
         tb2.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        tb2.setStyleSheet("QToolBar { spacing: 4px; }")
+        tb2.setStyleSheet(_tb_qss)
         self.addToolBar(tb2)
 
         self.bins_chk = QCheckBox("Bins")
         self.bins_chk.setChecked(prefs.default_show_bins)
+        self.bins_chk.setToolTip("Show allele bin shaded corridors")
         self.bins_chk.toggled.connect(self._toggle_bins)
         tb2.addWidget(self.bins_chk)
 
-        self.marker_bp_chk = QCheckBox("Marker bp")
+        self.marker_bp_chk = QCheckBox("Bp")
         self.marker_bp_chk.setChecked(prefs.default_show_marker_bp)
         self.marker_bp_chk.setToolTip("Show min–max bp boundaries inside marker header bars")
         self.marker_bp_chk.toggled.connect(self._refresh_marker_header_texts)
         tb2.addWidget(self.marker_bp_chk)
 
-        self.pullup_chk = QCheckBox("Pull-Up Shading")
+        self.pullup_chk = QCheckBox("Pull-Up")
         self.pullup_chk.setChecked(True)
         self.pullup_chk.setToolTip(
             "Shade detected spectral crosstalk (pull-up) peaks in the offending dye channel's colour (does not alter allele calls or label positions)"
@@ -654,10 +671,10 @@ class PlotWindow(QMainWindow):
         tb2.addWidget(self.pullup_chk)
 
         self.edit_bins_btn = QToolButton()
-        self.edit_bins_btn.setText("Edit Bins/Markers")
+        self.edit_bins_btn.setText("Edit")
         self.edit_bins_btn.setCheckable(True)
         self.edit_bins_btn.setToolTip(
-            "Interactive mode: drag marker boundaries or bin edges directly on the top trace to resize them"
+            "Interactive Edit Bins/Markers mode: drag marker boundaries or bin edges directly on the top trace to resize them"
         )
         self.edit_bins_btn.toggled.connect(lambda _: self.show_page(self.page, preserve_x=True))
         tb2.addWidget(self.edit_bins_btn)
@@ -670,9 +687,9 @@ class PlotWindow(QMainWindow):
         self.act_autoy.triggered.connect(self.auto_fit_y)
         tb2.addAction(self.act_autoy)
 
-        self.uniform_y_chk = QCheckBox("Uniform Y")
+        self.uniform_y_chk = QCheckBox("Unif Y")
         self.uniform_y_chk.setChecked(False)
-        self.uniform_y_chk.setToolTip("Lock identical Y-axis (RFU) scale across all panes on the current page")
+        self.uniform_y_chk.setToolTip("Uniform Y: lock identical Y-axis (RFU) scale across all panes on the current page")
         self.uniform_y_chk.toggled.connect(lambda _: self.auto_fit_y())
         tb2.addWidget(self.uniform_y_chk)
 
@@ -684,7 +701,7 @@ class PlotWindow(QMainWindow):
         self.addAction(self.act_zoom_to)
 
         self.peak_table_btn = QToolButton()
-        self.peak_table_btn.setText("Peak Table")
+        self.peak_table_btn.setText("Peaks")
         self.peak_table_btn.setCheckable(True)
         self.peak_table_btn.setChecked(False)
         self.peak_table_btn.setToolTip(
@@ -693,10 +710,10 @@ class PlotWindow(QMainWindow):
         self.peak_table_btn.toggled.connect(self._toggle_peak_drawer)
         tb2.addWidget(self.peak_table_btn)
 
-        tb2.addWidget(QLabel("Labels:"))
         self.label_cb = QComboBox()
         self.label_cb.addItems(LABEL_MODES)
-        self.label_cb.setMaximumWidth(145)
+        self.label_cb.setMaximumWidth(94)
+        self.label_cb.setToolTip("Peak label display mode (Allele, Allele + size, Allele + size + height, or Hidden)")
         self.label_cb.setCurrentIndex(max(0, min(3, prefs.default_label_mode)))
         self.label_cb.currentIndexChanged.connect(lambda _: (self.auto_fit_y(), [self.draw_labels(p) for p in self.panes]))
         tb2.addWidget(self.label_cb)
@@ -705,15 +722,15 @@ class PlotWindow(QMainWindow):
         self.drag_mode_group = QButtonGroup(self)
         self.drag_mode_group.setExclusive(True)
         self.zoom_btn = QToolButton()
-        self.zoom_btn.setText("Zoom Box")
+        self.zoom_btn.setText("Zoom")
         self.zoom_btn.setCheckable(True)
         self.zoom_btn.setChecked(prefs.default_drag_mode != "Pan")
-        self.zoom_btn.setToolTip("Left-drag draws a blue zoom box (Alt+Drag still pans horizontally)")
+        self.zoom_btn.setToolTip("Zoom Box mode: Left-drag draws a zoom box (Alt+Drag still pans horizontally)")
         self.pan_btn = QToolButton()
         self.pan_btn.setText("Pan")
         self.pan_btn.setCheckable(True)
         self.pan_btn.setChecked(prefs.default_drag_mode == "Pan")
-        self.pan_btn.setToolTip("Left-drag pans left/right along X (Shift+Drag still draws a zoom box)")
+        self.pan_btn.setToolTip("Pan mode: Left-drag pans left/right along X (Shift+Drag still draws a zoom box)")
         self.drag_mode_group.addButton(self.zoom_btn, 0)
         self.drag_mode_group.addButton(self.pan_btn, 1)
         self.pan_btn.toggled.connect(self._toggle_mouse_mode)
@@ -772,16 +789,17 @@ class PlotWindow(QMainWindow):
         tb2.addAction(self.act_redo)
 
         tb2.addSeparator()
-        a_rev = QAction("✓ Mark Reviewed", self)
+        a_rev = QAction("✓ Rev", self)
         a_rev.setShortcut("Ctrl+Shift+R")
         a_rev.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         a_rev.setToolTip(
-            "Mark/unmark all checked samples in the left list as Reviewed (synced with Samples table, Ctrl+Shift+R)"
+            "Mark/unmark all displayed samples as Reviewed (synced with Samples table, Ctrl+Shift+R)"
         )
         a_rev.triggered.connect(self.toggle_checked_reviewed)
         tb2.addAction(a_rev)
 
-        self.a_exp = QAction(icon("export"), "Export Plots...", self)
+        self.a_exp = QAction(icon("export"), "Export", self)
+        self.a_exp.setToolTip("Open Export & Print Studio for these plots (Ctrl+P)")
         self.a_exp.setShortcut("Ctrl+P")
         self.a_exp.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self.a_exp.triggered.connect(self.export_plots_dialog)
@@ -794,18 +812,28 @@ class PlotWindow(QMainWindow):
         self.addAction(d)
 
         # Left sidebar: Checkable samples + Reviewed status + Unreviewed filter
-        split = QSplitter(Qt.Horizontal)
-        sidebar = QWidget()
-        sidebar.setObjectName("SidebarPanel")
-        sidebar.setMinimumWidth(195)
-        sidebar.setMaximumWidth(320)
-        sl = QVBoxLayout(sidebar)
+        self.main_split = QSplitter(Qt.Horizontal)
+        self.main_split.setChildrenCollapsible(False)
+        self.main_split.setHandleWidth(6)
+        self.sample_sidebar = QWidget()
+        self.sample_sidebar.setObjectName("SidebarPanel")
+        self.sample_sidebar.setMinimumWidth(165)
+        self.sample_sidebar.setMaximumWidth(540)
+        sl = QVBoxLayout(self.sample_sidebar)
         sl.setContentsMargins(10, 10, 10, 10)
         sl.setSpacing(6)
 
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(6)
         hdr = QLabel("SAMPLES IN PLOT")
         hdr.setObjectName("SidebarTitle")
-        sl.addWidget(hdr)
+        hdr_row.addWidget(hdr)
+        hdr_row.addStretch(1)
+        self.chk_count_lbl = QLabel()
+        self.chk_count_lbl.setStyleSheet("color: #6E6E73; font-size: 11px;")
+        hdr_row.addWidget(self.chk_count_lbl)
+        sl.addLayout(hdr_row)
 
         self.sample_filter = QLineEdit()
         self.sample_filter.setPlaceholderText("Filter samples...")
@@ -814,20 +842,23 @@ class PlotWindow(QMainWindow):
         sl.addWidget(self.sample_filter)
 
         chk_bar = QHBoxLayout()
+        chk_bar.setContentsMargins(0, 0, 0, 0)
         chk_bar.setSpacing(3)
         for lbl, mode in (("All", "all"), ("None", "none"), ("Flagged", "flagged"), ("Unreviewed", "unreviewed")):
             b = QPushButton(lbl)
-            b.setStyleSheet("padding: 2px 6px; font-size: 10.5px;")
+            b.setStyleSheet(
+                "QPushButton { padding: 2px 6px; font-size: 10.5px; min-height: 20px; min-width: 0px; }"
+            )
             b.clicked.connect(lambda _=False, m=mode: self._batch_check_samples(m))
             chk_bar.addWidget(b)
-        chk_bar.addStretch()
-        self.chk_count_lbl = QLabel()
-        self.chk_count_lbl.setStyleSheet("color: #6E6E73; font-size: 11px;")
-        chk_bar.addWidget(self.chk_count_lbl)
+        chk_bar.addStretch(1)
         sl.addLayout(chk_bar)
 
         self.list = QListWidget()
         self.list.setObjectName("SidebarList")
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._sample_list_context_menu)
         self._populate_sample_list()
         self.list.itemChanged.connect(self._on_sample_item_changed)
         self.list.itemClicked.connect(self._on_sample_clicked)
@@ -890,20 +921,75 @@ class PlotWindow(QMainWindow):
         self.peak_drawer.setVisible(False)
 
         self.right_split = QSplitter(Qt.Vertical)
+        self.right_split.setChildrenCollapsible(False)
+        self.right_split.setHandleWidth(6)
         self.right_split.addWidget(self.plot_scroll)
         self.right_split.addWidget(self.peak_drawer)
         self.right_split.setStretchFactor(0, 3)
         self.right_split.setStretchFactor(1, 1)
 
-        split.addWidget(sidebar)
-        split.addWidget(self.right_split)
-        split.setStretchFactor(1, 1)
-        self.setCentralWidget(split)
+        self.main_split.addWidget(self.sample_sidebar)
+        self.main_split.addWidget(self.right_split)
+        self.main_split.setStretchFactor(0, 0)
+        self.main_split.setStretchFactor(1, 1)
+        self.main_split.setSizes([245, 960])
+        self.setCentralWidget(self.main_split)
+
         self.status = self.statusBar()
         self.status.showMessage(
             "Drag box zooms · Wheel zooms X (Shift+Wheel scales Y) · Alt+Drag pans · Click Auto Y to refit Y · Right-click to edit alleles, bins, or markers."
         )
         self.status.setVisible(prefs.show_statusbar)
+
+    def set_workspace_mode(self, embedded_in_tab: bool, show_inner_sidebar: bool = True):
+        """Hide duplicate inner sample sidebar when docked next to the unified Projects sidebar."""
+        self.sample_sidebar.setVisible(bool(show_inner_sidebar))
+
+    def set_external_selection(self, selected_sids: Optional[List[int]] = None):
+        """Sync displayed samples with selection in the main Projects sidebar."""
+        if not self.all_rows:
+            return
+        valid = {int(r["sample_id"]) for r in self.all_rows}
+        if not selected_sids:
+            target = set(valid)
+        else:
+            target = {int(s) for s in selected_sids if int(s) in valid} or set(valid)
+        self.list.blockSignals(True)
+        try:
+            self.checked_sids.clear()
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                sid = int(it.data(Qt.UserRole))
+                chk = sid in target
+                it.setCheckState(Qt.Checked if chk else Qt.Unchecked)
+                if chk:
+                    self.checked_sids.add(sid)
+        finally:
+            self.list.blockSignals(False)
+        self._update_checked_count()
+        first_sid = next((int(r["sample_id"]) for r in self.all_rows if int(r["sample_id"]) in self.checked_sids), None)
+        if first_sid is not None:
+            self.last_active_sid = first_sid
+        self.show_page(0, preserve_x=True)
+
+    def reload_project_samples(self, rows: List[dict]):
+        """Refresh the plot's sample roster when samples are added to or removed from the project."""
+        new_rows = [dict(r) for r in rows]
+        valid = {int(r["sample_id"]) for r in new_rows}
+        prev_checked = {int(s) for s in self.checked_sids if int(s) in valid}
+        # If previously all were checked, keep new additions checked too
+        was_all = len(self.checked_sids) == len(self.all_rows)
+        self.all_rows = new_rows
+        self.checked_sids = set(valid) if (was_all or not prev_checked) else prev_checked
+        for sid in list(self.cache.keys()):
+            if int(sid) not in valid:
+                self.cache.pop(sid, None)
+        self._populate_sample_list()
+        if self.all_rows:
+            self.show_page(0, preserve_x=True)
+        else:
+            self.glw.clear()
+            self.panes = []
 
     def _style_dye_buttons(self):
         tok = active_theme_tokens()
@@ -1069,6 +1155,61 @@ class PlotWindow(QMainWindow):
         for i in range(self.list.count()):
             it = self.list.item(i)
             it.setHidden(bool(q) and q not in it.text().lower())
+
+    def _sample_list_context_menu(self, pos: QPoint):
+        sel_items = self.list.selectedItems()
+        if not sel_items:
+            it = self.list.itemAt(pos)
+            if it is not None:
+                sel_items = [it]
+        if not sel_items:
+            return
+        n = len(sel_items)
+        menu = QMenu(self)
+        menu.addAction(
+            f"Check Selected ({n})",
+            lambda: self._set_selected_items_checked(sel_items, True),
+        )
+        menu.addAction(
+            f"Uncheck Selected ({n})",
+            lambda: self._set_selected_items_checked(sel_items, False),
+        )
+        menu.addAction(
+            f"Show Only Selected ({n})",
+            lambda: self._show_only_selected_items(sel_items),
+        )
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    def _set_selected_items_checked(self, items: List[QListWidgetItem], checked: bool):
+        self.list.blockSignals(True)
+        try:
+            for it in items:
+                it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+                sid = it.data(Qt.UserRole)
+                if checked:
+                    self.checked_sids.add(sid)
+                else:
+                    self.checked_sids.discard(sid)
+        finally:
+            self.list.blockSignals(False)
+        self._update_checked_count()
+        self._check_timer.start()
+
+    def _show_only_selected_items(self, items: List[QListWidgetItem]):
+        keep = {id(it) for it in items}
+        self.list.blockSignals(True)
+        try:
+            self.checked_sids.clear()
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                chk = id(it) in keep
+                it.setCheckState(Qt.Checked if chk else Qt.Unchecked)
+                if chk:
+                    self.checked_sids.add(it.data(Qt.UserRole))
+        finally:
+            self.list.blockSignals(False)
+        self._update_checked_count()
+        self._check_timer.start()
 
     def _batch_check_samples(self, mode: str):
         flagged_sids = set()
