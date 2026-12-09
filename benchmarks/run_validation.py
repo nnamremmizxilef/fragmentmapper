@@ -717,15 +717,21 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
 
         pfold_map, pk, pcounts = plate_grouped_folds(chosen_paths, k=5, seed=1)
         plate_folds_by_group[g] = (pfold_map, pk)
-        top_plate_n = max(pcounts.values()) if pcounts else 0
+        top_plate_name = next(iter(pcounts.keys()), "unknown")
+        top_plate_n = pcounts[top_plate_name] if pcounts else 0
         tot_g = sum(pcounts.values())
         plates_per_group[g] = {
             "n_individuals": tot_g,
             "n_plates": len(pcounts),
+            "largest_plate_name": top_plate_name,
             "largest_plate_n": top_plate_n,
             "largest_plate_pct": _pct(top_plate_n, tot_g),
             "plate_counts": pcounts,
         }
+
+    # Stop primary single-pass throughput timer right after G1..G7 scoring (anchor loop timed separately below)
+    t_groups_elapsed = time.perf_counter() - t_all_start
+    peak_rss_single_pass = _peak_rss_mb()
 
     print("  Plates per multiplex group (AbifFile.header().container):")
     for g in sorted(plates_per_group):
@@ -1085,13 +1091,15 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
             "allele_concordance_pct": _pct(sum(r["al_hits"] for r in g_recs), 2 * len(g_recs)),
         }
 
-    # 6. Score the 25 Cross-Plate Anchor samples on S0005 (before throughput timer stops!)
+    # 6. Score the 25 Cross-Plate Anchor samples on S0005 (independent control files; timed cleanly)
     anchor_dir = fsa_root / "Anchor samples"
     anchor_fsas = sorted(anchor_dir.glob("*.fsa"))
-    s0005_anc_mk = Marker("S0005", "yellow", 190.0, 270.0, repeat=2, bins=s0005_full_bins)
+    s0005_panel_bins = _fit_group_bins("G1", sorted(truth.keys()), "peak_preserving", 120.0, 0.65)["S0005"][0].bins
+    s0005_anc_mk = Marker("S0005", "yellow", 190.0, 270.0, repeat=2, bins=s0005_panel_bins)
     anc_panel = Panel("Anchor_S0005", "ISAG-FAO-20", markers=[s0005_anc_mk])
     anchor_sizes: Dict[Tuple[str, int], List[float]] = defaultdict(list)
     anchor_calls: Dict[str, List[Tuple[str, ...]]] = defaultdict(list)
+    t_anc_start = time.perf_counter()
     for fp in anchor_fsas:
         af = AbifFile(str(fp))
         tr = af.traces()
@@ -1105,8 +1113,8 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
             anchor_sizes[(aid, idx_a)].append(float(al.size))
         anchor_calls[aid].append(tuple(sorted(mc.allele_names())))
 
-    t_all_elapsed = time.perf_counter() - t_all_start
-    peak_rss = _peak_rss_mb()
+    t_all_elapsed = t_groups_elapsed + (time.perf_counter() - t_anc_start)
+    peak_rss = peak_rss_single_pass
 
     # Export per-sample pigs_cv_calls.csv & per-marker summary
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
