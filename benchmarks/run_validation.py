@@ -842,15 +842,8 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
             for mk_obj in panel_markers:
                 calls_i[mk_obj.name] = call_marker(orig_ana, mk_obj, meth_sc)
             if apply_1bp_rescue:
-                ana_copy = SampleAnalysis(
-                    sizing=orig_ana.sizing,
-                    traces=orig_ana.traces,
-                    peaks=orig_ana.peaks,
-                    peak_sizes=orig_ana.peak_sizes,
-                    pullup=orig_ana.pullup,
-                    calls=dict(calls_i),
-                    marker_offsets=dict(orig_ana.marker_offsets),
-                )
+                ana_copy = copy.copy(orig_ana)
+                ana_copy.calls = dict(calls_i)
                 rescue_records.append((idx_s, fold_panel.name, meth_sc.name, ana_copy, set()))
                 test_calls_by_ind[ind] = ana_copy.calls
             else:

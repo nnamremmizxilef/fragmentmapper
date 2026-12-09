@@ -1,69 +1,67 @@
-# FragmentMapper v0.3.0 — Fair Head-to-Head Peer Comparison (Fragman & Fraggler-Sizing)
+# FragmentMapper v0.4.0 — Fair Head-to-Head Peer Comparison (Fragman & Fraggler-Sizing)
 
-Reproducible comparison of **FragmentMapper v0.3.0** against **Fragman 1.1.0** (R/CRAN; Covarrubias-Pazaran et al., 2016) and **Fraggler 3.0.3** (Python/PyPI; Rosenbaum & Larsson, 2024) using pinned environments (`benchmarks/requirements_bench.txt`) on identical publicly archived `.fsa` traces, identical size standards, identical RFU thresholds, and identical leak-free 5-fold CV splits (training-fold-only allele catalogues and marker search windows).
+Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) (Git commit `550e6c7a9152`, dirty=`False`, protocol SHA-256 `93f855ae1f1d03ed`). Compares **FragmentMapper v0.4.0** against **Fragman 1.1.0** (R/CRAN; Covarrubias-Pazaran et al., 2016) and **Fraggler 3.0.3** (Python/PyPI; Rosenbaum & Larsson, 2024) on identical publicly archived `.fsa` traces, identical size-standard definitions, harmonized calibration criteria, and an identical global individual-grouped 5-fold CV split.
 
 > **Scope & Fairness Policy:**
-> - **`Fragman 1.1.0`** is run with its complete documented R workflow (`storing.inds` + `ladder.info.attach(method="iter2", ladd.init.thresh=100)` + `score.markers(ploidy=2, shift=0.8)`).
-> - **`Fraggler 3.0.3`** is designed as a general fragment/paralogue-ratio sizing toolkit without a diploid microsatellite stutter-calling engine. It is therefore evaluated **strictly on native size-standard calibration, LOO precision, and 50-trace ladder peak identity** (and explicitly **excluded** from diploid SSR genotyping). The explicit known size-standard channel is supplied to `Fraggler` because its stock auto-channel detector selected the true ladder channel on 60.74% of traces. On both Florida Loggerhead Turtle datasets, `Fraggler` is also evaluated using its built-in `ROX500` ladder (including the `250 nt` fragment).
-> - **`STRyper` (Peccoud, 2025):** Native macOS Swift GUI application without a headless CLI batch runner; compared architecturally in the documentation and scheduled for the interactive multi-operator evaluation study.
+> - **Harmonized calibration criteria across all three tools:** `≥ 6` assigned ladder peaks, strictly monotonic **fitted calibration curve** evaluated on 200 dense scan grid points, and median interior LOO `|Δbp| ≤ 1.0 bp` across `k ≥ 6` peaks using each tool's own calibration model.
+> - **Threshold transparency:** Table 1A compares each tool at its **documented default ladder threshold** (`FragmentMapper 50 RFU`, `Fragman 100 RFU`, `Fraggler 200 RFU`), while Table 1B sweeps **identical matched RFU thresholds** (`50`, `100`, `200 RFU`) across all three tools.
+> - **`Fragman 1.1.0` genotyping fairness:** Both tools learn empirical training bins strictly from their own native callers (`FragmentMapper::call_marker` vs. `Fragman::score.markers` with its full native stutter logic — zero custom peak-picking helpers) under both **matched settings (`120 RFU / ±0.65 bp`)** and **documented defaults**.
+> - **`Fraggler 3.0.3` scope:** Evaluated strictly on native size-standard calibration and sizing (excluded from diploid SSR genotyping). The known ladder channel is supplied explicitly because its stock auto-channel detector selected the true ladder channel on 60.7% of traces. On both loggerhead turtle datasets, `Fraggler` is also evaluated with its built-in `ROX500` ladder.
+> - **Excluded from head-to-head genotyping:** The Lasala et al. (2020) loggerhead turtle family cohort (bins derived from `llz526*.txt` of the same 37 animals) and algorithm-seeded ladder annotations are excluded from peer benchmarking.
+> - **`STRyper` (Peccoud, 2025):** Native macOS Swift GUI application without a scriptable headless CLI batch runner; compared architecturally in the documentation and planned for interactive multi-operator evaluation.
 
-## 1. Multi-Dataset Calibration (`n = 512` Stratified Traces, Unified & Native Criteria)
+## 1A. Multi-Dataset Calibration (`n = 512` Stratified Traces, Documented Tool Defaults)
 
-**Unified objective pass criterion:** strictly monotonic scan-to-size fit, `≥ 6` assigned ladder peaks, and median interior LOO `|Δbp| ≤ 1.0 bp` (computed with each tool's own calibration model).
+Documented tool defaults: FragmentMapper `50 RFU`, Fragman `100 RFU`, Fraggler `200 RFU`.
 
 | External Dataset (Size Standard) | Traces | FM Unified (Native `SQ≥0.75`) | Fragman Unified (Native `r≥0.99`) | Fraggler Unified (Native Fit) | FM LOO `|Δbp|` | Fragman LOO `|Δbp|` | Fraggler LOO `|Δbp|` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Pigs SSR (400HD-R) | 100 | **100.0%** (100.0%) | 83.0% (83.0%) | 93.0% (94.0%) | **0.090 bp** | 0.315 bp | 0.125 bp |
-| Turtles 13–15 (500-O) | 100 | **84.0%** (95.0%) | 22.0% (99.0%) | 0.0% (2.0%; ROX500: 10%) | **0.658 bp** | 1.182 bp | 33.281 bp |
-| Turtles 2016 (500-O) | 100 | **88.0%** (95.0%) | 30.0% (100.0%) | 0.0% (1.0%; ROX500: 6%) | **0.613 bp** | 1.093 bp | 17.702 bp |
-| Plukenetia 310 (600-O) | 100 | **100.0%** (100.0%) | 65.0% (100.0%) | 0.0% (35.0%) | **0.228 bp** | 0.874 bp | 10.072 bp |
-| B. simaruba AFLP (500-R) | 100 | **100.0%** (100.0%) | 82.0% (83.0%) | 0.0% (0.0%) | **0.138 bp** | 0.132 bp | — |
-| pooledpeaks (600-O) | 12 | **100.0%** (100.0%) | 50.0% (50.0%) | 50.0% (83.3%) | **0.151 bp** | 0.339 bp | 0.725 bp |
-| **Overall (`n = 512` traces, 6 datasets)** | **512** | **94.5%** (98.0%) | **56.2%** (92.0%) | **19.3%** (27.7%) | **0.2233 bp** *(n=502)* | 0.8971 bp *(n=471)* | 0.1365 bp *(n=142)* |
+| Banayo et al. 2023 (400HD-R) | 100 | **100.0%** (100.0%) | 83.0% (94.0%) | 93.0% (94.0%) | **0.090 bp** | 0.315 bp | 0.125 bp |
+| Lasala et al. 2018 (500-O) | 100 | **84.0%** (95.0%) | 22.0% (100.0%) | 0.0% (2.0%; ROX500: 10%) | **0.658 bp** | 1.182 bp | 32.107 bp |
+| Lasala et al. 2020 (500-O) | 100 | **88.0%** (95.0%) | 30.0% (100.0%) | 0.0% (1.0%; ROX500: 6%) | **0.613 bp** | 1.093 bp | 17.702 bp |
+| Vašek et al. 2017 (310, 600-O) | 100 | **100.0%** (100.0%) | 65.0% (100.0%) | 0.0% (35.0%) | **0.228 bp** | 0.874 bp | 9.267 bp |
+| Poelchau & Hamrick 2012 (500-R) | 100 | **100.0%** (100.0%) | 82.0% (97.0%) | 0.0% (0.0%) | **0.138 bp** | 0.131 bp | — |
+| Kuesters et al. 2025 (600-O) | 12 | **100.0%** (100.0%) | 50.0% (50.0%) | 50.0% (83.3%) | **0.151 bp** | 0.339 bp | 0.725 bp |
+| **Overall (`n = 512` traces, 6 datasets)** | **512** | **94.5%** (98.0%) | **56.2%** (97.1%) | **19.3%** (27.7%) | **0.2233 bp** *(n=502)* | 0.8950 bp *(n=470)* | 0.1344 bp *(n=135)* |
+
+## 1B. Matched-RFU Threshold Sensitivity Sweep (`50`, `100`, `200` RFU — Harmonized Unified Pass)
+
+| Matched Ladder RFU Threshold | FragmentMapper Unified Pass | Fragman Unified Pass | Fraggler Unified Pass |
+|---:|---:|---:|---:|
+| `50 RFU` | **484 / 512 (94.5%)** | 300 / 512 (58.6%) | 99 / 512 (19.3%) |
+| `100 RFU` | **477 / 512 (93.2%)** | 288 / 512 (56.2%) | 100 / 512 (19.5%) |
+| `200 RFU` | **464 / 512 (90.6%)** | 288 / 512 (56.2%) | 99 / 512 (19.3%) |
 
 **Matched-Subset Interior LOO Precision (commonly calibrated traces):**
-- **FragmentMapper vs. Fragman (`n = 461` commonly calibrated traces):** FragmentMapper (`local_southern`) **0.2334 bp** median (P95 `1.01 bp`) vs. Fragman (`5th-order poly`) **0.8838 bp** median (P95 `1.49 bp`).
-- **All Three Tools (`n = 121` commonly calibrated traces):** FragmentMapper **0.1055 bp** (P95 `0.26 bp`) vs. Fragman **0.3789 bp** (P95 `1.15 bp`) vs. Fraggler **0.1425 bp** (P95 `14.00 bp`).
-- **Modern 5-dye (`DATA5`) SeqStudio compatibility:** On `pooledpeaks`, `Fragman 1.1.0` parses the 2012 Model 3730 files (`6/6`) but fails on all `6/6` 2022 **SeqStudio (`MODL 3200`)** files because `Fragman::storing.inds(channels=5)` hardcodes `DATA.105` instead of `DATA5`; FragmentMapper parses and calibrates all `12/12` (`100%`).
-- **Non-uniform ladder gaps & `250 nt` sensitivity check:** On both Florida Loggerhead Turtle datasets, `Fraggler 3.0.3` calibrates `1–2%` with `Standard_500(-250)_Orange` AND similarly low rates even when given its own built-in `ROX500` (including the `250 nt` fragment), because its contiguous spacing check rejects the anomalous `250 nt` migration / `200→300 nt` gap.
-
-## 1B. Independent 50-Trace Ladder Peak-Identity Ground Truth (`benchmarks/annotated_ladders_50.json`)
-
-Evaluated across `49` valid ladders (`1,043` verified physical ladder peaks, `2,312` non-ladder candidate peaks) plus `1` authentic failed/noise-only capillary injection (`poelchau2012_trees_aflp__04`):
-
-| Tool | Exact Peak-Identity Sensitivity (95% CI) | Precision | Exact F1 | Non-Ladder Specificity | Full-Ladder Exact Traces | Failed Injection Rejected |
-|---|---:|---:|---:|---:|---:|---:|
-| **FragmentMapper v0.3.0** | **97.22%** (96.04–98.06%) | **96.20%** | **96.71%** | **98.27%** | **24/49** | **1/1** |
-| **Fragman 1.1.0 (R, `corr ≥ 0.99`)** | 54.65% (51.62–57.65%) | 56.44% | 55.53% | 83.09% | 6/49 | 1/1 |
-| **Fraggler 3.0.3 (Python)** | 27.80% (25.17–30.60%) | 63.60% | 38.69% | 96.76% | 8/49 | 1/1 |
+- **FragmentMapper vs. Fragman (`n = 460` commonly calibrated traces):** FragmentMapper (`local_southern`) **0.2338 bp** median (P95 `1.01 bp`) vs. Fragman (`deg ≤ 5 poly`) **0.8812 bp** median (P95 `1.49 bp`).
+- **All Three Tools (`n = 114` commonly calibrated traces):** FragmentMapper **0.1025 bp** vs. Fragman **0.3617 bp** vs. Fraggler **0.1353 bp**.
+- **Modern 5-dye (`DATA5`) SeqStudio compatibility:** On Kuesters et al. (2025) `pooledpeaks`, `Fragman 1.1.0` parses the 2012 Model 3730 files (`6/6`) but fails on all `6/6` 2022 **SeqStudio (`MODL 3200`)** files because `Fragman::storing.inds(channels=5)` reads `DATA.105` rather than `DATA5`; FragmentMapper calibrates all `12/12` (`100%`).
 
 ## 2. Fair Diploid Microsatellite Genotyping (FragmentMapper vs. Fragman)
 
-### 2A. Banayo et al. (2023) Philippine Pigs — 196 Pigs × 20 Dinucleotide SSRs (Leak-Free 5-Fold CV, `120 RFU`)
+Evaluated on **Banayo et al. (2023) Philippine Pigs** (`196 pigs × 20 ISAG–FAO SSRs`, `n = 3,761` expected genotypes) using one global individual-grouped 5-fold split (`seed = 42`). Both tools build training allele catalogues, `±8 bp` marker windows, and empirical kit bin centres strictly from the 4 training folds using **each tool's own allele caller** (`novel_allele_n = 45` held-out test genotypes carry rare alleles unseen in training; off-bin `?` calls and failed calibrations remain in the denominator and count as discordant). All 95% CIs are **whole-pig clustered bootstrap intervals (`B = 2,000`)**.
 
-Both tools build their allele catalogues, search windows, and empirical kit bin centres strictly from the 4 training folds (`novel_allele_n = 36` held-out test genotypes carry rare alleles absent from training). Off-bin `?` calls are strictly scored discordant.
+### 2A. Symmetric All-Call Head-to-Head Comparison
 
-| Tool & Scoring Protocol | Held-Out Calls | Allele Concordance (95% CI) | Exact Diploid GT Concordance (95% CI) | Cohort Runtime | Throughput |
+| Protocol & Tool | Held-Out Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | Paired Δ GT (Cluster 95% CI) | McNemar *p* |
 |---|---:|---:|---:|---:|---:|
-| **FragmentMapper v0.3.0 (All held-out calls)** | 3,761 | **92.20%** (91.57–92.78%) | **86.52%** (85.39–87.57%) | **34.2 s** | **38.8 traces/s** |
-| **FragmentMapper v0.3.0 (`GQ ≥ 0.75` Pass Gate, 71.0% of calls)** | 2,670 | **96.72%** (96.21–97.17%) | **94.38%** (93.44–95.19%) | *(same run)* | *(built-in QC)* |
-| **Fragman 1.1.0 (R, `score.markers`, leak-free 5-fold CV)** | 3,761 | 67.28% (66.21–68.33%) | 55.81% (54.22–57.39%) | 226.5 s | 5.8 traces/s |
+| **Matched (`120 RFU`, `±0.65 bp`) — FragmentMapper v0.4.0** | 3,761 | **92.34%** (91.58–93.08%) | **86.68%** (85.40–87.93%) | **+29.54%** (+27.20 to +31.92%) | `< 0.0001` |
+| **Matched (`120 RFU`, `±0.65 bp`, `ladd=100`) — Fragman 1.1.0** | 3,761 | 65.05% (62.50–67.53%) | 57.14% (54.66–59.58%) | *(reference)* | — |
+| **Doc. Default (`50 RFU + 1-bp rescue`, `auto_bins`) — FragmentMapper v0.4.0** | 3,761 | **90.32%** (89.20–91.37%) | **84.37%** (82.72–85.93%) | **+47.41%** (+45.15 to +49.49%) | `< 0.0001` |
+| **Doc. Default (`200 RFU`, `±0.50 bp`, `ladd=200`) — Fragman 1.1.0** | 3,761 | 41.74% (39.44–44.11%) | 36.96% (34.74–39.20%) | *(reference)* | — |
 
-### 2B. SW Florida Loggerhead Sea Turtles 2016 — 37 Individuals × 7 Tetranucleotide SSRs (Developmental Evaluation, `150 RFU`)
+### 2B. FragmentMapper Built-In Quality-Gate Triage (Not Shown in Symmetric Bar Chart)
 
-> **Developmental Evaluation Note:** Nominal allele lists were derived from published locus summaries and algorithm parameters were refined during development prior to freezing `v0.3.0`.
+Because `Fragman` does not output a per-genotype quality score (`GQ`), FragmentMapper's `GQ ≥ 0.75` review filter is reported separately alongside its exact flagged fraction:
 
-| Tool & Protocol | Locus Calls | Allele Concordance (95% CI) | Exact Diploid GT Concordance (95% CI) | Runtime |
-|---|---:|---:|---:|---:|
-| **FragmentMapper v0.3.0 — Tier 1 (Nominal Bins)** | 259 | 51.16% | 38.61% (32.89–44.66%) | 1.57 s |
-| **FragmentMapper v0.3.0 — Tier 2 (`Run Mobility Offset`, all calls)** | 259 | **94.21%** (91.85–95.91%) | **89.58%** (85.26–92.74%) | *(included)* |
-| **FragmentMapper v0.3.0 — Tier 2 (`GQ ≥ 0.75` Pass Gate, 68.0%)** | 176 | **97.16%** | **94.32%** (89.86–96.88%) | *(built-in QC)* |
-| **Fragman 1.1.0 (R) — Tier 1 (Nominal Bins)** | 259 | 40.73% | 18.92% (14.62–24.13%) | 6.09 s |
-| **Fragman 1.1.0 (R) — Tier 2 (Unsupervised Per-Marker Median Shift)** | 259 | 53.67% (49.36–57.92%) | 36.29% (30.68–42.31%) | *(included)* |
+| FragmentMapper Preset | Retained (`GQ ≥ 0.75`) | Flagged for Review (`GQ < 0.75`) | Pass-Gate Exact GT (Cluster 95% CI) | Pass-Gate Alleles | Flagged Exact GT |
+|---|---:|---:|---:|---:|---:|
+| Matched (`120 RFU`, `±0.65 bp`) | 2,673 (71.1%) | 1,088 (28.9%) | **94.43%** (93.35–95.47%) | 96.76% | 67.65% |
+| Shipped Default (`50 RFU + 1-bp rescue`, `auto_bins`) | 2,631 (70.0%) | 1,130 (30.1%) | **94.03%** (92.91–95.14%) | 96.39% | 61.86% |
 
 ## 3. Wall-Clock Throughput Summary (Same Workstation)
 
 | Benchmark Workload | FragmentMapper | Fragman (R) | Fraggler (Python) | FragmentMapper Speedup |
 |---|---:|---:|---:|---:|
-| 6-Dataset Calibration (`n = 512` traces) | **48.4 traces/s** (10.6 s) | 4.6 traces/s (112.3 s) | 38.7 traces/s (13.2 s) | **10.5×** vs Fragman, **1.3×** vs Fraggler |
-| Banayo 20-SSR Cohort (`n = 1,324` traces, 5-fold CV) | **38.8 traces/s** (34.2 s) | 5.8 traces/s (226.5 s) | *(excluded — sizing only)* | **6.7×** vs Fragman |
+| 6-Dataset Calibration (`n = 512` traces, defaults) | **48.7 traces/s** (10.5 s) | 4.6 traces/s (111.8 s) | 40.8 traces/s (12.5 s) | **10.6×** vs Fragman, **1.2×** vs Fraggler |
+| Banayo 20-SSR Cohort (`n = 1,324` traces, 5-fold CV, matched 120 RFU) | **38.9 traces/s** (34.1 s) | 4.9 traces/s (270.4 s) | *(excluded — sizing only)* | **7.9×** vs Fragman |
