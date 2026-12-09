@@ -3,7 +3,7 @@
 This protocol fixes every dataset role, cross-validation split, hyperparameter grid, harmonized calibration criterion, peer-comparison rule, and statistical test **prior to executing the v0.4.0 benchmark suite**. Every benchmark JSON output records the exact Git commit SHA and SHA-256 hash of this protocol file.
 
 > **Important Scope Notice (Developmental vs. Prospective Validation):**
-> All six publicly archived external datasets below were inspected during FragmentMapper v0.1.4–v0.3.0 development. Accordingly, cross-validation results on these cohorts measure **empirical bin-learning generalization and developmental benchmark behavior**, not an untouched prospective test of the calling algorithm. Prospective validation will be executed once on previously unseen, independently scored capillary-electrophoresis runs using the frozen `v0.4.0` release without modifying any code or parameters.
+> All six publicly archived external datasets below were inspected during FragmentMapper v0.1.4–v0.3.0 development. Accordingly, cross-validation results on these cohorts measure **empirical bin-learning generalization and developmental benchmark behavior**, not an untouched prospective test of the calling algorithm. Prospective validation will be executed once on previously unseen, independently scored capillary-electrophoresis runs using the planned **`v0.5.0`** freeze release (after colleague usability feedback on `v0.4.1`) without modifying any code or parameters.
 
 ---
 
@@ -91,12 +91,12 @@ Head-to-head charts show symmetric all-call bars only (no tool-specific filtered
 
 ---
 
-## 5. Prospective External Validation Freezing Protocol (Pre-Registered Prior to Accessing Unseen Data)
+## 5. Prospective External Validation Freezing Protocol (Pre-Registered for Upcoming `v0.5.0` Freeze)
 
-Sections 1–4 above (executed under protocol SHA-256 `f753c74fd276e779` on `fragmentmapper/` Git tree SHA `b57605965b5fe324f56337563353c9f79550cf96`) govern the developmental and peer-comparison benchmarks on publicly archived cohorts. This section pre-registers the **prospective external validation protocol** for `v0.4.0` prior to accessing any previously unseen laboratory validation dataset.
+Sections 1–4 above (executed under protocol SHA-256 `f753c74fd276e779` on `fragmentmapper/core/` Git tree SHA `53ced30d6c0c38b0ade708cf63772ea41de4401a`, byte-identical across `v0.4.0` and GUI polish release `v0.4.1`) govern the developmental and peer-comparison benchmarks on publicly archived cohorts. This section pre-registers the **prospective external validation protocol** prior to locking **`v0.5.0`** (after colleague UX review of `v0.4.1`) and accessing any previously unseen laboratory validation dataset.
 
-### 5.1 Frozen Software, Algorithms & Default Parameters
-1. **Frozen codebase:** Release tag `v0.4.0` (archived with an immutable Zenodo DOI after confirming green 3-OS remote CI across macOS, Windows, and Linux), with package tree `fragmentmapper/` locked at Git tree SHA `b57605965b5fe324f56337563353c9f79550cf96`.
+### 5.1 Frozen Software, Algorithms & Default Parameters (Target: `v0.5.0`)
+1. **Planned frozen codebase:** Release tag `v0.5.0` (to be tagged and archived with an immutable Zenodo DOI after incorporating colleague UX feedback on `v0.4.1` and confirming green 3-OS remote CI across macOS, Windows, and Linux; `v0.4.1` is **not** the frozen validation tag). The analytical core `fragmentmapper/core/` remains locked at Git tree SHA `53ced30d6c0c38b0ade708cf63772ea41de4401a` unless explicitly re-benchmarked prior to tagging `v0.5.0`.
 2. **Frozen default analysis preset (`Microsatellite Default`):**
    - `sizing_method = "local_southern"`, `min_ladder_height = 50.0 RFU`, `sq_pass = 0.75`, `sq_low = 0.50`
    - `baseline_method = "peak_preserving"`, `smoothing = "light"`, `min_peak_fwhm = 2.0` scans
@@ -113,7 +113,7 @@ Sections 1–4 above (executed under protocol SHA-256 `f753c74fd276e779` on `fra
   3. **Unseen / novel allele flagging sensitivity** (fraction of held-out genotypes carrying alleles absent from calibration/training that are flagged `OB` or `GQ < 0.75`).
   4. **Interior ladder LOO sizing error** (`median`, `IQR`, and `95th percentile` `|Δbp|`).
   5. **Whole-plate transfer concordance** (withholding intact physical CE plates identified via `AbifFile.header().container` whenever multi-plate metadata exist) and **technical replicate repeatability / sizing SD** where replicate runs exist.
-  6. **Paired software comparison & throughput:** Wall-clock traces/s and paired whole-individual cluster-bootstrap difference 95% CI + two-sided whole-individual sign-flip permutation test (`10,000` permutations) when comparing `v0.4.0` against peer tools or historical reference calls on identical genotypes.
+  6. **Paired software comparison & throughput:** Wall-clock traces/s and paired whole-individual cluster-bootstrap difference 95% CI + two-sided whole-individual sign-flip permutation test (`10,000` permutations) when comparing the frozen `v0.5.0` release against peer tools or historical reference calls on identical genotypes.
 
 ### 5.3 Pre-Defined Permitted Dataset-Specific Adjustments
 To reflect realistic laboratory operation without introducing test-set leakage, **only** the following dataset-specific inputs are permitted when scoring a prospective external dataset:
@@ -122,4 +122,4 @@ To reflect realistic laboratory operation without introducing test-set leakage, 
 3. **Strictly held-out empirical bin calibration / unsupervised offset:** Either (a) pre-existing laboratory `*_Panels.txt` / `*_Bins.txt` files created independently of FragmentMapper, (b) unsupervised per-project linear mobility offset (`estimate_marker_offset`, using zero reference genotypes), or (c) empirical bin-centre fitting learned **strictly on a separate calibration/training partition** (via individual-grouped and, where plates exist, whole-plate-grouped cross-validation) such that **no reference genotype from any test individual is ever used during bin fitting, allele catalogue construction, or marker-window definition**.
 
 ### 5.4 Strict No-Post-Hoc-Retuning Reporting Rule
-No algorithm code, calling heuristic, baseline mode, RFU threshold, or evaluation criterion may be modified after inspecting test performance on the external validation dataset. If prospective validation reveals weaknesses, edge cases, or lower accuracy on specific markers/plates, those `v0.4.0` findings and their failure-mode taxonomy will be **reported transparently as-is**. Any substantive algorithmic changes motivated by those findings will be developed in a subsequent version and will require a **separate, previously unused confirmatory dataset** for prospective evaluation.
+No algorithm code, calling heuristic, baseline mode, RFU threshold, or evaluation criterion may be modified after inspecting test performance on the external validation dataset. If prospective validation reveals weaknesses, edge cases, or lower accuracy on specific markers/plates, those frozen `v0.5.0` findings and their failure-mode taxonomy will be **reported transparently as-is**. Any substantive algorithmic changes motivated by those findings will be developed in a subsequent version and will require a **separate, previously unused confirmatory dataset** for prospective evaluation.

@@ -1,4 +1,4 @@
-% FragmentMapper User Manual & Scientific Reference (v0.4.0)
+% FragmentMapper User Manual & Scientific Reference (v0.4.1)
 % Compile from repository root:
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
@@ -36,7 +36,7 @@
   linkcolor=FMPrimary,
   urlcolor=FMAccent,
   citecolor=FMPrimary,
-  pdftitle={FragmentMapper v0.4.0 User Manual \& Scientific Reference},
+  pdftitle={FragmentMapper v0.4.1 User Manual \& Scientific Reference},
   pdfauthor={Felix Zimmermann},
   pdfsubject={Capillary-Electrophoresis Fragment Analysis and Microsatellite Genotyping}
 }
@@ -57,7 +57,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\color{FMMuted}\leftmark}
-\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.4.0 Manual}
+\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.4.1 Manual}
 \fancyfoot[C]{\small\color{FMMuted}\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -115,7 +115,7 @@ for macOS, Windows, and Linux\par}
 \small
 \renewcommand{\arraystretch}{1.35}
 \begin{tabularx}{\linewidth}{@{}r X@{}}
-\textbf{Software Version:} & \textbf{0.4.0} \\
+\textbf{Software Version:} & \textbf{0.4.1} \\
 \textbf{Author \& License:} & Felix Zimmermann \textbullet{} MIT License (Open Source, Offline, Licence-Free) \\
 \textbf{Source \& Issues:} & \url{https://github.com/nnamremmizxilef/fragmentmapper} \\
 \textbf{Supported Inputs:} & \texttt{.fsa} / \texttt{.hid} (ABIF binary, read-only), \texttt{*\_Panels.txt}, \texttt{*\_Bins.txt} \\
@@ -143,9 +143,9 @@ or endorsed by any commercial instrument or software manufacturer.\\[4pt]
 Pre-built standalone packages for macOS, Windows, and Linux are published on \href{https://github.com/nnamremmizxilef/fragmentmapper/releases/latest}{GitHub Releases}:
 
 \begin{itemize}
-  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.4.0-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
-  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.4.0-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
-  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.4.0-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
+  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.4.1-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
+  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.4.1-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.4.1-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
   \item \textbf{From Source (macOS / Windows / Linux):} Install Python 3.10+, run \texttt{pip install -r requirements.txt}, and launch via \texttt{python -m fragmentmapper} (or double-click the macOS \texttt{.command} / Windows \texttt{.bat} launcher in the repository root).
 \end{itemize}
 
@@ -198,8 +198,8 @@ Hover your cursor over any button, analysis parameter, checkbox, or table column
 \end{figure}
 
 \begin{itemize}
-  \item \textbf{Tabbed Workspace \& Multi-Monitor Pop-Out:} Analytical tools (\ui{Samples Plot}, \ui{Size Match Editor}, \ui{Sample Inspector}, \ui{Panel Manager}, \ui{Archive Browser}, and \ui{Export \& Print Studio}) open as closable tabs inside the main window without resizing or expanding the window frame. Click \ui{Pop Out} in any tool tab's header (or right-click the tab) to move it onto a second monitor, click \ui{Dock as Tab} to return it, or change the default mode under \textit{View $\rightarrow$ Open Tools as Workspace Tabs}.
-  \item \textbf{Expandable Projects Organizer (Local \& Network Folders):} Group projects into nested folders (\ui{+Folder}), expand any project directly in the sidebar to see its samples with live sizing-status dots and review checkmarks, click a sample to highlight it in the table (or double-click to open its plot), and filter simultaneously across project and sample names via \ui{Filter projects \& samples\dots}. Click \ui{Import Folder\dots} to import a local or network plate folder directly as a project. Right-clicking a project offers \ui{Inspect Project Samples (Raw \& EPT)\dots}, \ui{Reveal Source Folder}, \ui{Relink Source Folder\dots} (verifying SHA-1 file hashes so moved folders never bind the wrong trace to existing calls), and \ui{Copy Traces Locally (Offline Copy)\dots}. Removing a project or folder only removes the entry from FragmentMapper and never touches raw \texttt{.fsa}/\texttt{.hid} files on disk; dedicated sidebar \ui{Undo / Redo} buttons reverse any move, rename, import, or removal.
+  \item \textbf{Unified Single-Sidebar Workspace \& Multi-Monitor Pop-Out:} Analytical tools (\ui{Samples Plot}, \ui{Size Match Editor}, \ui{Sample Inspector}, \ui{Panel Manager}, \ui{Archive Browser}, and \ui{Export \& Print Studio}) open as closable tabs inside the main window without resizing or expanding the window frame. When docked as tabs, duplicate inner \ui{SAMPLES} lists hide automatically so the left \ui{PROJECTS} sidebar acts as the single unified sample selector across all tools. Click \ui{Pop Out} in any tool tab's header (or right-click the tab) to move it onto a second monitor—automatically showing its own inner \ui{SAMPLES} sidebar—click \ui{Dock as Tab} to return it, or change the default mode under \textit{View $\rightarrow$ Open Tools as Workspace Tabs}.
+  \item \textbf{Expandable Projects Organizer, QC Filter Chips \& Multi-Select:} Group projects into nested folders (\ui{+Folder}), expand any project directly in the sidebar to see its samples with live sizing-status dots and review checkmarks, and filter quickly by text or one-click QC chips (\ui{All}, \ui{Low SQ}, \ui{Flagged}, \ui{Unrev}). Use \key{Cmd+Click}/\key{Ctrl+Click} or \key{Shift+Click} to multi-select samples (or projects/folders) to sync docked plots, size-match batch scope, and export studio live—or right-click / press \key{Delete} to remove multiple samples from the project at once. Click \ui{Import Folder\dots} to import a local or network plate folder directly as a project. Right-clicking a project offers \ui{Inspect Project Samples (Raw \& EPT)\dots}, \ui{Reveal Source Folder}, \ui{Relink Source Folder\dots} (verifying SHA-1 file hashes so moved folders never bind the wrong trace to existing calls), and \ui{Copy Traces Locally (Offline Copy)\dots}. Removing items never touches raw \texttt{.fsa}/\texttt{.hid} files on disk; dedicated sidebar \ui{Undo / Redo} buttons reverse any move, rename, import, or project removal.
   \item \textbf{Spreadsheet-Speed Table Editing:} Double-clicking \textit{Sample Type}, \textit{Panel}, \textit{Size Standard}, or \textit{Analysis Method} opens the dropdown immediately and applies your choice to all selected rows. Standard \key{Ctrl+C}/\key{Ctrl+V} copies and pastes cells or blocks, and \key{Ctrl+D} fills the top value down. All edits support multi-step \ui{Undo / Redo} (\key{Ctrl+Z}/\key{Ctrl+Y}).
   \item \textbf{Project Panels Filter:} On shared lab computers with dozens of installed panels, click \ui{Project Panels\dots} to keep the project's \textit{Panel} dropdown short and focused.
   \item \textbf{Multi-Level Sorting \& Review Bookmarks:} Hold \key{Shift} while clicking column headers (or click \ui{Multi-Sort\dots}) to sort by up to three columns. Tick \ui{Reviewed} (or enable \ui{Unreviewed only}) to track your progress across large plates.
@@ -287,7 +287,7 @@ Click \ui{Peak Table} in the toolbar (or right-click $\rightarrow$ \ui{Toggle Pe
 \end{figure}
 
 \begin{itemize}
-  \item \textbf{Multi-Sample Batch Editing with Persistent Drafts:} Filter the left list by \ui{Only Low / Check SQ} and tick samples in bulk. Unticking a problematic standard fragment (such as an anomalous 250 nt fragment) or switching calibration algorithms (\texttt{local\_southern}, \texttt{cubic\_spline}, \texttt{poly3}, \texttt{poly2}) applies across all checked samples and stays cached as you browse between samples until committed with \ui{Apply \& Re-Analyze}.
+  \item \textbf{Full Project Roster \& Explicit \texttt{Batch} Scope with Persistent Drafts:} Opening \ui{Size Match Editor} always loads every sample in the active project (even if a single row was selected), with compact $\langle$ / $\rangle$ steppers in the header and live syncing with the \ui{PROJECTS} sidebar when docked (or its own resizable \ui{SAMPLES} sidebar when popped out). Manual peak clicks on the trace plot \emph{always} edit strictly the currently viewed sample, whereas standard-level operations—unticking an anomalous ladder fragment (such as 250~nt), switching calibration algorithms (\texttt{local\_southern}, \texttt{cubic\_spline}, \texttt{poly3}, \texttt{poly2}), toggling \ui{Override SQ}, or running \ui{Auto Checked}—follow the explicit \ui{Batch:} scope dropdown (\textit{This sample only}, \textit{Selected (N)}, \textit{Low / Check SQ}, or \textit{All samples}) and stay cached across sample switches until committed with \ui{Apply \& Re-Analyze (N)}.
   \item \textbf{Peak Selection \& Assignment:} Click or right-click any candidate peak to highlight its full area in blue, inspect its scan and RFU height, and assign or remove a fragment size. Hold \key{Shift+Drag} or \key{Alt+Drag} to box-zoom; use $\langle$/$\rangle$ for zoom history and local \ui{Undo}/\ui{Redo} for peak edits.
   \item \textbf{Residuals vs.\ Calibration Curve:} Switch the lower plot between true per-algorithm residuals (leave-one-out cross-validation residuals for interpolating curves; least-squares residuals for polynomials, with RMS error) and the full scan-to-nt calibration curve.
   \item \textbf{\texttt{Override SQ} Certification:} If every size-standard peak is visually verified as correct yet slight capillary non-linearity yields a borderline \texttt{SQ}, click \ui{Override SQ} to certify sizing as \texttt{Pass} (\texttt{SQ = 1.00 (Override)}, undoable and persisted across re-analyses) so downstream \texttt{GQ} scores are not penalized.
@@ -410,7 +410,7 @@ Hovering over any field in \ui{Analysis Methods} shows a live explanation (unles
 
 \section{Sample Inspector: Metadata, Raw Traces \& EPT Run Telemetry}
 
-Open \ui{Sample Inspector} via the \ui{Inspect Raw / EPT} button in the \ui{Samples} tab bar, by right-clicking any project or sample in the sidebar, table, or \ui{Samples Plot}, or from \textit{Tools $\rightarrow$ Sample Inspector (Raw Data \& EPT)\dots} (\key{Ctrl+I}). When launched for a project, the left \ui{SAMPLES} sidebar lists every sample with live status dots, a search filter, and \key{< Prev} / \key{Next >} navigation so you can step through an entire plate without closing the inspector (your active ABIF tag filter and checked raw dye channels persist as you switch samples). Clicking a sample in the Projects sidebar while Sample Inspector is open also switches the inspector immediately. Three diagnostic tabs are provided:
+Open \ui{Sample Inspector} via the \ui{Inspect Raw / EPT} button in the \ui{Samples} tab bar, by right-clicking any project or sample in the sidebar, table, or \ui{Samples Plot}, or from \textit{Tools $\rightarrow$ Sample Inspector (Raw Data \& EPT)\dots} (\key{Ctrl+I}). When docked as a tab, click any sample in the unified \ui{PROJECTS} sidebar or use the \key{< Prev} / \key{Next >} buttons in the summary card to step through an entire plate without closing the inspector; popping the inspector out into a separate window automatically reveals its own searchable \ui{SAMPLES} sidebar. Active ABIF tag filters and checked raw dye channels persist as you switch samples. Three diagnostic tabs are provided:
 \begin{enumerate}
   \item \textbf{Metadata \& ABIF Tags:} Summary header (instrument, model, capillary lane, sizing status badge, run voltage \texttt{EPVt}, injection voltage/time \texttt{InVt}/\texttt{InSc}, oven temperature \texttt{Tmpr}, off-scale scan count) plus a searchable, TSV-copyable table of every binary tag in the file.
   \item \textbf{Raw Traces (Uncorrected):} Displays raw un-baseline-corrected fluorescence traces per dye channel, with an optional dashed baseline-subtracted overlay to verify preprocessing.
@@ -420,7 +420,7 @@ Open \ui{Sample Inspector} via the \ui{Inspect Raw / EPT} button in the \ui{Samp
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{docs/images/08_sample_inspector_ept.png}
-  \caption{Project-aware \texttt{Sample Inspector} hosted as a workspace tab, showing the searchable \texttt{SAMPLES} switcher sidebar, run summary card, and 2$\times$2 capillary EPT run telemetry plots.}
+  \caption{Project-aware \texttt{Sample Inspector} hosted as a docked workspace tab alongside the unified \texttt{PROJECTS} sidebar, showing the run summary card with \texttt{< Prev}/\texttt{Next >} navigation and 2$\times$2 capillary EPT run telemetry plots.}
   \label{fig:ept}
 \end{figure}
 
@@ -437,10 +437,10 @@ Open \textit{Tools $\rightarrow$ Archive Browser} (\key{Ctrl+F}) to search acros
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{docs/images/06_export_studio.png}
-  \caption{\texttt{Export \& Print Studio} showing operator/laboratory metadata, configurable report sections, and the continuous all-pages Live Print Preview.}
+  \caption{\texttt{Export \& Print Studio} showing the top \texttt{Samples} scope bar synced live with the \texttt{PROJECTS} sidebar, plot/table/report configuration tabs, and the continuous all-pages Live Print Preview.}
 \end{figure}
 
-Open via \ui{Export / Report\dots} (\key{Ctrl+P}). The right-hand \textbf{Live Print Preview} continuously displays \textbf{every page} of the active export (plots, tables, or the complete multi-page report with appended electropherograms) with zoom controls and direct system printing (\ui{Print\dots}):
+Open via \ui{Export / Report\dots} (\key{Ctrl+P}). A persistent \ui{Samples:} scope bar sits at the top of the configuration pane (\textit{All project samples}, \textit{Selected in sidebar}, \textit{Reviewed only}, or \textit{Custom selection}), syncing live with multi-selections in the \ui{PROJECTS} sidebar and controlling all three export tabs transparently. The right-hand \textbf{Live Print Preview} continuously displays \textbf{every page} of the active export (plots, tables, or the complete multi-page report with appended electropherograms) with zoom controls and direct system printing (\ui{Print\dots}):
 \begin{itemize}
   \item \textbf{Plots Tab:} Start from one-click \ui{Layout Presets} (\textit{Journal Single-Column SVG}, \textit{Journal Double-Column PDF}, \textit{A4 Multi-Sample Overview}, \textit{Presentation 16:9 PNG}) or customize vector/raster output (\texttt{PDF}, \texttt{SVG}, \texttt{PNG}, \texttt{TIFF}, \texttt{JPEG} at \texttt{150--1200 DPI}), \textit{Standard Capillary} (with high-contrast \texttt{\#D99B00} yellow), \textit{Okabe-Ito}, or custom dye palettes.
   \item \textbf{Table \& Files Tab:} Customize sample export labels (prefix, find/replace), export unmodified renamed \texttt{.fsa} copies, and export genotype matrices in \textbf{Long}, \textbf{Wide} (for R, \texttt{adegenet}, \texttt{poppr}, Structure, or GenAlEx), or \textbf{Binary 0/1 (AFLP Presence--Absence)} (encoding unanalysed, \texttt{low}-quality/failed-sizing, or panel-absent bin entries cleanly as \texttt{NA} rather than false \texttt{0}) in TSV/TXT, CSV, or HTML. Dedicated \ui{Export Readiness} controls let you exclude \flag{STALE} manual calls (enabled by default) and filter to \ui{Reviewed samples only}, displaying a live \textit{Draft export} vs.\ \textit{Publication-ready} status banner.
@@ -449,7 +449,7 @@ Open via \ui{Export / Report\dots} (\key{Ctrl+P}). The right-hand \textbf{Live P
 
 \section{Appearance, Layout \& Hover Tooltip Preferences}
 
-Customize workspace ergonomics via the \ui{View} menu or \ui{Settings\dots} (\key{Cmd+,} / \textit{View $\rightarrow$ Appearance \& Layout\dots}): FragmentMapper defaults to \textit{Slate Dark} with the \textit{Graphite} accent (matching the application icon) and hides the bottom status bar by default for a clean workspace (toggleable anytime via \textit{View $\rightarrow$ Show Status Bar}). Four themes (\textit{Slate Dark}, \textit{Neutral Mist}, \textit{Pure Light}, \textit{Warm Paper}), 5 accents, 3 dye palettes, text size, table density, default plot settings, Operator/Laboratory metadata, and the global \ui{Show Hover Tooltips} switch persist across restarts.
+Customize workspace ergonomics via the \ui{View} menu or \ui{Settings\dots} (\key{Cmd+,} / \textit{View $\rightarrow$ Appearance \& Layout\dots}): FragmentMapper defaults to \textit{Neutral Mist} with the \textit{Ocean Blue} accent and hides the bottom status bar by default for a clean workspace (toggleable anytime via \textit{View $\rightarrow$ Show Status Bar}). Four themes (\textit{Neutral Mist}, \textit{Pure Light}, \textit{Warm Paper}, \textit{Slate Dark}), 5 live-applied accents (\textit{Ocean Blue}, \textit{Forest Teal}, \textit{Indigo}, \textit{Burgundy}, \textit{Graphite}—styling primary buttons, \ui{Analyze}, active tab bars, tab close icons, QC filter chips, checkboxes, and sidebar/table selections), 3 dye palettes, text size, table density, default plot settings, Operator/Laboratory metadata, and the global \ui{Show Hover Tooltips} switch persist across restarts.
 
 % ==================================================================== CH 7: CLI
 \chapter{Command-Line Interface}
@@ -527,12 +527,12 @@ Adapted from Peccoud \cite{peccoud2025} and generalized to arbitrary ploidy ($1\
   \item Supports \textbf{two-pass non-aliasing per-project linear marker mobility offsets} $y = a + b x$ (polymer scale factors $0.93 \le b \le 1.07$), fitted via robust per-bin medians without modifying master panel definitions.
 \end{itemize}
 
-\section{Validation and Performance Benchmarks (v0.4.0 Frozen Protocol)}
+\section{Validation and Performance Benchmarks (v0.4.0 / v0.4.1 Core)}
 
-FragmentMapper v0.4.0 was benchmarked reproducibly under Sections 1--4 of \path{benchmarks/PROTOCOL.md} (Git commits \texttt{83443ae33635} and \texttt{78ff87c6025c}, clean working tree, Sections 1--4 protocol SHA-256 \texttt{f753c74fd276e779}; \texttt{fragmentmapper/} Git tree SHA \texttt{b57605965b5f}, byte-identical to frozen release v0.4.0 with zero package code changes since execution) using SHA-256-verified public datasets (\texttt{dataset\_manifest.sha256}) and directly installable dependency files (\texttt{requirements\_bench.txt}, \texttt{requirements\_fraggler.txt}, and \texttt{install\_r\_deps.R} inside \texttt{benchmarks/}). The suite spans \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 datasets representing 5 independent research groups} (4 instrument models: Models 310, 3730, 3730xl, and SeqStudio\texttrademark{} \texttt{MODL 3200}; 4- and 5-dye chemistries; 4 internal size standards), plus 8 encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
+FragmentMapper's analytical core was benchmarked reproducibly under Sections 1--4 of \path{benchmarks/PROTOCOL.md} (Git commits \texttt{83443ae33635} and \texttt{78ff87c6025c}, clean working tree, Sections 1--4 protocol SHA-256 \texttt{f753c74fd276e779}; \texttt{fragmentmapper/core/} Git tree SHA \texttt{53ced30d6c0c}, byte-identical across v0.4.0 and GUI polish release v0.4.1 with zero analytical core code changes since execution) using SHA-256-verified public datasets (\texttt{dataset\_manifest.sha256}) and directly installable dependency files (\texttt{requirements\_bench.txt}, \texttt{requirements\_fraggler.txt}, and \texttt{install\_r\_deps.R} inside \texttt{benchmarks/}). The suite spans \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 datasets representing 5 independent research groups} (4 instrument models: Models 310, 3730, 3730xl, and SeqStudio\texttrademark{} \texttt{MODL 3200}; 4- and 5-dye chemistries; 4 internal size standards), plus 8 encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
 
-\begin{fmcallout}{Developmental Scope \& Pre-Registered Prospective Freezing Protocol}
-All six public datasets below were inspected during FragmentMapper v0.1.4--v0.3.0 development. Cross-validation on these cohorts therefore evaluates empirical bin-learning generalization and developmental benchmark behavior rather than an untouched prospective test of the calling algorithm. Section~5 of \texttt{benchmarks/PROTOCOL.md} pre-registers the prospective external validation protocol (frozen v0.4.0 package tree SHA and default preset, primary/secondary endpoints, strictly bounded panel/bin calibration rules, and a no-post-hoc-retuning reporting rule) prior to accessing unseen laboratory runs. Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent blind human manual ladder labeling is supported by the standalone interactive GUI \texttt{benchmarks/annotate\_ladders\_blind.py} (not an automated script).
+\begin{fmcallout}{Developmental Scope \& Upcoming v0.5.0 Pre-Validation Freeze}
+All six public datasets below were inspected during FragmentMapper v0.1.4--v0.3.0 development. Cross-validation on these cohorts therefore evaluates empirical bin-learning generalization and developmental benchmark behavior rather than an untouched prospective test of the calling algorithm. Release v0.4.1 is undergoing colleague usability review; Section~5 of \texttt{benchmarks/PROTOCOL.md} pre-registers the prospective external validation protocol for the planned \textbf{v0.5.0 freeze release} (archived on Zenodo with locked analytical core and default preset, primary/secondary endpoints, strictly bounded panel/bin calibration rules, and a no-post-hoc-retuning reporting rule) prior to accessing unseen laboratory runs. Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent blind human manual ladder labeling is supported by the standalone interactive GUI \texttt{benchmarks/annotate\_ladders\_blind.py} (not an automated script).
 \end{fmcallout}
 
 \begin{figure}[htbp]
@@ -609,7 +609,7 @@ Paired whole-pig cluster-bootstrap differences on Banayo et al.\ (2023) pigs (re
 
 \section*{Licensing, Third-Party Notices \& Acknowledgments}
 \addcontentsline{toc}{section}{Licensing, Third-Party Notices \& Acknowledgments}
-FragmentMapper is released under the MIT License (Copyright \textcopyright{} 2026 Felix Zimmermann). Standalone binary installers dynamically bundle PySide6/Qt under LGPLv3; full third-party license details and relinking notes are documented in \texttt{THIRD\_PARTY\_NOTICES.md}. AI coding assistance was used during software implementation, documentation, and testing; all code and benchmark outputs were verified via 46 automated tests (macOS, Windows, and Linux CI), visual GUI inspection, and reproducible public benchmarks. GeneScan\texttrademark{}, LIZ\texttrademark{}, ROX\texttrademark{}, and SeqStudio\texttrademark{} are trademarks of their respective owners and are cited solely to indicate reagent and instrument compatibility; FragmentMapper is an independent open-source project and is not affiliated with or endorsed by any commercial manufacturer.
+FragmentMapper is released under the MIT License (Copyright \textcopyright{} 2026 Felix Zimmermann). Standalone binary installers dynamically bundle PySide6/Qt under LGPLv3; full third-party license details and relinking notes are documented in \texttt{THIRD\_PARTY\_NOTICES.md}. AI coding assistance was used during software implementation, documentation, and testing; all code and benchmark outputs were verified via 47 automated tests (macOS, Windows, and Linux CI), visual GUI inspection, and reproducible public benchmarks. GeneScan\texttrademark{}, LIZ\texttrademark{}, ROX\texttrademark{}, and SeqStudio\texttrademark{} are trademarks of their respective owners and are cited solely to indicate reagent and instrument compatibility; FragmentMapper is an independent open-source project and is not affiliated with or endorsed by any commercial manufacturer.
 
 \begin{thebibliography}{15}
 \bibitem{peccoud2025}

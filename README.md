@@ -31,9 +31,9 @@ Download a standalone installer for your platform from [GitHub Releases](https:/
 
 | Platform | File | First-launch note |
 | :--- | :--- | :--- |
-| macOS (Apple Silicon) | `FragmentMapper-0.4.0-macos-arm64.dmg` | Drag to Applications. On first launch, right-click &rarr; Open (or allow in System Settings &rarr; Privacy & Security). |
-| Windows 10 / 11 | `FragmentMapper-0.4.0-Setup.exe` *(or Portable `.zip`)* | If SmartScreen prompts, click More info &rarr; Run anyway. |
-| Linux (`x86_64`) | `FragmentMapper-0.4.0-Linux-x86_64.tar.gz` | Extract and run `./FragmentMapper/FragmentMapper`. |
+| macOS (Apple Silicon) | `FragmentMapper-0.4.1-macos-arm64.dmg` | Drag to Applications. On first launch, right-click &rarr; Open (or allow in System Settings &rarr; Privacy & Security). |
+| Windows 10 / 11 | `FragmentMapper-0.4.1-Setup.exe` *(or Portable `.zip`)* | If SmartScreen prompts, click More info &rarr; Run anyway. |
+| Linux (`x86_64`) | `FragmentMapper-0.4.1-Linux-x86_64.tar.gz` | Extract and run `./FragmentMapper/FragmentMapper`. |
 
 Or run directly from source with Python 3.10+:
 
@@ -58,10 +58,10 @@ For your own plates:
 
 ## Main Features
 
-- **Workspace & Projects:** Group runs into nested folders, expand projects directly in the sidebar to see sample status dots, and open tools as closable tabs inside the main window (with a one-click **Pop Out** button for dual-monitor work). Moving or removing projects never touches your raw `.fsa` files on disk, and relinking moved folders checks SHA-1 file hashes so traces cannot get mixed up.
+- **Unified Sidebar & Tabbed Workspace:** Group runs into nested folders, expand projects directly in the `PROJECTS` sidebar with quick QC filter chips (`All`, `Low SQ`, `Flagged`, `Unrev`), and `Cmd`/`Ctrl`-click multiple samples to sync docked tools (`Samples Plot`, `Size Match Editor`, `Sample Inspector`, `Export & Print Studio`) live — no duplicate inner sidebars when docked, with one-click **Pop Out** restoring each tool's own sample sidebar for dual-monitor work. Moving or removing items never touches raw `.fsa` files on disk, and relinking moved folders checks SHA-1 file hashes.
 - **Interactive Electropherograms:** Stack channels or split dyes into separate panes, overlay multiple samples per channel with hover inspection, toggle shaded spectral pull-up peaks, open the live Peak Table drawer, and edit calls, bins, or per-project mobility offsets with full Undo/Redo.
-- **Size Match Editor & Sample Inspector:** Inspect calibration curves and leave-one-out residuals across multiple samples at once, or open **Sample Inspector** (`Ctrl+I`, right-click any project/sample, or click **Inspect Raw / EPT** in the Samples tab) to browse raw traces, ABIF tags, and 2×2 capillary EPT telemetry across all samples in a project.
-- **Export Readiness & Reporting:** Export Long, Wide, or Binary 0/1 (AFLP) tables in TSV, CSV, or HTML with explicit controls to exclude `STALE` manual edits (flagged automatically whenever settings change) and filter to **Reviewed samples only** for final publication-ready exports.
+- **Size Match Editor & Sample Inspector:** Always loads the full project roster with `‹ / ›` sample stepping, single-sample manual peak assignment, and an explicit `Batch:` scope selector (`This sample only`, `Selected`, `Low / Check SQ`, or `All samples`) for ladder fragment exclusions, algorithm switches, and `Override SQ`. Open **Sample Inspector** (`Ctrl+I`, right-click any project/sample, or click **Inspect Raw / EPT** in the Samples tab) to browse raw traces, ABIF tags, and 2×2 capillary EPT telemetry.
+- **Export & Print Studio:** A top `Samples:` scope bar synced live with your sidebar selection controls which samples are included across Plots, Tables, and PDF Reports. Export Long, Wide, or Binary 0/1 (AFLP) tables in TSV, CSV, or HTML with explicit controls to exclude `STALE` manual edits (flagged automatically whenever settings change) and filter to **Reviewed samples only**.
 - **Local SQLite Archive:** Index multi-year run folders and search across plates, dates, instruments, markers, allele ranges, and quality flags (`Ctrl+F`) with saved smart filters.
 
 ![Electropherogram viewer](docs/images/02_electropherogram_plot.png)
@@ -104,11 +104,11 @@ FragmentMapper uses vendor-neutral preset names in the GUI and CLI. Pick the pre
 | `Standard_500_23frag_Red` | Red | 23 (70–500) | 23-fragment 70–500 nt ROX™ / Red AFLP ladder |
 | `Standard_600_Orange` | Orange | 36 (20–600) | GeneScan™ 600 LIZ™ (v2.0) |
 
-## Benchmarks & Validation (`v0.4.0`)
+## Benchmarks & Validation (`v0.4.0` / `v0.4.1` Core)
 
-All benchmarks follow the protocol in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md), using SHA-256-verified public datasets (`benchmarks/dataset_manifest.sha256`) and installable environment files (`benchmarks/requirements_bench.txt`, `benchmarks/requirements_fraggler.txt`, `benchmarks/install_r_deps.R`). Benchmarks ran cleanly on commits `83443ae` / `78ff87c` (`git_dirty=false`); the `fragmentmapper/` package tree SHA (`b57605965b5f`) is byte-identical in the frozen `v0.4.0` release (zero package code changes since execution).
+All benchmarks follow the protocol in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md), using SHA-256-verified public datasets (`benchmarks/dataset_manifest.sha256`) and installable environment files (`benchmarks/requirements_bench.txt`, `benchmarks/requirements_fraggler.txt`, `benchmarks/install_r_deps.R`). Benchmarks ran cleanly on commits `83443ae` / `78ff87c` (`git_dirty=false`); the analytical core (`fragmentmapper/core/`, Git tree SHA `53ced30d6c0c`) is byte-identical in `v0.4.1` (a pure GUI/workflow polish release with zero changes to sizing, peak calling, or export core code).
 
-> **Scope & freezing note:** All six public datasets below were visible during v0.1.4–v0.3.0 development. Cross-validation on these cohorts therefore measures bin-learning generalization and developmental behavior rather than an untouched prospective test. Section 5 of [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md) pre-registers the frozen `v0.4.0` prospective external validation protocol (primary/secondary metrics, permitted dataset-specific panel/bin inputs, and no-post-hoc-retuning rule) prior to accessing unseen laboratory runs. Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent human manual ladder labeling is supported via the interactive GUI `benchmarks/annotate_ladders_blind.py` (not an automated script — it displays raw ladder fluorescence and unlabeled peak candidates without loading any tool's predictions).
+> **Scope & upcoming freeze note:** All six public datasets below were visible during v0.1.4–v0.3.0 development. Cross-validation on these cohorts therefore measures bin-learning generalization and developmental behavior rather than an untouched prospective test. `v0.4.1` is open for colleague usability feedback; prior to accessing unseen laboratory validation runs, the planned **`v0.5.0`** release will be frozen and archived on Zenodo under Section 5 of [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md) (primary/secondary metrics, permitted dataset-specific panel/bin inputs, and no-post-hoc-retuning rule). Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent human manual ladder labeling is supported via the interactive GUI `benchmarks/annotate_ladders_blind.py` (not an automated script — it displays raw ladder fluorescence and unlabeled peak candidates without loading any tool's predictions).
 
 ![Validation benchmarks](docs/images/09_validation_benchmarks.png)
 
@@ -164,6 +164,6 @@ See [`VALIDATION_REPORT.md`](benchmarks/results/VALIDATION_REPORT.md) and [`PEER
 
 - **Citation:** Use [`CITATION.cff`](CITATION.cff) or GitHub's *Cite this repository* button.
 - **Contributing:** Bug reports, validation datasets, and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- **License & AI disclosure:** MIT License (Copyright © 2026 Felix Zimmermann). Standalone installers dynamically bundle PySide6/Qt under LGPLv3; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). AI coding assistance was used during software implementation, documentation, and testing; all code and benchmark outputs were verified through 46 automated tests (macOS, Windows, and Linux CI), visual GUI inspection, and reproducible public benchmarks.
+- **License & AI disclosure:** MIT License (Copyright © 2026 Felix Zimmermann). Standalone installers dynamically bundle PySide6/Qt under LGPLv3; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). AI coding assistance was used during software implementation, documentation, and testing; all code and benchmark outputs were verified through 47 automated tests (macOS, Windows, and Linux CI), visual GUI inspection, and reproducible public benchmarks.
 
 *GeneScan™, LIZ™, ROX™, and SeqStudio™ are trademarks of their respective owners and are mentioned solely to indicate reagent and instrument compatibility. FragmentMapper is an independent open-source project and is not affiliated with or endorsed by any commercial instrument or software manufacturer.*
