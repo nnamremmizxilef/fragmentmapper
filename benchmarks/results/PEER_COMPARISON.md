@@ -1,6 +1,6 @@
 # FragmentMapper v0.4.0 — Fair Head-to-Head Peer Comparison (Fragman & Fraggler-Sizing)
 
-Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) (Git commit `550e6c7a9152`, dirty=`False`, protocol SHA-256 `93f855ae1f1d03ed`). Compares **FragmentMapper v0.4.0** against **Fragman 1.1.0** (R/CRAN; Covarrubias-Pazaran et al., 2016) and **Fraggler 3.0.3** (Python/PyPI; Rosenbaum & Larsson, 2024) on identical publicly archived `.fsa` traces, identical size-standard definitions, harmonized calibration criteria, and an identical global individual-grouped 5-fold CV split.
+Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) (Git commit `83443ae33635`, dirty=`False`, protocol SHA-256 `f753c74fd276e779`). Compares **FragmentMapper v0.4.0** against **Fragman 1.1.0** (R/CRAN; Covarrubias-Pazaran et al., 2016) and **Fraggler 3.0.3** (Python/PyPI; Rosenbaum & Larsson, 2024) on identical publicly archived `.fsa` traces, identical size-standard definitions, harmonized calibration criteria, and an identical global individual-grouped 5-fold CV split.
 
 > **Scope & Fairness Policy:**
 > - **Harmonized calibration criteria across all three tools:** `≥ 6` assigned ladder peaks, strictly monotonic **fitted calibration curve** evaluated on 200 dense scan grid points, and median interior LOO `|Δbp| ≤ 1.0 bp` across `k ≥ 6` peaks using each tool's own calibration model.
@@ -43,7 +43,7 @@ Evaluated on **Banayo et al. (2023) Philippine Pigs** (`196 pigs × 20 ISAG–FA
 
 ### 2A. Symmetric All-Call Head-to-Head Comparison
 
-| Protocol & Tool | Held-Out Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | Paired Δ GT (Cluster 95% CI) | McNemar *p* |
+| Protocol & Tool | Held-Out Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | Paired Δ GT (Cluster 95% CI) | Cluster Perm. *p* |
 |---|---:|---:|---:|---:|---:|
 | **Matched (`120 RFU`, `±0.65 bp`) — FragmentMapper v0.4.0** | 3,761 | **92.34%** (91.58–93.08%) | **86.68%** (85.40–87.93%) | **+29.54%** (+27.20 to +31.92%) | `< 0.0001` |
 | **Matched (`120 RFU`, `±0.65 bp`, `ladd=100`) — Fragman 1.1.0** | 3,761 | 65.05% (62.50–67.53%) | 57.14% (54.66–59.58%) | *(reference)* | — |
@@ -63,5 +63,5 @@ Because `Fragman` does not output a per-genotype quality score (`GQ`), FragmentM
 
 | Benchmark Workload | FragmentMapper | Fragman (R) | Fraggler (Python) | FragmentMapper Speedup |
 |---|---:|---:|---:|---:|
-| 6-Dataset Calibration (`n = 512` traces, defaults) | **48.7 traces/s** (10.5 s) | 4.6 traces/s (111.8 s) | 40.8 traces/s (12.5 s) | **10.6×** vs Fragman, **1.2×** vs Fraggler |
-| Banayo 20-SSR Cohort (`n = 1,324` traces, 5-fold CV, matched 120 RFU) | **38.9 traces/s** (34.1 s) | 4.9 traces/s (270.4 s) | *(excluded — sizing only)* | **7.9×** vs Fragman |
+| 6-Dataset Calibration (`n = 512` traces, defaults) | **49.8 traces/s** (10.3 s) | 4.9 traces/s (104.5 s) | 45.0 traces/s (11.4 s) | **10.2×** vs Fragman, **1.1×** vs Fraggler |
+| Banayo 20-SSR Cohort (`n = 1,324` traces, 5-fold CV, matched 120 RFU) | **41.2 traces/s** (32.1 s) | 5.3 traces/s (248.0 s) | *(excluded — sizing only)* | **7.8×** vs Fragman |

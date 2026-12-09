@@ -1,11 +1,11 @@
 {
   "version": "0.4.0",
-  "generated_utc": "2026-12-09T07:50:23Z",
+  "generated_utc": "2026-12-09T09:26:46Z",
   "provenance": {
-    "git_commit": "550e6c7a91525ee078eea118164fe5eeb769321c",
+    "git_commit": "83443ae33635bb1ddf6007ca2ebb88b4f43a5418",
     "git_dirty": false,
     "protocol_file": "benchmarks/PROTOCOL.md",
-    "protocol_sha256": "93f855ae1f1d03ede92e945651089985ed56ed87517a4c830f6ff3358415399f"
+    "protocol_sha256": "f753c74fd276e779cf61e803d5919dde46ebd0c84174525b360d36267019faae"
   },
   "tools": {
     "fragmentmapper": {
@@ -629,11 +629,14 @@
           27.2,
           31.92
         ],
+        "n_clusters": 195,
         "n_pairs": 3761,
-        "only_a": 1196,
-        "only_b": 85,
-        "p_value": 3.5639e-211,
-        "method": "chi2_continuity_corrected"
+        "clusters_a_better": 191,
+        "clusters_b_better": 0,
+        "clusters_tied": 4,
+        "p_value": 9.999e-05,
+        "n_permutations": 10000,
+        "method": "paired_individual_sign_flip_permutation"
       }
     },
     "documented_defaults": {
@@ -695,11 +698,14 @@
           45.15,
           49.49
         ],
+        "n_clusters": 195,
         "n_pairs": 3761,
-        "only_a": 1851,
-        "only_b": 68,
-        "p_value": 0.0,
-        "method": "chi2_continuity_corrected"
+        "clusters_a_better": 194,
+        "clusters_b_better": 0,
+        "clusters_tied": 1,
+        "p_value": 9.999e-05,
+        "n_permutations": 10000,
+        "method": "paired_individual_sign_flip_permutation"
       }
     },
     "fraggler_excluded_reason": "Fraggler is a general fragment-sizing toolkit without an SSR stutter/genotyping engine."
@@ -707,20 +713,20 @@
   "throughput_comparison": {
     "calib_512": {
       "n_traces": 512,
-      "fragmentmapper_sec": 10.51,
-      "fragmentmapper_tps": 48.7,
-      "fragman_sec": 111.78,
-      "fragman_tps": 4.6,
-      "fraggler_sec": 12.54,
-      "fraggler_tps": 40.8
+      "fragmentmapper_sec": 10.29,
+      "fragmentmapper_tps": 49.8,
+      "fragman_sec": 104.55,
+      "fragman_tps": 4.9,
+      "fraggler_sec": 11.39,
+      "fraggler_tps": 45.0
     },
     "pigs_cohort": {
       "n_traces": 1324,
-      "fragmentmapper_sec": 34.06,
-      "fragmentmapper_tps": 38.9,
-      "fragman_sec": 270.38,
-      "fragman_tps": 4.9
+      "fragmentmapper_sec": 32.14,
+      "fragmentmapper_tps": 41.2,
+      "fragman_sec": 247.96,
+      "fragman_tps": 5.3
     }
   },
-  "total_runtime_sec": 881.74
+  "total_runtime_sec": 824.08
 }
