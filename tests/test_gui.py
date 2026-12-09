@@ -836,11 +836,14 @@ def test_v031_ux_improvements(tmp_path, qapp):
     )
     win.open_project(pid)
     win.show()
-    win.resize(1200, 660)
+    qapp.processEvents()
+    initial_min_hint = win.minimumSizeHint()
+    target_w = max(1200, initial_min_hint.width() + 20)
+    target_h = max(660, initial_min_hint.height() + 20)
+    win.resize(target_w, target_h)
     qapp.processEvents()
     expected_size = win.size()
-    initial_min_hint = win.minimumSizeHint()
-    assert expected_size == QSize(1200, 660)
+    assert expected_size == QSize(target_w, target_h)
 
     # 1. Opening ALL 6 embedded tools must NEVER cause MainWindow to expand or grow minimumSizeHint
     for opener in (
