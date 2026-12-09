@@ -22,7 +22,7 @@ All raw archives are fetched via `benchmarks/download_datasets.py` and verified 
 | NCBI OSIRIS 6-dye `.hid` | NCBI OSIRIS | `ncbi/osiris@362c0ec02f` | 8 `.hid` | Encrypted ABIF v3.00 clean-rejection robustness check |
 
 ### Ladder Peak-Identity Validation Policy
-Algorithm-derived ladder annotations suffer from incorporation bias and are **excluded** from `v0.4.0`. Independent ladder-matching validation requires blind manual annotation without access to any tool's predictions; `benchmarks/annotate_ladders_blind.py` provides the standalone blind annotation interface and independent evaluator for future human-annotated benchmarks.
+Algorithm-derived ladder annotations suffer from incorporation bias and are **excluded** from `v0.4.0`. Independent ladder-matching validation requires blind manual annotation without access to any tool's predictions; `benchmarks/annotate_ladders_blind.py` provides a standalone **interactive human manual-labeling GUI** (not an automated script) that renders raw ladder fluorescence and unlabeled SciPy peak candidates without loading predictions from any tool, plus an independent evaluator for future human-annotated benchmarks.
 
 ---
 
@@ -88,3 +88,38 @@ Evaluated on Banayo et al. (2023) pigs (`196 pigs × 20 SSRs`) using the identic
 2. **Documented defaults** (`FragmentMapper` shipped `Microsatellite Default` `50 RFU` + `apply_project_1bp_rescue` vs. `Fragman` documented defaults `init.thresh = 200`, `ladd.init.thresh = 200`, `window = 0.50`).
 
 Head-to-head charts show symmetric all-call bars only (no tool-specific filtered bar) with clustered individual-bootstrap 95% CIs; developmental turtles are excluded from head-to-head peer tables and figures.
+
+---
+
+## 5. Prospective External Validation Freezing Protocol (Pre-Registered Prior to Accessing Unseen Data)
+
+Sections 1–4 above (executed under protocol SHA-256 `f753c74fd276e779` on `fragmentmapper/` Git tree SHA `b57605965b5fe324f56337563353c9f79550cf96`) govern the developmental and peer-comparison benchmarks on publicly archived cohorts. This section pre-registers the **prospective external validation protocol** for `v0.4.0` prior to accessing any previously unseen laboratory validation dataset.
+
+### 5.1 Frozen Software, Algorithms & Default Parameters
+1. **Frozen codebase:** Release tag `v0.4.0` (archived with an immutable Zenodo DOI after confirming green 3-OS remote CI across macOS, Windows, and Linux), with package tree `fragmentmapper/` locked at Git tree SHA `b57605965b5fe324f56337563353c9f79550cf96`.
+2. **Frozen default analysis preset (`Microsatellite Default`):**
+   - `sizing_method = "local_southern"`, `min_ladder_height = 50.0 RFU`, `sq_pass = 0.75`, `sq_low = 0.50`
+   - `baseline_method = "peak_preserving"`, `smoothing = "light"`, `min_peak_fwhm = 2.0` scans
+   - `calling_mode = "enhanced"`, `crosstalk_mode = "enhanced"`, `min_height = 50.0 RFU` (per dye), `min_het_ratio = 0.25`, `plus_a_filter = True`, `short_allele_dominance = True`, `project_1bp_rescue = True`, `gq_pass = 0.75`
+   - `auto_bins` empirical bin half-width rule: `half_width = clip(max(0.40, 2.0 * SD_train), 0.40, 0.85)` bp (unless pre-existing laboratory kit bin widths are supplied by the external dataset's panel/bin files).
+
+### 5.2 Pre-Defined Primary & Secondary Evaluation Metrics
+- **Primary endpoints:**
+  1. **Exact diploid genotype concordance** computed over **all expected sample × locus pairs** (failed calibrations and no-calls retained in the denominator; off-bin `?` calls never collapsed or duplicated into homozygotes and always scored strictly discordant), with **whole-individual clustered nonparametric bootstrap 95% CIs** (`B = 2,000`, `seed = 42`).
+  2. **Harmonized internal size-standard calibration pass rate** (`≥ 6` assigned ladder peaks, strictly monotonic 200-point fitted curve, and median interior LOO `|Δbp| ≤ 1.0 bp`) with 95% Wilson CI.
+- **Secondary endpoints:**
+  1. **Allele-level concordance** (whole-individual clustered bootstrap 95% CI).
+  2. **Quality-gate (`GQ ≥ 0.75`) exact diploid genotype concordance**, always reported **jointly with** the retained fraction (`GQ ≥ 0.75`) and flagged fraction (`GQ < 0.75`).
+  3. **Unseen / novel allele flagging sensitivity** (fraction of held-out genotypes carrying alleles absent from calibration/training that are flagged `OB` or `GQ < 0.75`).
+  4. **Interior ladder LOO sizing error** (`median`, `IQR`, and `95th percentile` `|Δbp|`).
+  5. **Whole-plate transfer concordance** (withholding intact physical CE plates identified via `AbifFile.header().container` whenever multi-plate metadata exist) and **technical replicate repeatability / sizing SD** where replicate runs exist.
+  6. **Paired software comparison & throughput:** Wall-clock traces/s and paired whole-individual cluster-bootstrap difference 95% CI + two-sided whole-individual sign-flip permutation test (`10,000` permutations) when comparing `v0.4.0` against peer tools or historical reference calls on identical genotypes.
+
+### 5.3 Pre-Defined Permitted Dataset-Specific Adjustments
+To reflect realistic laboratory operation without introducing test-set leakage, **only** the following dataset-specific inputs are permitted when scoring a prospective external dataset:
+1. **Assay panel & dye specification:** Marker names, dye channel assignments, repeat motif lengths, biological ploidy (`1–8`), and nominal locus size windows taken from the assay's existing laboratory or published kit definition.
+2. **Internal size-standard selection:** Selection of the matching built-in size-standard preset (or supply of the laboratory's documented fragment-length vector if a non-built-in commercial ladder was used).
+3. **Strictly held-out empirical bin calibration / unsupervised offset:** Either (a) pre-existing laboratory `*_Panels.txt` / `*_Bins.txt` files created independently of FragmentMapper, (b) unsupervised per-project linear mobility offset (`estimate_marker_offset`, using zero reference genotypes), or (c) empirical bin-centre fitting learned **strictly on a separate calibration/training partition** (via individual-grouped and, where plates exist, whole-plate-grouped cross-validation) such that **no reference genotype from any test individual is ever used during bin fitting, allele catalogue construction, or marker-window definition**.
+
+### 5.4 Strict No-Post-Hoc-Retuning Reporting Rule
+No algorithm code, calling heuristic, baseline mode, RFU threshold, or evaluation criterion may be modified after inspecting test performance on the external validation dataset. If prospective validation reveals weaknesses, edge cases, or lower accuracy on specific markers/plates, those `v0.4.0` findings and their failure-mode taxonomy will be **reported transparently as-is**. Any substantive algorithmic changes motivated by those findings will be developed in a subsequent version and will require a **separate, previously unused confirmatory dataset** for prospective evaluation.

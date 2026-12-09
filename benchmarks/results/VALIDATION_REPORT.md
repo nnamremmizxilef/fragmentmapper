@@ -1,6 +1,6 @@
 # FragmentMapper v0.4.0 — Reproducible Validation & Performance Report
 
-Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) (Git commit `78ff87c6025c`, dirty=`False`, protocol SHA-256 `f753c74fd276e779`). Datasets verified via `benchmarks/download_datasets.py --verify-only` against `benchmarks/dataset_manifest.sha256` (**4,782 publicly archived `.fsa` traces** across **6 datasets from 5 independent research groups**, plus **8 encrypted ABIF v3.00 `.hid` robustness checks**).
+Executed under Sections 1–4 of [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) (Git commit `78ff87c6025c`, dirty=`False`, Sections 1–4 protocol SHA-256 `f753c74fd276e779`; `fragmentmapper/` Git tree SHA `b57605965b5fe324f56337563353c9f79550cf96`, byte-identical to frozen release `v0.4.0` — zero package code changes after benchmark execution; Section 5 of `PROTOCOL.md` pre-registers prospective external validation prior to tagging). Datasets verified via `benchmarks/download_datasets.py --verify-only` against `benchmarks/dataset_manifest.sha256` (**4,782 publicly archived `.fsa` traces** across **6 datasets from 5 independent research groups**, plus **8 encrypted ABIF v3.00 `.hid` robustness checks**).
 
 > **Scope & Developmental Disclosure:** All public datasets below were visible during v0.1.4–v0.3.0 algorithm development. Nested and grouped cross-validation cleanly evaluates bin learning and hyperparameter selection without fold leakage, while prospective validation of the frozen v0.4.0 software requires an unseen external dataset (planned separately). All genotyping and AFLP confidence intervals use clustered bootstrap resampling of whole individuals/trees (`B = 2,000`, `seed = 42`).
 
@@ -20,7 +20,7 @@ Per-sample and per-locus audit tables are exported alongside this report in `ben
 
 - **Legacy Model 310 Multicomponent Deconvolution (`MTRX(4)`) Ablation** (Vašek et al., 2017, `n = 100` traces): without automatic `MTRX(4)` spectral deconvolution, calibration passed on **90.0%** (`90/100`); with automatic `MTRX(4)` deconvolution enabled in `AbifFile.traces()`, calibration increased to **100.0%** (`100/100`).
 - **Encrypted ABIF v3.00 `.hid` Robustness Check** (NCBI OSIRIS public-domain 6-dye v3.00 .hid suite (github.com/ncbi/osiris@362c0ec)): **8/8** encrypted `.hid` files were cleanly detected (`data_kind="encrypted"`) and rejected with a descriptive `ABIFError`.
-- **Blinded Ladder Peak-Identity Validation:** The algorithm-seeded 50-trace ladder ground-truth script used in v0.3.0 was removed in v0.4.0 to eliminate incorporation bias. Independent blinded manual ladder annotation and evaluation is supported via the standalone tool `benchmarks/annotate_ladders_blind.py` (which displays raw ladder fluorescence and unlabeled SciPy peak candidates without loading predictions from any tool).
+- **Blinded Ladder Peak-Identity Validation:** The algorithm-seeded 50-trace ladder ground-truth script used in v0.3.0 was removed in v0.4.0 to eliminate incorporation bias. Independent blinded human ladder annotation and evaluation is supported via the standalone **interactive manual-labeling GUI** `benchmarks/annotate_ladders_blind.py` (not an automated script — it displays raw ladder fluorescence and unlabeled SciPy peak candidates for human clicking without loading predictions from any tool).
 
 ## 2. Internal Size-Standard Calibration Algorithm Precision (Interior LOO)
 
@@ -53,8 +53,10 @@ All 20 loci of each individual share one global 5-fold assignment (`seed = 42`).
 | Ablation: Shipped Default without 1-bp rescue (`50 RFU`, `±0.65`) | 3,761 | 91.58% (90.80–92.36%) | 85.93% (84.71–87.21%) | 94.19% (71.3% / 28.7%) | 6.59% |
 | Tier 3 — Fixed `120 RFU`, `peak_preserving`, `±0.65 bp` | 3,761 | 92.36% (91.63–93.10%) | 86.71% (85.48–87.95%) | 94.43% (71.1% / 28.9%) | 5.72% |
 | Ablation: Fixed `120 RFU`, `rolling_min`, `±0.65 bp` | 3,761 | 92.87% (92.15–93.62%) | 87.64% (86.48–88.83%) | 95.53% (70.8% / 29.2%) | 5.72% |
-| **Plate-Grouped Transfer Sensitivity** (whole-plate folds per group) | 3,761 | 89.62% (88.75–90.45%) | 82.32% (81.01–83.62%) | 95.20% (67.0% / 33.0%) | 11.06% |
+| **Plate-Grouped Transfer Sensitivity** (`120 RFU`, `peak_preserving`, `±0.65 bp`, whole-plate folds per group) | 3,761 | 89.62% (88.75–90.45%) | **82.32%** (81.01–83.62%) | 95.20% (67.0% / 33.0%) | 11.06% |
 
+- **Same-Config Plate Transfer Effect:** Comparing identical fixed settings (`peak_preserving`, `120 RFU`, `±0.65 bp`) across individual-grouped CV (**86.71%**, cluster 95% CI `85.48–87.95%`) versus intact whole-plate holdout (**82.32%**, `81.01–83.62%`) isolates a **−4.39 percentage-point** cross-plate transfer drop. Because users apply trained bins to newly run plates, **82.32%** is the conservative new-plate headline estimate (`95.20%` within `GQ ≥ 0.75`, `67.0%` retained / `33.0%` flagged).
+- **Baseline Default Trade-Off:** At `120 RFU`, `rolling_min` outperforms `peak_preserving` by `+0.93 pp` on flat-baseline Banayo pigs (`87.64%` vs. `86.71%`, cluster perm. *p* = `0.0142`), whereas `peak_preserving` outperforms `rolling_min` by `+6.57 pp` on sloping-baseline 5-dye turtle traces (`89.58%` vs. `83.01%`). `peak_preserving` is kept as the shipped default to prevent apex underestimation on sloping baselines, while `rolling_min` remains selectable in the Method Editor for flat-baseline cohorts.
 - **Novel Held-Out Alleles (Nested 5×4 CV):** `42` held-out test genotypes carried at least one rare allele absent from the 4 training folds; FragmentMapper flagged **38 / 42 (90.5%)** cleanly as off-bin (`?`/`OB`) or `GQ < 0.75` for visual review (in-catalogue exact GT: **89.03%** on `3,719` calls).
 
 **Nested 5×4 CV Outer-Fold Selections & Test Accuracy:**

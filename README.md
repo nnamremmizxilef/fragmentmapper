@@ -90,11 +90,25 @@ python -m fragmentmapper.cli sizing --std "Standard_500(-250)_Orange" run01/*.fs
 python -m fragmentmapper.cli index --archive lab_archive.sqlite /path/to/SSR_Runs
 ```
 
+## Built-In Size Standards & Reagent Compatibility
+
+FragmentMapper uses vendor-neutral preset names in the GUI and CLI. Pick the preset matching your internal size-standard tube (custom fragment-length vectors can also be added in **Panel Manager**):
+
+| Preset Name | Dye | Fragments (nt) | Compatible Commercial Reagent Standard |
+| :--- | :--- | :--- | :--- |
+| `Standard_500_Orange` | Orange | 16 (35–500) | GeneScan™ 500 LIZ™ |
+| `Standard_500(-250)_Orange` | Orange | 15 (35–500, no 250) | GeneScan™ 500 LIZ™ (excluding anomalous 250 nt peak) |
+| `Standard_500_Red` | Red | 16 (35–500) | GeneScan™ 500 ROX™ |
+| `Standard_500(-250)_Red` | Red | 15 (35–500, no 250) | GeneScan™ 500 ROX™ (excluding 250 nt peak) |
+| `Standard_400HD_Red` | Red | 21 (50–400) | GeneScan™ 400HD ROX™ |
+| `Standard_500_23frag_Red` | Red | 23 (70–500) | 23-fragment 70–500 nt ROX™ / Red AFLP ladder |
+| `Standard_600_Orange` | Orange | 36 (20–600) | GeneScan™ 600 LIZ™ (v2.0) |
+
 ## Benchmarks & Validation (`v0.4.0`)
 
-All benchmarks follow the frozen protocol in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md), using SHA-256-verified public datasets (`benchmarks/dataset_manifest.sha256`) and installable environment files (`benchmarks/requirements_bench.txt`, `benchmarks/requirements_fraggler.txt`, `benchmarks/install_r_deps.R`).
+All benchmarks follow the protocol in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md), using SHA-256-verified public datasets (`benchmarks/dataset_manifest.sha256`) and installable environment files (`benchmarks/requirements_bench.txt`, `benchmarks/requirements_fraggler.txt`, `benchmarks/install_r_deps.R`). Benchmarks ran cleanly on commits `83443ae` / `78ff87c` (`git_dirty=false`); the `fragmentmapper/` package tree SHA (`b57605965b5f`) is byte-identical in the frozen `v0.4.0` release (zero package code changes since execution).
 
-> **Scope note:** All six public datasets below were visible during v0.1.4–v0.3.0 development. Cross-validation on these cohorts therefore measures bin-learning generalization and developmental performance rather than an untouched prospective test; a frozen-version prospective validation on unseen laboratory runs is planned separately. Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to avoid incorporation bias — independent human ladder annotation is supported via `benchmarks/annotate_ladders_blind.py`.
+> **Scope & freezing note:** All six public datasets below were visible during v0.1.4–v0.3.0 development. Cross-validation on these cohorts therefore measures bin-learning generalization and developmental behavior rather than an untouched prospective test. Section 5 of [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md) pre-registers the frozen `v0.4.0` prospective external validation protocol (primary/secondary metrics, permitted dataset-specific panel/bin inputs, and no-post-hoc-retuning rule) prior to accessing unseen laboratory runs. Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent human manual ladder labeling is supported via the interactive GUI `benchmarks/annotate_ladders_blind.py` (not an automated script — it displays raw ladder fluorescence and unlabeled peak candidates without loading any tool's predictions).
 
 ![Validation benchmarks](docs/images/09_validation_benchmarks.png)
 
@@ -111,11 +125,12 @@ All benchmarks follow the frozen protocol in [`benchmarks/PROTOCOL.md`](benchmar
 | **Total (6 datasets, 5 groups)** | **4 models, 4- & 5-dye** | **4 standards** | **4,782** | **98.08%** | **0.1825 bp** |
 
 - All 4,782 `.fsa` traces parsed with 100% EPT telemetry recovery; 8/8 encrypted ABIF v3.00 `.hid` files (NCBI OSIRIS) were cleanly detected and rejected. Automatic `MTRX(4)` deconvolution lifted legacy Model 310 calibration from 90.0% to 100.0% (`n = 100`).
-- **Banayo et al. (2023) Philippine pigs (196 individuals × 20 SSRs, `n = 3,761` genotypes; global individual-grouped CV, whole-pig clustered bootstrap 95% CIs):**
-  - Nested 5×4 CV (inner grid tuning): **88.04%** exact diploid GT (`86.88–89.22%`) / **93.17%** alleles; within `GQ ≥ 0.75` (71.6% retained, 28.4% flagged): **95.58%** GT (`94.47–96.58%`). Unseen test alleles were flagged OB/low-GQ in 38/42 cases (90.5%).
-  - Shipped `Microsatellite Default` (`50 RFU`, `peak_preserving`, `+1-bp rescue`, `auto_bins`): **84.37%** GT (`82.77–85.92%`); `94.03%` at `GQ ≥ 0.75`.
-  - Baseline ablation at `120 RFU`: `peak_preserving` **86.71%** vs. `rolling_min` **87.64%** (paired whole-pig Δ = `-0.93%`, cluster 95% CI `-1.63` to `-0.26%`, cluster perm. *p* = `0.014`).
-  - Whole-plate transfer sensitivity (`G1`–`G7` are 7 distinct multiplex marker panels; within each panel, actual CE laboratory plates from `AbifFile.header().container` are withheld intact): **82.32%** GT (`81.01–83.62%`). Across 25 cross-plate `S0005` anchor runs (`Anchor samples/`, excluded from CV folds and with anchor IDs `N182`/`Q475` excluded from bin fitting), repeatability was 96.0% (sizing SD min 0.076, median 0.111, max 0.140 bp).
+- **Banayo et al. (2023) Philippine pigs (196 individuals × 20 SSRs, `n = 3,761` genotypes; whole-pig clustered bootstrap 95% CIs):**
+  - **Whole-plate transfer (headline new-plate estimate):** **82.32%** exact diploid GT (`81.01–83.62%`) / **89.62%** alleles when holding out intact CE laboratory plates (`AbifFile.header().container`, 6–13 plates per multiplex panel `G1`–`G7`; `95.20%` GT within `GQ ≥ 0.75` with `67.0%` retained / `33.0%` flagged). Under identical settings (`peak_preserving`, `120 RFU`, `±0.65 bp`), holding out individuals rather than whole plates yields **86.71%** GT (`85.48–87.95%`), giving an exact same-config plate effect of **−4.39 percentage points**.
+  - **Shipped `Microsatellite Default` (`50 RFU`, `peak_preserving`, `+1-bp rescue`, `auto_bins`, individual-grouped CV):** **84.37%** GT (`82.77–85.92%`); **94.03%** GT at `GQ ≥ 0.75` (`70.0%` retained, `30.1%` flagged).
+  - **Nested 5×4 CV (inner grid tuning, individual-grouped upper bound):** **88.04%** exact diploid GT (`86.88–89.22%`) / **93.17%** alleles; **95.58%** GT at `GQ ≥ 0.75` (`71.6%` retained, `28.4%` flagged), flagging 38/42 (90.5%) unseen test alleles.
+  - **Baseline trade-off (`120 RFU`, `±0.65 bp`):** `rolling_min` edges out `peak_preserving` on flat-baseline Banayo pigs (**87.64%** vs. **86.71%**, paired whole-pig Δ = `-0.93%`, cluster 95% CI `-1.63` to `-0.26%`, cluster perm. *p* = `0.014`). `peak_preserving` remains the shipped default because it avoids under-calling peaks on sloping-baseline 5-dye traces (e.g., `+6.57 pp` on Lasala et al. turtles: `89.58%` vs. `83.01%`); `rolling_min` is one click away in the Method Editor for clean flat-baseline plates.
+  - **Cross-plate repeatability:** Across 25 `S0005` anchor runs (`Anchor samples/`, excluded from CV folds and with anchor IDs `N182`/`Q475` excluded from bin fitting), repeatability was **96.0%** (sizing SD min `0.076`, median `0.111`, max `0.140 bp`).
 - **Developmental & experimental checks:** Lasala et al. (2020) loggerhead turtles (37-animal family; bins from `llz526*.txt`): 89.58% GT (`84.56–93.82%`) with `peak_preserving` vs. 83.01% with `rolling_min`. Poelchau & Hamrick (2012) *B. simaruba* AFLP (preliminary/experimental, uncurated bins, 89,072 binary calls): 79.70% concordance (`79.09–80.29%`) and 74.45% replicate repeatability across 38 pairs (manual bin/RFU curation is required for production AFLP). Kuesters et al. (2025) `pooledpeaks`: replicate sizing SD 0.0964 bp (`≤ 0.8 bp`, 122/211 peaks) and software-to-software `Shae_10` frequency agreement *r* = 0.9999 (`n = 33`).
 - **Speed & archive scaling:** End-to-end scoring of 1,518 Banayo traces took 35.9 s (42.3 traces/s). Real `.fsa` disk indexing (`Archive.import_folder`) indexed 1,518 files in 2.10 s (722 files/s). Across 100,000 indexed records (69.3 MB SQLite), multi-facet search stays at 5.0 ms median (33.9 ms p95).
 
@@ -134,7 +149,11 @@ Evaluated on identical stratified `.fsa` traces (`n = 512`) under harmonized cal
 | Banayo pigs 5-fold CV — documented defaults | **84.37%** (`82.72–85.93%`) | 36.96% (`34.74–39.20%`) | *Excluded (sizing only)* |
 | Speed (512 calibration / 1,324 pig cohort) | **49.8 / 41.2 traces/s** | 4.9 / 5.3 traces/s | 45.0 traces/s / — |
 
-Paired whole-pig cluster-bootstrap differences on Banayo pigs are **+29.54%** (95% CI `+27.20` to `+31.92%`, cluster perm. *p* < `0.0001`) at matched 120 RFU and **+47.41%** (95% CI `+45.15` to `+49.49%`, cluster perm. *p* < `0.0001`) at documented defaults. See [`VALIDATION_REPORT.md`](benchmarks/results/VALIDATION_REPORT.md) and [`PEER_COMPARISON.md`](benchmarks/results/PEER_COMPARISON.md) for complete breakdowns, per-fold tables, and quality-gate triage rates.
+Paired whole-pig cluster-bootstrap differences on Banayo pigs are **+29.54%** (95% CI `+27.20` to `+31.92%`, cluster perm. *p* < `0.0001`) at matched 120 RFU and **+47.41%** (95% CI `+45.15` to `+49.49%`, cluster perm. *p* < `0.0001`) at documented defaults. Where peer tools fail reflects specific chemistry and instrument scope rather than RFU tuning:
+- **Fragman 1.1.0:** Passes its own `r ≥ 0.99` check on `97.1%` (`497/512`) of traces and `83%` unified on Banayo 400HD-ROX, but `209/497` traces exceed the harmonized `LOO ≤ 1.0 bp` gate under global `deg ≤ 5` polynomials (mainly 500-Orange turtles at `22–30%` and undeconvolved Model 310 traces at `65%`), and `storing.inds(channels=5)` fails to parse `6/6` 2022 SeqStudio `DATA5` files. In Banayo genotyping, `score.markers` lacks a dinucleotide 1-repeat heterozygote guard and drops weaker peaks at its `200 RFU / ±0.50 bp` default.
+- **Fraggler 3.0.3 (sizing only):** Performs well on standard 4-dye 400HD-ROX (`93.0%` unified, `0.125 bp` LOO on Banayo pigs) and `50%` unified on `pooledpeaks`, confirming the harness works cleanly within Fraggler's clinical target scope; all remaining failures (`0/400`) stem from non-uniform/250-nt-excluded turtle ladders (`6–10%` even with built-in `ROX500`), the 23-fragment red AFLP ladder (`0%`), and un-deconvolved Model 310 traces (`0%` unified).
+
+See [`VALIDATION_REPORT.md`](benchmarks/results/VALIDATION_REPORT.md) and [`PEER_COMPARISON.md`](benchmarks/results/PEER_COMPARISON.md) for complete breakdowns, per-fold tables, and quality-gate triage rates.
 
 ## References
 
@@ -145,6 +164,6 @@ Paired whole-pig cluster-bootstrap differences on Banayo pigs are **+29.54%** (9
 
 - **Citation:** Use [`CITATION.cff`](CITATION.cff) or GitHub's *Cite this repository* button.
 - **Contributing:** Bug reports, validation datasets, and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- **License:** MIT License (Copyright © 2026 Felix Zimmermann). Standalone installers dynamically bundle PySide6/Qt under LGPLv3; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). AI coding assistance was used during software implementation and testing.
+- **License & AI disclosure:** MIT License (Copyright © 2026 Felix Zimmermann). Standalone installers dynamically bundle PySide6/Qt under LGPLv3; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). AI coding assistance was used during software implementation, documentation, and testing; all code and benchmark outputs were verified through 46 automated tests (macOS, Windows, and Linux CI), visual GUI inspection, and reproducible public benchmarks.
 
-*FragmentMapper is an independent open-source project and is not affiliated with or endorsed by any commercial instrument or software manufacturer.*
+*GeneScan™, LIZ™, ROX™, and SeqStudio™ are trademarks of their respective owners and are mentioned solely to indicate reagent and instrument compatibility. FragmentMapper is an independent open-source project and is not affiliated with or endorsed by any commercial instrument or software manufacturer.*
