@@ -1,6 +1,6 @@
 # FragmentMapper v0.4.0 — Reproducible Validation & Performance Report
 
-Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) (Git commit `3e1c13599e86`, dirty=`False`, protocol SHA-256 `93f855ae1f1d03ed`). Datasets verified via `benchmarks/download_datasets.py --verify-only` against `benchmarks/dataset_manifest.sha256` (**4,782 publicly archived `.fsa` traces** across **6 datasets from 5 independent research groups**, plus **8 encrypted ABIF v3.00 `.hid` robustness checks**).
+Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) (Git commit `78ff87c6025c`, dirty=`False`, protocol SHA-256 `f753c74fd276e779`). Datasets verified via `benchmarks/download_datasets.py --verify-only` against `benchmarks/dataset_manifest.sha256` (**4,782 publicly archived `.fsa` traces** across **6 datasets from 5 independent research groups**, plus **8 encrypted ABIF v3.00 `.hid` robustness checks**).
 
 > **Scope & Developmental Disclosure:** All public datasets below were visible during v0.1.4–v0.3.0 algorithm development. Nested and grouped cross-validation cleanly evaluates bin learning and hyperparameter selection without fold leakage, while prospective validation of the frozen v0.4.0 software requires an unseen external dataset (planned separately). All genotyping and AFLP confidence intervals use clustered bootstrap resampling of whole individuals/trees (`B = 2,000`, `seed = 42`).
 
@@ -10,13 +10,13 @@ Per-sample and per-locus audit tables are exported alongside this report in `ben
 
 | Dataset (DOI) | Assay / Instrument | Size Standard | Traces | Parsed | EPT | Pass (`SQ ≥ 0.75`) | Unified Pass (`LOO ≤ 1 bp`) | Median `SQ` | Median LOO `|Δbp|` | Speed |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Banayo et al. (2023) — Philippine Pigs (20 SSRs) (`10.5061/dryad.b8gtht7gg`) | Diploid SSR (4-dye) (3730) | `Standard_400HD_Red` | 1,518 | 100.0% | 100.0% | **1,518 / 1,518 (100.0%)** | 100.0% | 1.000 | 0.092 bp | 38.2 /s |
-| Lasala et al. (2018) — Loggerhead Turtles 2013–2015 (`10.5061/dryad.q2kf0`) | Diploid SSR (5-dye) (3730) | `Standard_500(-250)_Orange` | 929 | 100.0% | 100.0% | **890 / 929 (95.8%)** | 78.9% | 0.947 | 0.688 bp | 62.7 /s |
-| Lasala et al. (2020) — Loggerhead Turtles 2016 Repeats (`10.5061/dryad.t38b3k2`) | Diploid SSR + Repeats (5-dye) (3730) | `Standard_500(-250)_Orange` | 611 | 100.0% | 100.0% | **568 / 611 (93.0%)** | 90.0% | 0.941 | 0.582 bp | 62.9 /s |
-| Vašek et al. (2017) — Plukenetia volubilis AFLP (`10.5061/dryad.j702j`) | Dominant AFLP (5-dye, Model 310) (310) | `Standard_600_Orange` | 852 | 100.0% | 100.0% | **849 / 852 (99.7%)** | 99.8% | 0.833 | 0.229 bp | 22.6 /s |
-| Poelchau & Hamrick (2012) — B. simaruba AFLP (`10.5061/dryad.jr421`) | Dominant AFLP (4-dye) (3730) | `Standard_500_23frag_Red` | 860 | 100.0% | 100.0% | **853 / 860 (99.2%)** | 99.5% | 1.000 | 0.139 bp | 42.7 /s |
-| Kuesters et al. (2025) — pooledpeaks Schistosoma (`10.21105/joss.07853`) | Pooled Multi-Allele SSR (5-dye) (3730/SeqStudio (3200)) | `Standard_600_Orange` | 12 | 100.0% | 100.0% | **12 / 12 (100.0%)** | 100.0% | 1.000 | 0.151 bp | 14.1 /s |
-| **Total (6 Datasets, 5 Research Groups)** | **4 instrument models, 4- & 5-dye** | **4 standards** | **4,782** | **100.0%** | **100.0%** | **4,690 / 4,782 (98.08%)** (97.65–98.43%) | **94.50%** | — | **0.182 bp** | **38.9 /s** |
+| Banayo et al. (2023) — Philippine Pigs (20 SSRs) (`10.5061/dryad.b8gtht7gg`) | Diploid SSR (4-dye) (3730) | `Standard_400HD_Red` | 1,518 | 100.0% | 100.0% | **1,518 / 1,518 (100.0%)** | 100.0% | 1.000 | 0.092 bp | 40.7 /s |
+| Lasala et al. (2018) — Loggerhead Turtles 2013–2015 (`10.5061/dryad.q2kf0`) | Diploid SSR (5-dye) (3730) | `Standard_500(-250)_Orange` | 929 | 100.0% | 100.0% | **890 / 929 (95.8%)** | 78.9% | 0.947 | 0.688 bp | 67.2 /s |
+| Lasala et al. (2020) — Loggerhead Turtles 2016 Repeats (`10.5061/dryad.t38b3k2`) | Diploid SSR + Repeats (5-dye) (3730) | `Standard_500(-250)_Orange` | 611 | 100.0% | 100.0% | **568 / 611 (93.0%)** | 90.0% | 0.941 | 0.582 bp | 67.4 /s |
+| Vašek et al. (2017) — Plukenetia volubilis AFLP (`10.5061/dryad.j702j`) | Dominant AFLP (5-dye, Model 310) (310) | `Standard_600_Orange` | 852 | 100.0% | 100.0% | **849 / 852 (99.7%)** | 99.8% | 0.833 | 0.229 bp | 24.5 /s |
+| Poelchau & Hamrick (2012) — B. simaruba AFLP (`10.5061/dryad.jr421`) | Dominant AFLP (4-dye) (3730) | `Standard_500_23frag_Red` | 860 | 100.0% | 100.0% | **853 / 860 (99.2%)** | 99.5% | 1.000 | 0.139 bp | 47.0 /s |
+| Kuesters et al. (2025) — pooledpeaks Schistosoma (`10.21105/joss.07853`) | Pooled Multi-Allele SSR (5-dye) (3730/SeqStudio (3200)) | `Standard_600_Orange` | 12 | 100.0% | 100.0% | **12 / 12 (100.0%)** | 100.0% | 1.000 | 0.151 bp | 15.5 /s |
+| **Total (6 Datasets, 5 Research Groups)** | **4 instrument models, 4- & 5-dye** | **4 standards** | **4,782** | **100.0%** | **100.0%** | **4,690 / 4,782 (98.08%)** (97.65–98.43%) | **94.50%** | — | **0.182 bp** | **41.9 /s** |
 
 - **Legacy Model 310 Multicomponent Deconvolution (`MTRX(4)`) Ablation** (Vašek et al., 2017, `n = 100` traces): without automatic `MTRX(4)` spectral deconvolution, calibration passed on **90.0%** (`90/100`); with automatic `MTRX(4)` deconvolution enabled in `AbifFile.traces()`, calibration increased to **100.0%** (`100/100`).
 - **Encrypted ABIF v3.00 `.hid` Robustness Check** (NCBI OSIRIS public-domain 6-dye v3.00 .hid suite (github.com/ncbi/osiris@362c0ec)): **8/8** encrypted `.hid` files were cleanly detected (`data_kind="encrypted"`) and rejected with a descriptive `ABIFError`.
@@ -67,17 +67,17 @@ All 20 loci of each individual share one global 5-fold assignment (`seed = 42`).
 | Fold 3 | `rolling_min`, `50 RFU`, `±0.8 bp` | 87.97% | **88.01%** | 93.08% | 759 |
 | Fold 4 | `rolling_min`, `50 RFU`, `±0.8 bp` | 88.10% | **87.78%** | 93.43% | 753 |
 
-**Paired Statistical Comparisons on Identical Held-Out Genotypes (Whole-Pig Clustered Bootstrap Diff CI + McNemar's Test):**
+**Cluster-Valid Paired Comparisons (Whole-Pig Cluster Bootstrap Diff 95% CI + Whole-Individual Sign-Flip Permutation Test, `n = 196` pigs):**
 
-| Comparison (`A` vs `B`) | `A` Exact GT | `B` Exact GT | Paired Δ (`A - B`, Cluster 95% CI) | Discordant (`A+/B-` vs `A-/B+`) | McNemar *p* |
+| Comparison (`A` vs `B`) | `A` Exact GT | `B` Exact GT | Paired Δ (`A - B`, Cluster 95% CI) | Pigs (`A > B` / `B > A` / Tied) | Cluster Perm. *p* |
 |---|---:|---:|---:|---:|---:|
-| peak_preserving (120 RFU) vs. rolling_min (120 RFU) | 86.71% | 87.64% | -0.93% (-1.63 to -0.26%) | 72 vs 107 | 0.0110 |
-| Shipped Default +1bp rescue vs. Shipped Default no rescue | 85.91% | 85.93% | -0.03% (-0.08 to +0.00%) | 0 vs 1 | 1.0000 |
-| Nested 5x4 CV vs. Shipped Default (auto_bins + 1bp rescue) | 88.04% | 84.37% | +3.67% (+2.49 to +4.90%) | 203 vs 65 | < 0.0001 |
+| peak_preserving (120 RFU) vs. rolling_min (120 RFU) | 86.71% | 87.64% | -0.93% (-1.63 to -0.26%) | 39 / 70 / 86 | 0.0142 |
+| Shipped Default +1bp rescue vs. Shipped Default no rescue | 85.91% | 85.93% | -0.03% (-0.08 to +0.00%) | 0 / 1 / 194 | 1.0000 |
+| Nested 5x4 CV vs. Shipped Default (auto_bins + 1bp rescue) | 88.04% | 84.37% | +3.67% (+2.49 to +4.90%) | 94 / 28 / 73 | < 0.0001 |
 
-**Plate Distribution Across Multiplex Groups (`AbifFile.header().container`):**
+**Laboratory Plate Distribution Within Each Multiplex Marker Panel (`G1`–`G7` are 7 distinct marker panels, not plates; CE plate IDs read from `AbifFile.header().container`):**
 
-| Multiplex Group | Individuals | Distinct Plates | Largest Single Plate (`n`, % of group) | Plate-Transfer Exact GT |
+| Multiplex Marker Panel | Individuals | Distinct Lab Plates | Largest Single Plate (`n`, % of panel) | Whole-Plate Transfer Exact GT |
 |---|---:|---:|---|---:|
 | `G1` | 187 | 6 | `H211022-002-re` (168, 89.8%) | 62.57% |
 | `G2` | 194 | 8 | `H211029-002-re` (163, 84.0%) | 83.68% |
@@ -113,7 +113,7 @@ All 20 loci of each individual share one global 5-fold assignment (`seed = 42`).
 
 - **Poelchau & Hamrick (2012) *Bursera simaruba* AFLP (Preliminary / Experimental)** (`10.5061/dryad.jr421`, **586 calibrated trees × 152 loci = 89,072 binary 0/1 calls**): uncurated nominal-bin concordance **79.70%** (tree-clustered 95% CI (79.09–80.29%); sensitivity 78.72%, specificity 80.69%, F1 79.50%, Cohen's κ = 0.5941). *Caveat:* AFLP support is preliminary/experimental and requires manual bin curation and locus-specific RFU thresholds.
 - **AFLP Technical Replicate Repeatability** (`38` `_rep_` pairs, `5,776` locus comparisons): **74.45%** (pair-clustered 95% CI (70.97–77.77%); mismatch error **25.55%**, median Jaccard **0.5905**).
-- **Banayo et al. (2023) 25 Cross-Plate Anchor Runs (`S0005`)** (`25` runs, `25` locus calls): genotype repeatability **96.00%**; cross-plate sizing SD across allele series: **min 0.0763 bp**, **median 0.1107 bp**, **max 0.1400 bp**.
+- **Banayo et al. (2023) 25 Cross-Plate Anchor Runs (`S0005`)** (`25` runs in `Anchor samples/`, excluded from all CV folds; anchor animals `N182` and `Q475` also explicitly excluded from `S0005` bin fitting): genotype repeatability **96.00%**; cross-plate sizing SD across allele series: **min 0.0763 bp**, **median 0.1107 bp**, **max 0.1400 bp**.
 - **Kuesters et al. (2025) `pooledpeaks` Technical Replicates & Software Agreement** (`10.21105/joss.07853`, 6 `a`/`b` pairs across 2012 Model 3730 & 2022 SeqStudio `MODL 3200`, `211` peaks detected in replicate `a`):
   - At `≤ 0.8 bp` matching cutoff: `122/211` (57.8%) matched peaks, median `|Δbp|` = **0.0419 bp**, SD = **0.0964 bp** (2012 Model 3730: `0.1467 bp`; 2022 SeqStudio: `0.0488 bp`).
   - At `≤ 1.0 bp` matching cutoff: `130/211` (61.6%) matched peaks, median `|Δbp|` = **0.0501 bp**, SD = **0.1871 bp**.
@@ -121,16 +121,16 @@ All 20 loci of each individual share one global 5-fold assignment (`seed = 42`).
 
 ## 5. Computational Throughput, Real Disk Indexing & SQLite Scalability
 
-- **End-to-End Batch Scoring (Banayo et al., 2023):** `1,518` `.fsa` traces (`4,306` locus calls) in **38.42 s** (**39.5 traces/s**, **112.1 calls/s**), peak RSS **773.2 MB**.
-- **Real `.fsa` Disk-Read + ABIF Parse + SHA-1 Indexing (`Archive.import_folder`):** `1,518` real Banayo `.fsa` files indexed in **2.13 s** (**713.8 files/s**, SQLite DB `1.14 MB`).
+- **End-to-End Batch Scoring (Banayo et al., 2023):** `1,518` `.fsa` traces (`4,306` locus calls) in **35.90 s** (**42.3 traces/s**, **120.0 calls/s**), peak RSS **767.8 MB**.
+- **Real `.fsa` Disk-Read + ABIF Parse + SHA-1 Indexing (`Archive.import_folder`):** `1,518` real Banayo `.fsa` files indexed in **2.10 s** (**721.6 files/s**, SQLite DB `1.14 MB`).
 - **Synthetic SQLite Archive Scaling (raw SQLite metadata batch insert & indexed query latency, `1k → 100k` samples):**
 
 | Indexed Samples | Raw SQLite Metadata Insert Rate | SQLite DB Size | Multi-Facet Search p50 | Multi-Facet Search p95 |
 |---:|---:|---:|---:|---:|
-| 1,000 | 87,522 rows/s | 0.83 MB | **0.10 ms** | 0.60 ms |
-| 10,000 | 84,533 rows/s | 6.89 MB | **0.67 ms** | 3.41 ms |
-| 50,000 | 80,501 rows/s | 34.41 MB | **2.83 ms** | 17.04 ms |
-| 100,000 | 69,501 rows/s | 69.35 MB | **6.30 ms** | 37.85 ms |
+| 1,000 | 90,174 rows/s | 0.83 MB | **0.10 ms** | 0.58 ms |
+| 10,000 | 90,099 rows/s | 6.89 MB | **0.60 ms** | 3.24 ms |
+| 50,000 | 86,627 rows/s | 34.41 MB | **2.33 ms** | 15.79 ms |
+| 100,000 | 74,482 rows/s | 69.35 MB | **4.99 ms** | 33.91 ms |
 
 ## 6. Fair Head-to-Head Peer Comparison (Fragman & Fraggler-Sizing)
 
@@ -139,6 +139,6 @@ Evaluated reproducibly via `benchmarks/run_peer_comparison.py` under `benchmarks
 - **6-Dataset Unified Objective Calibration (`n = 512`, harmonized: monotonic 200-pt curve + `≥ 6` peaks + `≥ 6`-peak median interior LOO `≤ 1.0 bp` at documented tool defaults):** FragmentMapper (`50 RFU`) **94.5%** vs. Fragman `1.1.0` (`100 RFU`) **56.2%** vs. Fraggler `3.0.3` (`200 RFU`) **19.3%** (matched-RFU sweep at 50 / 100 / 200 RFU reported in `PEER_COMPARISON.md`).
 - **Matched-Subset Interior LOO Sizing Error (`n = 460` commonly calibrated traces):** FragmentMapper **0.2338 bp** vs. Fragman **0.8812 bp**.
 - **Banayo et al. (2023) Pigs 20-SSR (`n = 3,761` global 5-fold CV, both tools learning training bins via their own callers):**
-  - *Matched `120 RFU / ±0.65 bp`:* FragmentMapper **86.68%** (85.40–87.93%) exact GT vs. Fragman (`score.markers`-trained) **57.14%** (54.66–59.58%) (paired Δ = **+29.54%**, McNemar *p* = `< 0.0001`).
-  - *Documented Defaults (FM `50 RFU + 1-bp rescue` vs. Fragman `200 RFU / ±0.50 bp`):* FragmentMapper **84.37%** (82.72–85.93%) exact GT vs. Fragman **36.96%** (34.74–39.20%) (paired Δ = **+47.41%**, McNemar *p* = `< 0.0001`).
-- **Throughput:** 6-dataset calibration **48.7 traces/s** (10.6× vs. Fragman, 1.2× vs. Fraggler); Banayo 20-SSR cohort **38.9 traces/s** (7.9× vs. Fragman).
+  - *Matched `120 RFU / ±0.65 bp`:* FragmentMapper **86.68%** (85.40–87.93%) exact GT vs. Fragman (`score.markers`-trained) **57.14%** (54.66–59.58%) (paired Δ = **+29.54%**, whole-pig cluster 95% CI `+27.20` to `+31.92%`, cluster perm. *p* = `< 0.0001`).
+  - *Documented Defaults (FM `50 RFU + 1-bp rescue` vs. Fragman `200 RFU / ±0.50 bp`):* FragmentMapper **84.37%** (82.72–85.93%) exact GT vs. Fragman **36.96%** (34.74–39.20%) (paired Δ = **+47.41%**, whole-pig cluster 95% CI `+45.15` to `+49.49%`, cluster perm. *p* = `< 0.0001`).
+- **Throughput:** 6-dataset calibration **49.8 traces/s** (10.2× vs. Fragman, 1.1× vs. Fraggler); Banayo 20-SSR cohort **41.2 traces/s** (7.8× vs. Fragman).

@@ -114,10 +114,10 @@ All benchmarks follow the frozen protocol in [`benchmarks/PROTOCOL.md`](benchmar
 - **Banayo et al. (2023) Philippine pigs (196 individuals × 20 SSRs, `n = 3,761` genotypes; global individual-grouped CV, whole-pig clustered bootstrap 95% CIs):**
   - Nested 5×4 CV (inner grid tuning): **88.04%** exact diploid GT (`86.88–89.22%`) / **93.17%** alleles; within `GQ ≥ 0.75` (71.6% retained, 28.4% flagged): **95.58%** GT (`94.47–96.58%`). Unseen test alleles were flagged OB/low-GQ in 38/42 cases (90.5%).
   - Shipped `Microsatellite Default` (`50 RFU`, `peak_preserving`, `+1-bp rescue`, `auto_bins`): **84.37%** GT (`82.77–85.92%`); `94.03%` at `GQ ≥ 0.75`.
-  - Baseline ablation at `120 RFU`: `peak_preserving` **86.71%** vs. `rolling_min` **87.64%** (paired Δ = `-0.93%`, McNemar *p* = `0.011`).
-  - Whole-plate transfer sensitivity (plates kept intact per group): **82.32%** GT (`81.01–83.62%`). Across 25 cross-plate `S0005` anchor runs, repeatability was 96.0% (sizing SD min 0.076, median 0.111, max 0.140 bp).
+  - Baseline ablation at `120 RFU`: `peak_preserving` **86.71%** vs. `rolling_min` **87.64%** (paired whole-pig Δ = `-0.93%`, cluster 95% CI `-1.63` to `-0.26%`, cluster perm. *p* = `0.014`).
+  - Whole-plate transfer sensitivity (`G1`–`G7` are 7 distinct multiplex marker panels; within each panel, actual CE laboratory plates from `AbifFile.header().container` are withheld intact): **82.32%** GT (`81.01–83.62%`). Across 25 cross-plate `S0005` anchor runs (`Anchor samples/`, excluded from CV folds and with anchor IDs `N182`/`Q475` excluded from bin fitting), repeatability was 96.0% (sizing SD min 0.076, median 0.111, max 0.140 bp).
 - **Developmental & experimental checks:** Lasala et al. (2020) loggerhead turtles (37-animal family; bins from `llz526*.txt`): 89.58% GT (`84.56–93.82%`) with `peak_preserving` vs. 83.01% with `rolling_min`. Poelchau & Hamrick (2012) *B. simaruba* AFLP (preliminary/experimental, uncurated bins, 89,072 binary calls): 79.70% concordance (`79.09–80.29%`) and 74.45% replicate repeatability across 38 pairs (manual bin/RFU curation is required for production AFLP). Kuesters et al. (2025) `pooledpeaks`: replicate sizing SD 0.0964 bp (`≤ 0.8 bp`, 122/211 peaks) and software-to-software `Shae_10` frequency agreement *r* = 0.9999 (`n = 33`).
-- **Speed & archive scaling:** End-to-end scoring of 1,518 Banayo traces took 38.4 s (39.5 traces/s). Real `.fsa` disk indexing (`Archive.import_folder`) indexed 1,518 files in 2.13 s (714 files/s). Across 100,000 indexed records (69.3 MB SQLite), multi-facet search stays at 6.3 ms median (37.9 ms p95).
+- **Speed & archive scaling:** End-to-end scoring of 1,518 Banayo traces took 35.9 s (42.3 traces/s). Real `.fsa` disk indexing (`Archive.import_folder`) indexed 1,518 files in 2.10 s (722 files/s). Across 100,000 indexed records (69.3 MB SQLite), multi-facet search stays at 5.0 ms median (33.9 ms p95).
 
 ### Peer Comparison: FragmentMapper vs. Fragman (R) & Fraggler (Python, Sizing Only)
 
@@ -132,9 +132,9 @@ Evaluated on identical stratified `.fsa` traces (`n = 512`) under harmonized cal
 | Matched interior LOO error (`n = 460` common traces) | **0.234 bp** | 0.881 bp | — *(0.135 bp on 3-way `n = 114`)* |
 | Banayo pigs 5-fold CV — matched `120 RFU / ±0.65 bp` | **86.68%** (`85.40–87.93%`) | 57.14% (`54.66–59.58%`) | *Excluded (sizing only)* |
 | Banayo pigs 5-fold CV — documented defaults | **84.37%** (`82.72–85.93%`) | 36.96% (`34.74–39.20%`) | *Excluded (sizing only)* |
-| Speed (512 calibration / 1,324 pig cohort) | **48.7 / 38.9 traces/s** | 4.6 / 4.9 traces/s | 40.8 traces/s / — |
+| Speed (512 calibration / 1,324 pig cohort) | **49.8 / 41.2 traces/s** | 4.9 / 5.3 traces/s | 45.0 traces/s / — |
 
-Both Banayo genotyping differences are paired-significant (McNemar *p* < 0.0001). See [`VALIDATION_REPORT.md`](benchmarks/results/VALIDATION_REPORT.md) and [`PEER_COMPARISON.md`](benchmarks/results/PEER_COMPARISON.md) for complete breakdowns, per-fold tables, and quality-gate triage rates.
+Paired whole-pig cluster-bootstrap differences on Banayo pigs are **+29.54%** (95% CI `+27.20` to `+31.92%`, cluster perm. *p* < `0.0001`) at matched 120 RFU and **+47.41%** (95% CI `+45.15` to `+49.49%`, cluster perm. *p* < `0.0001`) at documented defaults. See [`VALIDATION_REPORT.md`](benchmarks/results/VALIDATION_REPORT.md) and [`PEER_COMPARISON.md`](benchmarks/results/PEER_COMPARISON.md) for complete breakdowns, per-fold tables, and quality-gate triage rates.
 
 ## References
 
