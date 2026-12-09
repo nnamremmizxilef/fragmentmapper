@@ -214,10 +214,12 @@ class MarkerCall:
     gq: float = 0.0
     edited: bool = False
     comment: str = ""
+    ploidy: int = 2
 
-    def allele_names(self, ploidy: int = 2) -> List[str]:
+    def allele_names(self, ploidy: Optional[int] = None) -> List[str]:
+        eff_ploidy = self.ploidy if ploidy is None else max(1, int(ploidy))
         names = [a.allele for a in self.alleles]
-        if len(names) == 1 and ploidy == 2:
+        if len(names) == 1 and eff_ploidy == 2:
             names = names * 2  # diploid homozygote convention (A/A); never invent polyploid dosage
         return names
 
@@ -228,6 +230,8 @@ class MarkerCall:
     def from_dict(cls, d):
         d = dict(d)
         d["alleles"] = [AlleleCall(**a) for a in d.get("alleles", [])]
+        valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
+        d = {k: v for k, v in d.items() if k in valid_fields}
         return cls(**d)
 
 
@@ -606,7 +610,7 @@ def _finalize_marker_call(
 ) -> MarkerCall:
     d = m.dye_index
     pt = res.peaks[d]
-    mc = MarkerCall(m.name, m.dye)
+    mc = MarkerCall(m.name, m.dye, ploidy=1 if is_aflp else max(1, int(method.ploidy)))
     flags: List[str] = []
     if extra_xp and not is_aflp:
         flags.append("XP")
@@ -643,7 +647,7 @@ def call_marker(
     sample_type: str = "Sample",
 ) -> MarkerCall:
     d = m.dye_index
-    mc = MarkerCall(m.name, m.dye)
+    mc = MarkerCall(m.name, m.dye, ploidy=1 if method.calling_mode == "aflp" else max(1, int(method.ploidy)))
     if not res.sizing.ok or d >= len(res.peaks):
         mc.flags = ["SQ", "NC"]
         mc.gq = 0.0

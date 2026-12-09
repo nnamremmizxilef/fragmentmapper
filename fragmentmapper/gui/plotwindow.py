@@ -443,6 +443,7 @@ class Pane:
 class PlotWindow(QMainWindow):
     callsChanged = Signal(int)
     openSizeMatch = Signal(list)
+    openSampleInspector = Signal(int)
     sampleReviewedChanged = Signal(int, bool)
     panelEdited = Signal()
 
@@ -796,7 +797,7 @@ class PlotWindow(QMainWindow):
         split = QSplitter(Qt.Horizontal)
         sidebar = QWidget()
         sidebar.setObjectName("SidebarPanel")
-        sidebar.setMinimumWidth(250)
+        sidebar.setMinimumWidth(195)
         sidebar.setMaximumWidth(320)
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(10, 10, 10, 10)
@@ -1860,9 +1861,18 @@ class PlotWindow(QMainWindow):
         self.status.showMessage(f"Copied {self.peak_table.rowCount():,} peak rows to clipboard (TSV).", 4000)
 
     def open_sample_inspector(self, sid: int):
+        if getattr(self, "_inspector_routed", False):
+            self.openSampleInspector.emit(int(sid))
+            return
+        w = self.parentWidget()
+        while w is not None:
+            if hasattr(w, "inspect_selected_sample"):
+                w.inspect_selected_sample(sample_id=int(sid), project_id=self.pid)
+                return
+            w = w.parentWidget()
         from .inspector import SampleInspectorDialog
 
-        dlg = SampleInspectorDialog(self.ar, sid, parent=self)
+        dlg = SampleInspectorDialog(self.ar, int(sid), project_id=self.pid, rows=self.rows, parent=self)
         dlg.exec()
 
     def _fit_all_y_with_headroom(self):

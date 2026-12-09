@@ -75,7 +75,7 @@ from ..core.analysis import MarkerCall
 from ..core.archive import Archive
 from ..core.panels import DYE_COLOURS, DYE_HEX
 from ..core.project import ProjectAnalyser
-from ..core.tables import _call_flags, _sample_sizing_valid
+from ..core.tables import _call_flags, _panel_marker_bins, _sample_sizing_valid
 from .common import app_icon
 from .theme import current_preferences, is_dark_theme, save_preferences, ui_font_family
 
@@ -192,7 +192,7 @@ class ExportStudioDialog(QDialog):
 
         # Left configuration tabs
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(470)
+        self.tabs.setMinimumWidth(340)
         self.tabs.setMaximumWidth(560)
         self._build_plots_tab(initial_marker, initial_x_range, initial_dyes, initial_panes)
         self._build_table_files_tab()
@@ -571,6 +571,29 @@ class ExportStudioDialog(QDialog):
             col_row.addWidget(c)
         tf.addRow("Include Fields:", col_row)
 
+        qc_row = QHBoxLayout()
+        self.chk_exclude_stale = QCheckBox("Exclude STALE manual calls")
+        self.chk_exclude_stale.setChecked(True)
+        self.chk_exclude_stale.setToolTip(
+            "Exclude manually edited calls marked STALE after panel, standard, sizing, or method changes"
+        )
+        self.chk_exclude_stale.toggled.connect(self._on_export_readiness_changed)
+        self.chk_reviewed_only = QCheckBox("Reviewed samples only")
+        self.chk_reviewed_only.setChecked(False)
+        self.chk_reviewed_only.setToolTip(
+            "Export only samples marked Reviewed for final publication-ready tables (uncheck for draft exports)"
+        )
+        self.chk_reviewed_only.toggled.connect(self._on_export_readiness_changed)
+        qc_row.addWidget(self.chk_exclude_stale)
+        qc_row.addWidget(self.chk_reviewed_only)
+        qc_row.addStretch(1)
+        tf.addRow("Export Readiness:", qc_row)
+
+        self.lbl_export_readiness = QLabel()
+        self.lbl_export_readiness.setWordWrap(True)
+        self.lbl_export_readiness.setStyleSheet("font-size: 11px; color: #6E6E73;")
+        tf.addRow("", self.lbl_export_readiness)
+
         b_exp_tbl = QPushButton("Export Styled Genotype Table...")
         b_exp_tbl.setObjectName("PrimaryButton")
         b_exp_tbl.clicked.connect(self.export_styled_table)
@@ -578,6 +601,7 @@ class ExportStudioDialog(QDialog):
         lay.addWidget(g_tbl, 1)
 
         self.tabs.addTab(w, "Table && Files")
+        self._update_export_readiness_label()
 
     def _build_report_tab(self):
         w = QWidget()
@@ -1360,10 +1384,57 @@ class ExportStudioDialog(QDialog):
                 n += 1
         QMessageBox.information(self, "Exported .fsa Copies", f"Copied {n} unmodified trace file(s) to:\n{d}")
 
+    def _on_export_readiness_changed(self):
+        self._update_export_readiness_label()
+        self.refresh_preview()
+
+    def _update_export_readiness_label(self):
+        if not hasattr(self, "lbl_export_readiness"):
+            return
+        all_items = self.active_samples_and_labels()
+        reviewed_only = bool(getattr(self, "chk_reviewed_only", None) and self.chk_reviewed_only.isChecked())
+        exclude_stale = bool(getattr(self, "chk_exclude_stale", None) and self.chk_exclude_stale.isChecked())
+        items = [
+            (r, lbl)
+            for r, lbl in all_items
+            if (not reviewed_only or bool(int(dict(r).get("reviewed") or 0)))
+        ]
+        sids_set = {r["sample_id"] for r, _ in items}
+        n_stale_total = 0
+        for r in self.ar.project_calls(self.pid):
+            if r["sample_id"] not in sids_set:
+                continue
+            d = dict(r)
+            d.update(json.loads(r["call_json"]))
+            if "STALE" in _call_flags(d):
+                n_stale_total += 1
+        n_rev = sum(1 for r, _ in items if bool(int(dict(r).get("reviewed") or 0)))
+        n_unrev = len(items) - n_rev
+        if len(items) == 0:
+            self.lbl_export_readiness.setText("No samples match the current export filter.")
+        elif n_unrev == 0 and (n_stale_total == 0 or exclude_stale):
+            stale_note = f" ({n_stale_total} STALE call(s) excluded)" if n_stale_total else ""
+            self.lbl_export_readiness.setText(
+                f"Publication-ready: all {len(items)} exported sample(s) reviewed, 0 stale calls included{stale_note}."
+            )
+        else:
+            parts = [f"Draft export: {n_rev}/{len(items)} sample(s) reviewed"]
+            if n_stale_total:
+                parts.append(
+                    f"{n_stale_total} STALE call(s) {'excluded' if exclude_stale else 'INCLUDED'}"
+                )
+            self.lbl_export_readiness.setText(" · ".join(parts) + ".")
+
     def build_genotype_matrix(self) -> Tuple[List[str], List[List[str]]]:
         """Build headers and rows according to Table & Files configuration."""
-        items = self.active_samples_and_labels()
-        lbl_map = {r["sample_id"]: lbl for r, lbl in items}
+        all_items = self.active_samples_and_labels()
+        reviewed_only = bool(getattr(self, "chk_reviewed_only", None) and self.chk_reviewed_only.isChecked())
+        exclude_stale = bool(getattr(self, "chk_exclude_stale", None) and self.chk_exclude_stale.isChecked())
+        items = [
+            (r, lbl)
+            for r, lbl in all_items
+            if (not reviewed_only or bool(int(dict(r).get("reviewed") or 0)))
+        ]
         sids = [r["sample_id"] for r, _ in items]
         ploidy = self.tbl_ploidy_sb.value()
         miss = "" if self.tbl_missing_cb.currentIndex() == 0 else self.tbl_missing_cb.currentText()
@@ -1373,6 +1444,7 @@ class ExportStudioDialog(QDialog):
 
         calls_by_sid: Dict[int, Dict[str, dict]] = {sid: {} for sid in sids}
         markers_order = []
+        n_stale_total = 0
         for r in self.ar.project_calls(self.pid):
             sid = r["sample_id"]
             if sid not in calls_by_sid:
@@ -1380,9 +1452,32 @@ class ExportStudioDialog(QDialog):
             d = dict(r)
             d.update(json.loads(r["call_json"]))
             d["panel"] = r["panel"]
+            is_stale = "STALE" in _call_flags(d)
+            if is_stale:
+                n_stale_total += 1
+                if exclude_stale:
+                    continue
             calls_by_sid[sid][r["marker"]] = d
             if r["marker"] not in markers_order:
                 markers_order.append(r["marker"])
+
+        if hasattr(self, "lbl_export_readiness"):
+            n_rev = sum(1 for r, _ in items if bool(int(dict(r).get("reviewed") or 0)))
+            n_unrev = len(items) - n_rev
+            if len(items) == 0:
+                self.lbl_export_readiness.setText("No samples match the current export filter.")
+            elif n_unrev == 0 and (n_stale_total == 0 or exclude_stale):
+                stale_note = f" ({n_stale_total} STALE call(s) excluded)" if n_stale_total else ""
+                self.lbl_export_readiness.setText(
+                    f"Publication-ready: all {len(items)} exported sample(s) reviewed, 0 stale calls included{stale_note}."
+                )
+            else:
+                parts = [f"Draft export: {n_rev}/{len(items)} sample(s) reviewed"]
+                if n_stale_total:
+                    parts.append(
+                        f"{n_stale_total} STALE call(s) {'excluded' if exclude_stale else 'INCLUDED'}"
+                    )
+                self.lbl_export_readiness.setText(" · ".join(parts) + ".")
 
         if binary_aflp:
             # Build canonical (marker, allele_name) columns from panel bins + any extra called alleles
@@ -1427,15 +1522,24 @@ class ExportStudioDialog(QDialog):
                 line = [lbl, r["file_name"], r.get("sample_name") or "", r.get("status") or "", sq_s]
                 sample_ok = _sample_sizing_valid(r)
                 p_obj = panels_db.get(r.get("panel") or "")
-                panel_markers = (
-                    {mk.name for mk in p_obj.markers}
-                    if p_obj is not None
-                    else (set() if r.get("panel") else None)
-                )
+                panel_markers: Optional[set] = None
+                panel_bins: Optional[Dict[str, set]] = None
+                if p_obj is not None:
+                    panel_markers, panel_bins = _panel_marker_bins(p_obj)
+                elif r.get("panel"):
+                    panel_markers, panel_bins = set(), {}
                 for m, al_name in bin_cols:
-                    if not sample_ok or (panel_markers is not None and m not in panel_markers):
+                    if not sample_ok:
                         line.append(bin_miss)
                         continue
+                    if panel_markers is not None:
+                        if m not in panel_markers:
+                            line.append(bin_miss)
+                            continue
+                        mk_bins = panel_bins.get(m, set()) if panel_bins is not None else set()
+                        if mk_bins and al_name not in mk_bins:
+                            line.append(bin_miss)
+                            continue
                     c = calls_by_sid[sid].get(m)
                     if c is None or "SQ" in _call_flags(c):
                         line.append(bin_miss)
@@ -1459,7 +1563,9 @@ class ExportStudioDialog(QDialog):
                 for m in markers_order:
                     c = calls_by_sid[sid].get(m)
                     al = [a["allele"] for a in c.get("alleles", [])] if c else []
-                    if len(al) == 1 and ploidy == 2:
+                    raw_pl = c.get("ploidy") if c else None
+                    eff_pl = max(1, int(raw_pl)) if raw_pl is not None else ploidy
+                    if len(al) == 1 and eff_pl == 2:
                         al = al * 2
                     vals = al[:ploidy] + [miss] * max(0, ploidy - len(al[:ploidy]))
                     line.extend(vals)
@@ -1489,7 +1595,9 @@ class ExportStudioDialog(QDialog):
                 if not c:
                     continue
                 al_objs = c.get("alleles", [])
-                if len(al_objs) == 1 and ploidy == 2:
+                raw_pl = c.get("ploidy")
+                eff_pl = max(1, int(raw_pl)) if raw_pl is not None else ploidy
+                if len(al_objs) == 1 and eff_pl == 2:
                     al_objs = al_objs * 2
                 names = [a["allele"] for a in al_objs[:ploidy]]
                 names += [miss] * (ploidy - len(names))

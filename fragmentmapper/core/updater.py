@@ -425,9 +425,13 @@ def download_asset(
     timeout: float = 30.0,
     expected_sha256: Optional[str] = None,
     release_assets: Optional[list[ReleaseAsset]] = None,
-    require_checksum: bool = False,
+    require_checksum: bool = True,
 ) -> Path:
-    """Download *asset* to *dest_dir* with streaming progress, cancellation, and SHA-256 verification."""
+    """Download *asset* to *dest_dir* with streaming progress, cancellation, and mandatory SHA-256 verification.
+
+    Note: same-host SHA-256 verification detects corrupted or truncated downloads; it does not replace
+    OS-level code signing against compromise of the release host itself.
+    """
     if not asset.download_url.startswith("https://"):
         raise ValueError("Refusing to download update over non-HTTPS URL.")
 

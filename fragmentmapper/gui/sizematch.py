@@ -150,7 +150,7 @@ class SizeMatchEditor(QDialog):
         # --- Left Sidebar: Checkable & Deselectable Sample List ---
         sidebar = QWidget()
         sidebar.setObjectName("SidebarPanel")
-        sidebar.setMinimumWidth(260)
+        sidebar.setMinimumWidth(190)
         sidebar.setMaximumWidth(335)
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(10, 10, 10, 10)
@@ -361,7 +361,7 @@ class SizeMatchEditor(QDialog):
 
         # Right-side Interactive Standard Fragments Table
         frag_panel = QWidget()
-        frag_panel.setMinimumWidth(295)
+        frag_panel.setMinimumWidth(220)
         frag_panel.setMaximumWidth(355)
         fl = QVBoxLayout(frag_panel)
         fl.setContentsMargins(4, 0, 0, 0)

@@ -622,6 +622,31 @@ class CleanFusionStyle(QProxyStyle):
                 painter.drawRoundedRect(box, 3.2, 3.2)
             painter.restore()
             return
+        if element == QStyle.PE_IndicatorBranch:
+            if option.state & QStyle.State_Children:
+                painter.save()
+                painter.setRenderHint(QPainter.Antialiasing, True)
+                cx = option.rect.center().x() + 0.5
+                cy = option.rect.center().y() + 0.5
+                hovered = bool(option.state & QStyle.State_MouseOver)
+                if self._dark:
+                    col = QColor("#ECEEF2") if hovered else QColor("#9BA1B0")
+                else:
+                    col = QColor("#1D1D1F") if hovered else QColor("#6E6E73")
+                pen = QPen(col, 1.55)
+                pen.setCapStyle(Qt.RoundCap)
+                pen.setJoinStyle(Qt.RoundJoin)
+                painter.setPen(pen)
+                if option.state & QStyle.State_Open:
+                    # Downward chevron '▾'
+                    painter.drawLine(QPointF(cx - 3.3, cy - 1.5), QPointF(cx, cy + 2.0))
+                    painter.drawLine(QPointF(cx, cy + 2.0), QPointF(cx + 3.3, cy - 1.5))
+                else:
+                    # Rightward chevron '▸'
+                    painter.drawLine(QPointF(cx - 1.5, cy - 3.3), QPointF(cx + 2.0, cy))
+                    painter.drawLine(QPointF(cx + 2.0, cy), QPointF(cx - 1.5, cy + 3.3))
+                painter.restore()
+            return
         super().drawPrimitive(element, option, painter, widget)
 
 
@@ -760,6 +785,8 @@ QListWidget#SidebarList, QTreeWidget#SidebarTree {
     border: none;
     outline: none;
     padding: 1px;
+    selection-background-color: transparent;
+    show-decoration-selected: 0;
 }
 QListWidget#SidebarList::item, QTreeWidget#SidebarTree::item {
     padding: 4px 6px;
@@ -775,8 +802,11 @@ QListWidget#SidebarList::item:selected, QTreeWidget#SidebarTree::item:selected {
     color: {text};
     font-weight: 600;
 }
-QTreeWidget#SidebarTree::branch {
-    background: transparent;
+QTreeWidget#SidebarTree::branch,
+QTreeWidget#SidebarTree::branch:selected,
+QTreeWidget#SidebarTree::branch:hover,
+QTreeWidget#SidebarTree::branch:selected:!active {
+    background-color: {bg_sidebar};
 }
 QFrame#ArchiveCard, QFrame#SurfaceCard {
     background-color: {bg_card};
@@ -800,7 +830,7 @@ QTabBar::tab {
     color: {text_secondary};
     border: 1px solid {border};
     border-bottom: none;
-    padding: 5px 16px;
+    padding: 5px 12px 5px 14px;
     margin-right: 3px;
     border-top-left-radius: 5px;
     border-top-right-radius: 5px;
@@ -815,6 +845,16 @@ QTabBar::tab:selected {
     color: {text};
     font-weight: 600;
     border-bottom: 1px solid {bg_surface};
+}
+QToolButton#TabCloseButton,
+QToolButton#TabCloseButton:hover,
+QToolButton#TabCloseButton:pressed,
+QToolButton#TabCloseButton:focus {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    padding: 0px;
+    margin: 0px;
 }
 
 /* --- Clean Data Tables --- */

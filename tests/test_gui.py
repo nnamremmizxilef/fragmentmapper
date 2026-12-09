@@ -678,9 +678,10 @@ def test_v030_tabbed_workspace_and_ui_fixes(tmp_path, qapp):
     win._on_tab_close_requested(1)
     assert win.tabs.count() == 2
 
-    # 2. Sample Inspector is a top-level toolbar action and opens as a closable tab
+    # 2. Sample Inspector lives in Samples tab bar & Tools menu (not main toolbar) and opens as a closable tab
     assert hasattr(win, "a_inspector")
-    assert win.a_inspector in win.main_tb.actions()
+    assert win.a_inspector not in win.main_tb.actions()
+    assert hasattr(win, "btn_inspect_raw")
     win.inspect_selected_sample()
     qapp.processEvents()
     assert win.tabs.count() == 3
@@ -806,5 +807,227 @@ def test_v030_tabbed_workspace_and_ui_fixes(tmp_path, qapp):
     win.undo.undo()
     assert win.sm.rows[0]["reviewed"] == 1
     assert "STALE" not in ar.get_call(pid, sid0, "Fsyl_01").flags
+
+    win.close()
+
+
+def test_v031_ux_improvements(tmp_path, qapp):
+    """Verify v0.3.1 UX improvements:
+    1) Opening any tool tab NEVER expands MainWindow size;
+    2) Custom accent-colored '×' tab close button sits slightly left on transparent theme bg (no red);
+    3) Projects in the Projects organizer expand to show samples directly;
+    4) Project-aware Sample Inspector lives in natural places and supports switching samples in place.
+    """
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QTabBar, QTreeWidgetItem
+    from fragmentmapper.gui.main_window import ProjectTreeWidget, ToolTabPage, _AccentCloseButton
+    from fragmentmapper.gui.theme import active_theme_tokens
+
+    ar = Archive(str(tmp_path / "v031_ux.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+
+    win = MainWindow(ar)
+    win._apply_preferences(
+        UiPreferences(theme="Slate Dark", accent="Ocean Blue", tool_open_mode="Tabs in Main Window"),
+        save=False,
+        retheme_app=True,
+    )
+    win.open_project(pid)
+    win.show()
+    win.resize(1200, 660)
+    qapp.processEvents()
+    expected_size = win.size()
+    initial_min_hint = win.minimumSizeHint()
+    assert expected_size == QSize(1200, 660)
+
+    # 1. Opening ALL 6 embedded tools must NEVER cause MainWindow to expand or grow minimumSizeHint
+    for opener in (
+        lambda: win.inspect_selected_sample(project_id=pid),
+        lambda: win.plot_selected(),
+        lambda: win.size_match(),
+        lambda: win.library(0),
+        lambda: win.archive_browser(),
+        lambda: win.open_export_studio(0),
+    ):
+        opener()
+        qapp.processEvents()
+        assert win.size() == expected_size, f"Window expanded from {expected_size} to {win.size()}"
+        assert win.minimumSizeHint().width() <= initial_min_hint.width()
+        assert win.minimumSizeHint().height() <= initial_min_hint.height()
+
+    # Switching across every tab must also keep exact window size
+    for i in range(win.tabs.count()):
+        win.tabs.setCurrentIndex(i)
+        qapp.processEvents()
+        assert win.size() == expected_size
+
+    # 2. Custom accent-colored '×' tab close buttons (shifted slightly left, transparent bg, zero red)
+    assert win.tabs.tabsClosable() is False
+    tbar = win.tabs.tabBar()
+    assert tbar.tabButton(0, QTabBar.RightSide) is None
+    assert tbar.tabButton(1, QTabBar.RightSide) is None
+
+    close_btn = tbar.tabButton(2, QTabBar.RightSide)
+    assert isinstance(close_btn, _AccentCloseButton)
+    assert close_btn.objectName() == "TabCloseButton"
+    assert tbar.tabButton(2, QTabBar.LeftSide) is None
+
+    # Render button directly onto transparent QImage to verify transparent bg & left-shifted accent '×'
+    img = QImage(close_btn.size(), QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    close_btn.render(img)
+    # Corners must be 100% transparent (no red box / opaque background)
+    assert img.pixelColor(0, 0).alpha() == 0
+    assert img.pixelColor(img.width() - 1, 0).alpha() == 0
+    assert img.pixelColor(img.width() - 1, img.height() - 1).alpha() == 0
+    # Painted pixels must sit left-of-center (cx ~ 7.5 in 22px width) and match accent color hue
+    xs = [
+        x
+        for y in range(img.height())
+        for x in range(img.width())
+        if img.pixelColor(x, y).alpha() > 40
+    ]
+    assert xs, "Expected visible '×' glyph pixels"
+    assert (sum(xs) / len(xs)) < (img.width() * 0.45), "Expected '×' to sit further left inside tab button"
+    tok = active_theme_tokens()
+    acc_col = QColor(str(tok["accent"]))
+    # Find the highest-alpha pixel and confirm it matches Ocean Blue accent (blue > red, definitely not red!)
+    opaque_cols = [
+        img.pixelColor(x, y)
+        for y in range(img.height())
+        for x in range(img.width())
+        if img.pixelColor(x, y).alpha() > 200
+    ]
+    assert opaque_cols
+    assert any(c.blue() > c.red() and abs(c.blue() - acc_col.blue()) < 45 for c in opaque_cols)
+
+    # Clicking the custom close button closes its tab cleanly
+    n_before_close = win.tabs.count()
+    last_idx = win.tabs.count() - 1
+    last_close_btn = tbar.tabButton(last_idx, QTabBar.RightSide)
+    assert isinstance(last_close_btn, _AccentCloseButton)
+    last_close_btn.click()
+    qapp.processEvents()
+    assert win.tabs.count() == n_before_close - 1
+
+    # 3. Expandable projects showing samples directly in Projects organizer
+    proj_it = None
+    for i in range(win.proj_tree.topLevelItemCount()):
+        it = win.proj_tree.topLevelItem(i)
+        if it.data(0, ProjectTreeWidget.ROLE_KIND) == "project" and int(it.data(0, ProjectTreeWidget.ROLE_ID)) == pid:
+            proj_it = it
+            break
+    assert proj_it is not None
+    assert proj_it.childIndicatorPolicy() == QTreeWidgetItem.ShowIndicator
+
+    proj_it.setExpanded(True)
+    qapp.processEvents()
+    assert proj_it.childCount() == 8
+    first_sample_it = proj_it.child(0)
+    third_sample_it = proj_it.child(2)
+    assert first_sample_it.data(0, ProjectTreeWidget.ROLE_KIND) == "sample"
+    assert int(first_sample_it.data(0, ProjectTreeWidget.ROLE_PID)) == pid
+    assert not bool(first_sample_it.flags() & Qt.ItemIsDragEnabled)
+    assert not first_sample_it.icon(0).isNull()
+
+    # Clicking a sample in the expanded Projects sidebar selects it in the Samples table
+    third_sid = int(third_sample_it.data(0, ProjectTreeWidget.ROLE_ID))
+    win._on_project_tree_clicked(third_sample_it)
+    qapp.processEvents()
+    sel_rows = win._selected_sample_rows()
+    assert len(sel_rows) == 1 and int(sel_rows[0]["sample_id"]) == third_sid
+
+    # Expansion state survives refresh_projects() and _persist_project_tree_structure() ignores sample children
+    win.refresh_projects()
+    qapp.processEvents()
+    proj_it2 = win.proj_tree.topLevelItem(0)
+    assert proj_it2.isExpanded()
+    assert proj_it2.childCount() == 8
+    win._persist_project_tree_structure("No-op reorder check")
+    assert len(ar.projects()) == 1
+
+    # Filtering by a sample name expands the project and shows matching sample(s)
+    target_name = str(win.sm.rows[3]["sample_name"])
+    win.proj_filter.setText(target_name)
+    qapp.processEvents()
+    assert win.proj_tree.topLevelItemCount() == 1
+    filt_proj = win.proj_tree.topLevelItem(0)
+    assert filt_proj.isExpanded()
+    assert filt_proj.childCount() >= 1
+    assert any(target_name in filt_proj.child(k).text(0) for k in range(filt_proj.childCount()))
+    win.proj_filter.clear()
+    qapp.processEvents()
+
+    # 4. Project-aware Sample Inspector placement, sample switching, persistent tag filter, and single-instance reuse
+    assert win.a_inspector not in win.main_tb.actions()
+    assert hasattr(win, "btn_inspect_raw")
+    win.inspect_selected_sample(project_id=pid)
+    qapp.processEvents()
+    insp_page = win.tabs.currentWidget()
+    assert isinstance(insp_page, ToolTabPage)
+    insp = insp_page.tool_widget
+    assert isinstance(insp, SampleInspectorDialog)
+    assert insp.sample_sidebar.isVisible()
+    assert insp.sample_list.count() == 8
+    assert insp.close_bar.isHidden()
+
+    # Step and switch between samples directly inside Sample Inspector
+    sid_a = int(win.sm.rows[0]["sample_id"])
+    sid_b = int(win.sm.rows[4]["sample_id"])
+    insp.select_sample(sid_a)
+    qapp.processEvents()
+    assert insp.sid == sid_a
+    assert "Pass" in insp.lbl_status_badge.text()
+    assert insp.tag_table.rowCount() > 0
+    assert insp.raw_traces is not None
+    assert len(insp.ept_plots) == 4
+
+    # Persistent tag filter survives sample switch
+    insp.tag_filter.setText("Tmpr")
+    qapp.processEvents()
+    assert insp.tag_table.rowCount() >= 1
+    insp.select_sample(sid_b)
+    qapp.processEvents()
+    assert insp.sid == sid_b
+    assert insp.sample_row["id"] == sid_b
+    assert insp.tag_filter.text() == "Tmpr"
+    assert insp.tag_table.rowCount() >= 1
+
+    insp.step_sample(1)
+    qapp.processEvents()
+    assert insp.sid == int(win.sm.rows[5]["sample_id"])
+
+    # Re-invoking Sample Inspector for another sample reuses the existing tab (no duplicate!)
+    tabs_before_reuse = win.tabs.count()
+    sid_c = int(win.sm.rows[1]["sample_id"])
+    win.inspect_selected_sample(sample_id=sid_c)
+    qapp.processEvents()
+    assert win.tabs.count() == tabs_before_reuse
+    assert insp.sid == sid_c
+
+    # Clicking a sample in the sidebar while Sample Inspector is active syncs the inspector live!
+    proj_it3 = win.proj_tree.topLevelItem(0)
+    samp_it6 = proj_it3.child(6)
+    sid_6 = int(samp_it6.data(0, ProjectTreeWidget.ROLE_ID))
+    win._on_project_tree_clicked(samp_it6)
+    qapp.processEvents()
+    assert insp.sid == sid_6
+
+    # 5. Export Studio draft vs. publication-ready controls & live readiness banner
+    win.open_export_studio(0)
+    qapp.processEvents()
+    es_page = win.tabs.currentWidget()
+    es = es_page.tool_widget
+    assert es.chk_exclude_stale.isChecked() is True
+    assert es.chk_reviewed_only.isChecked() is False
+    assert "Draft" in es.lbl_export_readiness.text()
+    # Mark the active sample reviewed and toggle Reviewed samples only -> Publication-ready
+    ar.update_project_sample(pid, sid_6, reviewed=1)
+    es.all_rows = [dict(r) for r in ar.project_samples(pid)]
+    es.chk_reviewed_only.setChecked(True)
+    qapp.processEvents()
+    assert "Publication-ready" in es.lbl_export_readiness.text()
 
     win.close()

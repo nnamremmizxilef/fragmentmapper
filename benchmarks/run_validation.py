@@ -1,47 +1,14 @@
 #!/usr/bin/env python3
-"""Reproducible external validation & performance benchmarking suite for FragmentMapper v0.3.0.
+"""Reproducible external validation & performance benchmarking suite for FragmentMapper v0.4.0.
 
-Evaluates FragmentMapper end-to-end across 4,782 publicly archived capillary-electrophoresis
-(.fsa) traces from 6 datasets (5 independent research groups), plus 8 encrypted ABIF v3.00
-.hid robustness checks, downloaded into ``validation_data/`` via
-``benchmarks/download_datasets.py`` (verified by ``benchmarks/dataset_manifest.sha256``).
-
-Validation pillars measured directly from raw trace files:
-  1. Multi-study ABIF parsing, EPT telemetry coverage, legacy Model 310 MTRX deconvolution,
-     and automated internal size-standard calibration pass rates (n = 4,782 .fsa).
-  1B. Independent 50-trace stratified ladder peak-identity ground-truth validation
-     (sensitivity, precision, non-ladder specificity, F1, exact full-ladder recovery, and
-     failed-injection rejection on ``benchmarks/annotated_ladders_50.json``).
-  2. Internal size-standard calibration precision (interior leave-one-out |Δbp| residuals
-     comparing local_southern, cubic_spline, poly3, and poly2 across all calibrated traces).
-  3. Cross-plate & technical replicate reproducibility (sizing SD in bp & call repeatability)
-     across 25 cross-plate pig anchors, 6 multi-instrument pooledpeaks replicate pairs
-     (2012 Model 3730 & 2022 SeqStudio, evaluated at 0.8 bp and 1.0 bp cutoffs), and
-     Bursera simaruba AFLP technical replicate pairs.
-  4. Empirical diploid microsatellite allele & genotype concordance against published
-     reference genotype tables, with 95% Wilson CIs, per-sample/per-locus audit CSVs,
-     shipped ``Microsatellite Default`` vs. tuned threshold vs. ``rolling_min`` ablations:
-       - Banayo et al. (2023) Philippine Pigs: 196 individuals x 20 ISAG-FAO SSRs under
-         strictly leak-free 5-fold CV (training-fold-only allele catalogues & search bounds)
-       - SW Florida Loggerhead Sea Turtles (2016): 37 individuals x 7 tetranucleotide SSRs
-         (developmental evaluation; nominal + unsupervised Run Mobility Offset)
-  5. Preliminary/experimental dominant AFLP binary (0/1) scoring on Bursera simaruba
-     (Poelchau & Hamrick 2012) plus pooled multi-allele software-to-software frequency
-     agreement on Schistosoma haematobium (Kuesters et al. 2025).
-  6. Computational throughput, peak RSS memory (scoring all 1,518 Banayo traces), real
-     .fsa disk-read + SHA-1 indexing into SQLite, and synthetic 1k-100k SQLite archive
-     query scalability.
-
-Outputs:
-  - benchmarks/results/validation_summary.json
-  - benchmarks/results/VALIDATION_REPORT.md
-  - benchmarks/results/pigs_cv_calls.csv
-  - benchmarks/results/turtles_calls.csv
-  - benchmarks/results/per_locus_summary.csv
-  - docs/images/09_validation_benchmarks.png
+Follows benchmarks/PROTOCOL.md (frozen prior to execution; Git commit & protocol SHA-256
+logged in validation_summary.json). Evaluates FragmentMapper across 4,782 publicly archived
+.fsa traces from 6 datasets (5 independent research groups), plus 8 encrypted ABIF v3.00 .hid
+robustness checks, verified via benchmarks/dataset_manifest.sha256.
 """
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import math
@@ -66,11 +33,21 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from benchmarks.stats_utils import (
+    cluster_bootstrap_ci,
+    git_and_protocol_provenance,
+    global_individual_folds,
+    mcnemar_test,
+    paired_cluster_bootstrap_diff_ci,
+    plate_grouped_folds,
+)
 from fragmentmapper import __version__
 from fragmentmapper.core.abif import ABIFError, AbifFile
 from fragmentmapper.core.analysis import (
     AnalysisMethod,
+    SampleAnalysis,
     analyse_traces,
+    apply_project_1bp_rescue,
     call_marker,
     estimate_marker_offset,
 )
@@ -87,7 +64,6 @@ from fragmentmapper.core.sizing import (
 DATA_ROOT = ROOT / "validation_data"
 RESULTS_DIR = ROOT / "benchmarks" / "results"
 FIG_PATH = ROOT / "docs" / "images" / "09_validation_benchmarks.png"
-GT50_PATH = ROOT / "benchmarks" / "annotated_ladders_50.json"
 
 
 # ------------------------------------------------------------------ helpers
@@ -228,183 +204,6 @@ def _classify_discordance(
     return "Other Peak / Multi-Peak Ambiguity"
 
 
-def evaluate_gt50_predictions(
-    gt50_data: dict,
-    pred_map: Dict[str, Tuple[Sequence[float], Sequence[float]]],
-    scan_tol: float = 4.0,
-) -> dict:
-    """Evaluate predicted (scans, sizes) against independent 50-trace ladder ground truth.
-
-    Computes exact fragment-identity sensitivity (recall), precision, F1, non-ladder
-    candidate specificity, full-ladder exact trace match rate, and failed-injection
-    rejection rate.
-    """
-    total_gt_peaks = 0
-    total_pred_peaks = 0
-    total_non_ladder = 0
-    exact_tp = 0
-    peak_tp = 0
-    wrong_label_fp = 0
-    spurious_fp = 0
-
-    n_valid_traces = 0
-    n_valid_full_exact = 0
-    n_valid_calibrated = 0
-    n_failed_traces = 0
-    n_failed_rejected = 0
-
-    per_study: Dict[str, Counter] = defaultdict(Counter)
-
-    for tr in gt50_data["traces"]:
-        tid = tr["id"]
-        study = tr["study"]
-        gt_sc = [float(x) for x in tr["gt_scans"]]
-        gt_sz = [float(x) for x in tr["gt_sizes"]]
-        n_gt = len(gt_sc)
-        n_nl = int(tr.get("n_non_ladder_candidates", 0))
-        p_sc_raw, p_sz_raw = pred_map.get(tid, ([], []))
-        p_sc = [float(x) for x in p_sc_raw]
-        p_sz = [float(x) for x in p_sz_raw]
-        n_p = min(len(p_sc), len(p_sz))
-        p_sc, p_sz = p_sc[:n_p], p_sz[:n_p]
-
-        total_gt_peaks += n_gt
-        total_pred_peaks += n_p
-        total_non_ladder += n_nl
-
-        if n_gt == 0:
-            n_failed_traces += 1
-            if n_p == 0:
-                n_failed_rejected += 1
-            else:
-                spurious_fp += n_p
-            continue
-
-        n_valid_traces += 1
-        if n_p >= 6:
-            n_valid_calibrated += 1
-
-        used_gt = set()
-        t_exact_tp = 0
-        t_wrong_lbl = 0
-        t_spurious = 0
-        for ps, pz in zip(p_sc, p_sz):
-            best_j = None
-            best_d = scan_tol + 1.0
-            for j, gs in enumerate(gt_sc):
-                if j in used_gt:
-                    continue
-                d = abs(ps - gs)
-                if d <= scan_tol and d < best_d:
-                    best_d = d
-                    best_j = j
-            if best_j is not None:
-                used_gt.add(best_j)
-                peak_tp += 1
-                if abs(pz - gt_sz[best_j]) <= 0.5:
-                    t_exact_tp += 1
-                    exact_tp += 1
-                else:
-                    t_wrong_lbl += 1
-                    wrong_label_fp += 1
-            else:
-                t_spurious += 1
-                spurious_fp += 1
-
-        if t_exact_tp == n_gt and t_wrong_lbl == 0 and t_spurious == 0:
-            n_valid_full_exact += 1
-
-        per_study[study]["n_traces"] += 1
-        per_study[study]["gt_peaks"] += n_gt
-        per_study[study]["pred_peaks"] += n_p
-        per_study[study]["exact_tp"] += t_exact_tp
-        per_study[study]["wrong_label_fp"] += t_wrong_lbl
-        per_study[study]["spurious_fp"] += t_spurious
-        per_study[study]["non_ladder"] += n_nl
-        per_study[study]["full_exact"] += int(t_exact_tp == n_gt and t_wrong_lbl == 0 and t_spurious == 0)
-
-    sens = _pct(exact_tp, total_gt_peaks)
-    prec = _pct(exact_tp, total_pred_peaks)
-    f1 = round(200.0 * exact_tp / max(total_gt_peaks + total_pred_peaks, 1), 2)
-    tn_nl = max(0, total_non_ladder - spurious_fp)
-    spec_nl = _pct(tn_nl, tn_nl + spurious_fp)
-    sens_ci = _wilson_ci(exact_tp, total_gt_peaks)
-    prec_ci = _wilson_ci(exact_tp, total_pred_peaks)
-    spec_ci = _wilson_ci(tn_nl, tn_nl + spurious_fp)
-
-    per_study_out = {}
-    for st, c in sorted(per_study.items()):
-        tn_s = max(0, c["non_ladder"] - c["spurious_fp"])
-        per_study_out[st] = {
-            "n_valid_traces": c["n_traces"],
-            "full_exact_traces": c["full_exact"],
-            "gt_peaks": c["gt_peaks"],
-            "exact_tp": c["exact_tp"],
-            "wrong_label_fp": c["wrong_label_fp"],
-            "spurious_fp": c["spurious_fp"],
-            "sensitivity_pct": _pct(c["exact_tp"], c["gt_peaks"]),
-            "precision_pct": _pct(c["exact_tp"], c["pred_peaks"]),
-            "specificity_pct": _pct(tn_s, tn_s + c["spurious_fp"]),
-        }
-
-    return {
-        "n_traces_total": len(gt50_data["traces"]),
-        "n_valid_traces": n_valid_traces,
-        "n_valid_calibrated": n_valid_calibrated,
-        "n_valid_full_exact_traces": n_valid_full_exact,
-        "full_exact_trace_pct": _pct(n_valid_full_exact, n_valid_traces),
-        "n_failed_injection_traces": n_failed_traces,
-        "n_failed_injection_rejected": n_failed_rejected,
-        "total_gt_peaks": total_gt_peaks,
-        "total_pred_peaks": total_pred_peaks,
-        "total_non_ladder_candidates": total_non_ladder,
-        "exact_tp": exact_tp,
-        "peak_tp": peak_tp,
-        "wrong_label_fp": wrong_label_fp,
-        "spurious_fp": spurious_fp,
-        "exact_sensitivity_pct": sens,
-        "exact_sensitivity_ci95": list(sens_ci),
-        "exact_precision_pct": prec,
-        "exact_precision_ci95": list(prec_ci),
-        "exact_f1_pct": f1,
-        "non_ladder_specificity_pct": spec_nl,
-        "non_ladder_specificity_ci95": list(spec_ci),
-        "per_study": per_study_out,
-    }
-
-
-def benchmark_independent_ladder_50() -> dict:
-    """Evaluate FragmentMapper ladder peak identity on benchmarks/annotated_ladders_50.json."""
-    print("\n=== Pillar 1B: Independent 50-Trace Ladder Peak-Identity Ground-Truth Validation ===")
-    gt50 = json.loads(GT50_PATH.read_text(encoding="utf-8"))
-    pred_map: Dict[str, Tuple[List[float], List[float]]] = {}
-    for tr in gt50["traces"]:
-        fp = DATA_ROOT / tr["rel_path"]
-        std_sizes = BUILTIN_SIZE_STANDARDS[tr["size_standard"]]
-        af = AbifFile(str(fp))
-        traces = af.traces()
-        ch0 = min(int(tr["ladder_channel_1based"]) - 1, traces.shape[0] - 1)
-        sr = size_sample(traces, ch0, std_sizes, method="local_southern", min_height=50.0)
-        if sr.ok and sr.sq >= 0.75:
-            pred_map[tr["id"]] = ([float(x) for x in sr.ladder_scans], [float(x) for x in sr.ladder_sizes])
-        else:
-            pred_map[tr["id"]] = ([], [])
-
-    res = evaluate_gt50_predictions(gt50, pred_map)
-    print(
-        f"  50-Trace Ladder Identity (n={res['total_gt_peaks']} GT peaks across {res['n_valid_traces']} valid + "
-        f"{res['n_failed_injection_traces']} failed injection):"
-    )
-    print(
-        f"    Exact Sensitivity={res['exact_sensitivity_pct']:.2f}% (95% CI {res['exact_sensitivity_ci95'][0]:.2f}–{res['exact_sensitivity_ci95'][1]:.2f}%) | "
-        f"Precision={res['exact_precision_pct']:.2f}% | F1={res['exact_f1_pct']:.2f}% | "
-        f"Non-ladder Specificity={res['non_ladder_specificity_pct']:.2f}% | "
-        f"Full-ladder exact={res['n_valid_full_exact_traces']}/{res['n_valid_traces']} | "
-        f"Failed-injection rejected={res['n_failed_injection_rejected']}/{res['n_failed_injection_traces']}"
-    )
-    return res
-
-
 # ------------------------------------------------ Pillar 1 & 2: Calibration + LOO
 def benchmark_calibration_and_loo() -> dict:
     """Run parsing, EPT coverage, auto-calibration, and LOO precision across all 4,782 .fsa traces."""
@@ -421,7 +220,7 @@ def benchmark_calibration_and_loo() -> dict:
         },
         {
             "slug": "florida_turtles_2013_2015",
-            "label": "SW Florida Loggerhead Sea Turtles 2013–2015 (SSRs)",
+            "label": "Lasala et al. (2018) — Loggerhead Turtles 2013–2015",
             "doi": "10.5061/dryad.q2kf0",
             "folder": DATA_ROOT / "florida_turtles_2013_2015" / "extracted",
             "std_channel": 4,
@@ -430,7 +229,7 @@ def benchmark_calibration_and_loo() -> dict:
         },
         {
             "slug": "florida_turtles_2016_repeats",
-            "label": "Loggerhead Sea Turtles 2016 Repeat Nests (SSRs)",
+            "label": "Lasala et al. (2020) — Loggerhead Turtles 2016 Repeats",
             "doi": "10.5061/dryad.t38b3k2",
             "folder": DATA_ROOT / "florida_turtles_2016_repeats" / "extracted",
             "std_channel": 4,
@@ -439,7 +238,7 @@ def benchmark_calibration_and_loo() -> dict:
         },
         {
             "slug": "plukenetia_aflp",
-            "label": "Plukenetia volubilis AFLP Genotyping Errors",
+            "label": "Vašek et al. (2017) — Plukenetia volubilis AFLP",
             "doi": "10.5061/dryad.j702j",
             "folder": DATA_ROOT / "plukenetia_aflp" / "extracted",
             "std_channel": 4,
@@ -697,44 +496,129 @@ def _robust_linear_fit(xs: Sequence[float], ys: Sequence[float]) -> Tuple[float,
     return slope, intercept
 
 
-def _summarize_cv_counter(c: Counter) -> dict:
-    gt_ci = _wilson_ci(c["gt_exact"], c["n_gt"])
-    al_ci = _wilson_ci(c["al_match"], c["n_al"])
-    pg_gt_ci = _wilson_ci(c["pass_exact"], c["pass_gt"])
-    pg_al_ci = _wilson_ci(c["pass_al_match"], c["pass_al"])
-    in_gt_ci = _wilson_ci(c["in_cat_exact"], c["in_cat_gt"])
+def _summarize_cv_records(
+    records: List[dict],
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict:
+    """Summarize per-(individual, marker) evaluation records with clustered individual-bootstrap 95% CIs."""
+    n_gt = len(records)
+    gt_exact = sum(int(r["exact"]) for r in records)
+    n_al = 2 * n_gt
+    al_match = sum(int(r["al_hits"]) for r in records)
+    offbin_n = sum(int(r["has_ob"]) for r in records)
+    nocall_n = sum(1 for r in records if int(r["n_called"]) == 0)
+    novel_n = sum(int(r["has_novel"]) for r in records)
+    novel_flagged = sum(int(r["novel_flagged"]) for r in records)
+    in_cat = [r for r in records if not r["has_novel"]]
+    pass_recs = [r for r in records if float(r["gq"]) >= 0.75]
+    flag_recs = [r for r in records if float(r["gq"]) < 0.75]
+
+    def _cluster_map(sub_recs: List[dict], key: str, denom_per_rec: int = 1) -> Dict[str, Tuple[int, int]]:
+        cm: Dict[str, List[int]] = {}
+        for r in sub_recs:
+            ind = str(r["ind"])
+            cur = cm.get(ind)
+            if cur is None:
+                cm[ind] = [int(r[key]), denom_per_rec]
+            else:
+                cur[0] += int(r[key])
+                cur[1] += denom_per_rec
+        return {k: (v[0], v[1]) for k, v in cm.items()}
+
+    gt_ci = cluster_bootstrap_ci(_cluster_map(records, "exact", 1), n_boot=n_boot, seed=seed)
+    al_ci = cluster_bootstrap_ci(_cluster_map(records, "al_hits", 2), n_boot=n_boot, seed=seed)
+    in_gt_ci = cluster_bootstrap_ci(_cluster_map(in_cat, "exact", 1), n_boot=n_boot, seed=seed)
+    pg_gt_ci = cluster_bootstrap_ci(_cluster_map(pass_recs, "exact", 1), n_boot=n_boot, seed=seed)
+    pg_al_ci = cluster_bootstrap_ci(_cluster_map(pass_recs, "al_hits", 2), n_boot=n_boot, seed=seed)
+
     return {
-        "n_genotypes": c["n_gt"],
-        "genotype_concordance_pct": _pct(c["gt_exact"], c["n_gt"]),
+        "n_individuals": len({str(r["ind"]) for r in records}),
+        "n_genotypes": n_gt,
+        "genotype_concordance_pct": _pct(gt_exact, n_gt),
         "genotype_ci95": list(gt_ci),
-        "allele_concordance_pct": _pct(c["al_match"], c["n_al"]),
+        "ci_method": "cluster_bootstrap_individuals_B2000",
+        "allele_concordance_pct": _pct(al_match, n_al),
         "allele_ci95": list(al_ci),
-        "offbin_n": c["offbin_n"],
-        "offbin_pct": _pct(c["offbin_n"], c["n_gt"]),
-        "novel_allele_n": c["novel_gt"],
-        "novel_allele_flagged_ob_or_lowgq_n": c["novel_flagged"],
-        "novel_allele_flagged_pct": _pct(c["novel_flagged"], c["novel_gt"]),
-        "in_catalogue_n": c["in_cat_gt"],
-        "in_catalogue_genotype_concordance_pct": _pct(c["in_cat_exact"], c["in_cat_gt"]),
+        "nocall_or_failed_n": nocall_n,
+        "nocall_or_failed_pct": _pct(nocall_n, n_gt),
+        "offbin_n": offbin_n,
+        "offbin_pct": _pct(offbin_n, n_gt),
+        "novel_allele_n": novel_n,
+        "novel_allele_flagged_ob_or_lowgq_n": novel_flagged,
+        "novel_allele_flagged_pct": _pct(novel_flagged, novel_n),
+        "in_catalogue_n": len(in_cat),
+        "in_catalogue_genotype_concordance_pct": _pct(sum(int(r["exact"]) for r in in_cat), len(in_cat)),
         "in_catalogue_genotype_ci95": list(in_gt_ci),
-        "in_catalogue_allele_concordance_pct": _pct(c["in_cat_al_match"], c["in_cat_al"]),
-        "pass_gate_n": c["pass_gt"],
-        "pass_gate_pct": _pct(c["pass_gt"], c["n_gt"]),
-        "pass_gate_genotype_concordance_pct": _pct(c["pass_exact"], c["pass_gt"]),
+        "in_catalogue_allele_concordance_pct": _pct(sum(int(r["al_hits"]) for r in in_cat), 2 * len(in_cat)),
+        "pass_gate_n": len(pass_recs),
+        "pass_gate_pct": _pct(len(pass_recs), n_gt),
+        "pass_gate_genotype_concordance_pct": _pct(sum(int(r["exact"]) for r in pass_recs), len(pass_recs)),
         "pass_gate_genotype_ci95": list(pg_gt_ci),
-        "pass_gate_allele_concordance_pct": _pct(c["pass_al_match"], c["pass_al"]),
+        "pass_gate_allele_concordance_pct": _pct(sum(int(r["al_hits"]) for r in pass_recs), 2 * len(pass_recs)),
         "pass_gate_allele_ci95": list(pg_al_ci),
-        "flagged_n": c["flag_gt"],
-        "flagged_pct": _pct(c["flag_gt"], c["n_gt"]),
-        "flagged_genotype_concordance_pct": _pct(c["flag_exact"], c["flag_gt"]),
-        "flagged_allele_concordance_pct": _pct(c["flag_al_match"], c["flag_al"]),
+        "flagged_n": len(flag_recs),
+        "flagged_pct": _pct(len(flag_recs), n_gt),
+        "flagged_genotype_concordance_pct": _pct(sum(int(r["exact"]) for r in flag_recs), len(flag_recs)),
+        "flagged_allele_concordance_pct": _pct(sum(int(r["al_hits"]) for r in flag_recs), 2 * len(flag_recs)),
+    }
+
+
+def _make_pig_method(baseline: str, min_rfu: float, project_1bp_rescue: bool = False) -> AnalysisMethod:
+    return AnalysisMethod(
+        name=f"Pig_{baseline}_{int(min_rfu)}RFU{'_1bp' if project_1bp_rescue else ''}",
+        calling_mode="enhanced",
+        crosstalk_mode="enhanced",
+        baseline_method=baseline,
+        min_height={d: float(min_rfu) for d in ("blue", "green", "yellow", "red", "orange", "purple")},
+        min_het_ratio=0.25,
+        ploidy=2,
+        plus_a_filter=True,
+        short_allele_dominance=True,
+        project_1bp_rescue=project_1bp_rescue,
+    )
+
+
+def _records_to_cluster_hits(records: List[dict]) -> Dict[str, Tuple[int, int]]:
+    cm: Dict[str, List[int]] = {}
+    for r in records:
+        ind = str(r["ind"])
+        cur = cm.get(ind)
+        if cur is None:
+            cm[ind] = [int(r["exact"]), 1]
+        else:
+            cur[0] += int(r["exact"])
+            cur[1] += 1
+    return {k: (v[0], v[1]) for k, v in cm.items()}
+
+
+def _compare_paired_record_sets(recs_a: List[dict], recs_b: List[dict], label_a: str, label_b: str) -> dict:
+    map_a = {(r["ind"], r["marker"]): int(r["exact"]) for r in recs_a}
+    map_b = {(r["ind"], r["marker"]): int(r["exact"]) for r in recs_b}
+    common = sorted(set(map_a.keys()) & set(map_b.keys()))
+    hits_a = [map_a[k] for k in common]
+    hits_b = [map_b[k] for k in common]
+    mc = mcnemar_test(hits_a, hits_b)
+    diff_pt, diff_lo, diff_hi = paired_cluster_bootstrap_diff_ci(
+        _records_to_cluster_hits(recs_a), _records_to_cluster_hits(recs_b)
+    )
+    return {
+        "comparison": f"{label_a} vs {label_b}",
+        "label_a": label_a,
+        "label_b": label_b,
+        "gt_a_pct": round(100.0 * sum(hits_a) / max(len(hits_a), 1), 2),
+        "gt_b_pct": round(100.0 * sum(hits_b) / max(len(hits_b), 1), 2),
+        "diff_pct": diff_pt,
+        "diff_ci95_cluster_bootstrap": [diff_lo, diff_hi],
+        **mc,
     }
 
 
 # -------------------------------------------- Pillar 3A & 4A: Banayo 2023 Pigs
 def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
-    """Leak-free diploid SSR concordance (196 pigs x 20 markers) + 25 cross-plate anchors + throughput."""
-    print("\n=== Pillar 3A, 4A & 6A: Banayo et al. (2023) Philippine Pigs (20 SSRs, Leak-Free 5-Fold CV) ===")
+    """Developmental nested & grouped 5-fold CV (196 pigs x 20 markers) + plate transfer + anchors + throughput."""
+    print("\n=== Pillar 3A, 4A & 6A: Banayo et al. (2023) Philippine Pigs (Nested & Grouped 5-Fold CV) ===")
     ds_dir = DATA_ROOT / "banayo2023_pigs"
     txt_path = ds_dir / "DRYAD_DATASET_A.txt"
     fsa_root = ds_dir / "extracted" / "Microsatellite raw data .fsa Banayo 2023"
@@ -748,7 +632,6 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
             marker_cols[m] = (i, i + 1)
 
     truth: Dict[str, Dict[str, Tuple[str, str]]] = {}
-    marker_alleles_full: Dict[str, set] = defaultdict(set)
     for ln in lines[1:]:
         parts = ln.split("\t")
         if len(parts) < 4 or not parts[0].strip():
@@ -764,8 +647,6 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
             a2 = parts[ib].strip() if ib < len(parts) else ""
             if a1 and a2 and a1.isdigit() and a2.isdigit():
                 row_gt[m] = (a1, a2)
-                marker_alleles_full[m].add(int(a1))
-                marker_alleles_full[m].add(int(a2))
         if row_gt:
             truth[ind] = row_gt
 
@@ -778,312 +659,450 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
         "G6": [("IGF1", "blue"), ("Sw240", "green"), ("Sw2406", "yellow")],
         "G7": [("S0226", "blue"), ("Sw72", "green"), ("S0090", "yellow")],
     }
-
-    # Nominal integer panels (used strictly for Tier 1 / Tier 2 uncalibrated nominal benchmarks)
-    nom_panels: Dict[str, Panel] = {}
-    for g, mlist in groups.items():
-        mk_objs = []
-        for mk, dye in mlist:
-            als = sorted(marker_alleles_full[mk])
-            lo, hi = min(als) - 8.0, max(als) + 8.0
-            bins = [Bin(str(a), float(a), 0.55, 0.55) for a in als]
-            mk_objs.append(Marker(mk, dye, lo, hi, repeat=2, bins=bins))
-        nom_panels[g] = Panel(f"Banayo_{g}", "ISAG-FAO-20", markers=mk_objs)
-
-    # Three transparent method configurations:
-    # 1. Shipped Microsatellite Default (50 RFU, peak_preserving)
-    meth_default = AnalysisMethod()
-    # 2. Study-matched 120 RFU (peak_preserving; identical RFU threshold to Fragman in peer comparison)
-    meth_120_pp = AnalysisMethod(
-        name="Microsatellite_120RFU_PeakPreserving",
-        calling_mode="enhanced",
-        crosstalk_mode="enhanced",
-        baseline_method="peak_preserving",
-        min_height={d: 120.0 for d in ("blue", "green", "yellow", "red", "orange", "purple")},
-        min_het_ratio=0.25,
-        ploidy=2,
-        plus_a_filter=True,
-        short_allele_dominance=True,
-        project_1bp_rescue=False,
-    )
-    # 3. Baseline ablation: 120 RFU with legacy rolling_min baseline
-    meth_120_rm = AnalysisMethod(
-        name="Microsatellite_120RFU_RollingMin",
-        calling_mode="enhanced",
-        crosstalk_mode="enhanced",
-        baseline_method="rolling_min",
-        min_height={d: 120.0 for d in ("blue", "green", "yellow", "red", "orange", "purple")},
-        min_het_ratio=0.25,
-        ploidy=2,
-        plus_a_filter=True,
-        short_allele_dominance=True,
-        project_1bp_rescue=False,
-    )
     std400 = BUILTIN_SIZE_STANDARDS["Standard_400HD_Red"]
 
+    # Global individual-to-fold assignment shared across ALL 7 multiplex groups and Fragman peer comparison
+    global_fold_of = global_individual_folds(truth.keys(), k=5, seed=42)
+
+    # 1. Measure primary end-to-end throughput cleanly on all 1,518 Banayo traces (including 25 anchors)
+    meth_throughput = _make_pig_method("peak_preserving", 120.0, project_1bp_rescue=False)
     t_all_start = time.perf_counter()
     n_total_traces_scored = 0
     n_total_calls_scored = 0
 
-    tier1_stats = Counter()
-    tier2_stats = Counter()
-    cv_120_pp = Counter()
-    cv_default_50 = Counter()
-    cv_120_rm = Counter()
-    discordance_modes = Counter()
-    per_marker_cv: Dict[str, dict] = {}
-    per_locus_csv_rows: List[dict] = []
-    pigs_call_csv_rows: List[dict] = []
-    s0005_full_bins: List[Bin] = []
+    chosen_paths_by_group: Dict[str, Dict[str, Path]] = {}
+    cached_raw_by_group: Dict[str, Dict[str, Tuple[np.ndarray, np.ndarray]]] = {}
+    analyses_cache: Dict[Tuple[str, float], Dict[str, Dict[str, SampleAnalysis]]] = {
+        (b, r): {} for b in ("peak_preserving", "rolling_min") for r in (50.0, 120.0)
+    }
+    plates_per_group: Dict[str, dict] = {}
+    plate_folds_by_group: Dict[str, Tuple[Dict[str, int], int]] = {}
 
-    def _run_cv_for_method(
-        analyses_by_ind: Dict[str, object],
-        mlist: List[Tuple[str, str]],
-        meth_obj: AnalysisMethod,
-        g_name: str,
-        collect_details: bool = False,
-    ) -> Tuple[Counter, Dict[str, Counter]]:
-        inds_sorted = sorted(analyses_by_ind.keys())
-        tot_c = Counter()
-        mk_accum = {mk_name: Counter() for mk_name, _ in mlist}
-        for fold in range(5):
-            train_inds = [ind for idx_i, ind in enumerate(inds_sorted) if idx_i % 5 != fold]
-            test_inds = [ind for idx_i, ind in enumerate(inds_sorted) if idx_i % 5 == fold]
-            for mk_name, dye in mlist:
-                # Strictly leak-free: build allele catalogue AND search window ONLY from train_inds!
-                train_alleles_set = set()
-                for ind in train_inds:
-                    if mk_name in truth[ind]:
-                        train_alleles_set.add(int(truth[ind][mk_name][0]))
-                        train_alleles_set.add(int(truth[ind][mk_name][1]))
-                train_alleles = sorted(train_alleles_set)
-                if not train_alleles:
-                    continue
-                lo_tr = float(min(train_alleles) - 8.0)
-                hi_tr = float(max(train_alleles) + 8.0)
-                tr_nom_mk = Marker(
-                    mk_name,
-                    dye,
-                    lo_tr,
-                    hi_tr,
-                    repeat=2,
-                    bins=[Bin(str(a), float(a), 0.55, 0.55) for a in train_alleles],
-                )
-                obs_for_al: Dict[int, List[float]] = defaultdict(list)
-                for ind in train_inds:
-                    if mk_name not in truth[ind]:
-                        continue
-                    t_a, t_b = sorted([int(truth[ind][mk_name][0]), int(truth[ind][mk_name][1])])
-                    mc_tr = call_marker(analyses_by_ind[ind], tr_nom_mk, meth_obj)
-                    csz = sorted([float(a.size) for a in mc_tr.alleles])
-                    if t_a == t_b and len(csz) == 1:
-                        obs_for_al[t_a].append(csz[0])
-                    elif t_a != t_b and len(csz) == 2:
-                        obs_for_al[t_a].append(csz[0])
-                        obs_for_al[t_b].append(csz[1])
-                xs, ys, med_map = [], [], {}
-                for al_int, vals in obs_for_al.items():
-                    if vals:
-                        med_v = float(np.median(vals))
-                        if abs(med_v - al_int) <= 7.0:
-                            med_map[al_int] = med_v
-                            xs.append(float(al_int))
-                            ys.append(med_v)
-                slope, intercept = _robust_linear_fit(xs, ys)
-                cal_bins = [
-                    Bin(str(a), med_map[a] if a in med_map else float(intercept + slope * a), 0.65, 0.65)
-                    for a in train_alleles
-                ]
-                if collect_details and mk_name == "S0005" and fold == 0:
-                    nonlocal s0005_full_bins
-                    s0005_full_bins = cal_bins
-                cal_mk = Marker(mk_name, dye, lo_tr, hi_tr, repeat=2, bins=cal_bins)
-
-                # Blindly evaluate on held-out unseen test individuals
-                for ind in test_inds:
-                    if mk_name not in truth[ind]:
-                        continue
-                    t_gt = truth[ind][mk_name]
-                    t_a_int, t_b_int = int(t_gt[0]), int(t_gt[1])
-                    has_novel = (t_a_int not in train_alleles_set) or (t_b_int not in train_alleles_set)
-                    mc_cv = call_marker(analyses_by_ind[ind], cal_mk, meth_obj)
-                    c_names = [a.allele for a in mc_cv.alleles]
-                    ex_cv, h_cv, _, has_ob = _diploid_match(c_names, t_gt)
-
-                    for acc in (tot_c, mk_accum[mk_name]):
-                        acc["n_gt"] += 1
-                        acc["gt_exact"] += int(ex_cv)
-                        acc["n_al"] += 2
-                        acc["al_match"] += h_cv
-                        acc["offbin_n"] += int(has_ob)
-                        if has_novel:
-                            acc["novel_gt"] += 1
-                            if has_ob or ("OB" in mc_cv.flags) or (mc_cv.gq < 0.75):
-                                acc["novel_flagged"] += 1
-                        else:
-                            acc["in_cat_gt"] += 1
-                            acc["in_cat_exact"] += int(ex_cv)
-                            acc["in_cat_al"] += 2
-                            acc["in_cat_al_match"] += h_cv
-                        if mc_cv.gq >= 0.75:
-                            acc["pass_gt"] += 1
-                            acc["pass_exact"] += int(ex_cv)
-                            acc["pass_al"] += 2
-                            acc["pass_al_match"] += h_cv
-                        else:
-                            acc["flag_gt"] += 1
-                            acc["flag_exact"] += int(ex_cv)
-                            acc["flag_al"] += 2
-                            acc["flag_al_match"] += h_cv
-
-                    if collect_details:
-                        d_cat = "" if ex_cv else _classify_discordance(mc_cv.alleles, mc_cv.flags, t_gt)
-                        if not ex_cv:
-                            discordance_modes[d_cat] += 1
-                        pigs_call_csv_rows.append(
-                            {
-                                "individual": ind,
-                                "panel": g_name,
-                                "fold": fold,
-                                "marker": mk_name,
-                                "dye": dye,
-                                "truth_a1": t_gt[0],
-                                "truth_a2": t_gt[1],
-                                "called_alleles": "/".join(c_names) if c_names else "NC",
-                                "called_sizes_bp": "/".join(f"{a.size:.2f}" for a in mc_cv.alleles),
-                                "gq": round(float(mc_cv.gq), 3),
-                                "flags": ",".join(mc_cv.flags),
-                                "exact_match": int(ex_cv),
-                                "matched_alleles": h_cv,
-                                "has_offbin": int(has_ob),
-                                "has_novel_allele": int(has_novel),
-                                "discordance_category": d_cat,
-                            }
-                        )
-        return tot_c, mk_accum
-
-    # Measure primary 120 RFU peak_preserving end-to-end throughput cleanly on all 1,518 traces
-    cached_group_traces: Dict[str, Dict[str, Tuple[np.ndarray, np.ndarray]]] = {}
-    for g, panel in nom_panels.items():
+    for g, mlist in groups.items():
         gdir = fsa_root / g
         all_fsas = sorted(gdir.glob("*.fsa"))
         by_stem = {p.stem.upper(): p for p in all_fsas}
-
-        analyses_120_by_ind: Dict[str, object] = {}
-        all_group_analyses = []
+        # Lightweight window-only panel for end-to-end throughput timing (zero ground-truth alleles)
+        tp_panel = Panel(
+            f"Timing_{g}",
+            "ISAG-FAO-20",
+            markers=[Marker(mk, dye, 70.0, 360.0, repeat=2) for mk, dye in mlist],
+        )
+        all_group_ana: Dict[Path, SampleAnalysis] = {}
         raw_by_path: Dict[Path, Tuple[np.ndarray, np.ndarray]] = {}
         for fpath in all_fsas:
             af = AbifFile(str(fpath))
             tr = af.traces()
             offs = af.offscale_scans()
-            ana = analyse_traces(tr, 3, std400, meth_120_pp, panel=panel, offscale=offs)
-            all_group_analyses.append((fpath, ana))
+            ana = analyse_traces(tr, 3, std400, meth_throughput, panel=tp_panel, offscale=offs)
+            all_group_ana[fpath] = ana
             raw_by_path[fpath] = (tr, offs)
             n_total_traces_scored += 1
-            n_total_calls_scored += len(panel.markers)
+            n_total_calls_scored += len(mlist)
 
         chosen_paths: Dict[str, Path] = {}
-        for ind in truth:
+        for ind in sorted(truth.keys()):
             exact_key = f"{g}{ind}".upper()
-            chosen_pair = None
             if exact_key in by_stem:
-                p_want = by_stem[exact_key]
-                chosen_pair = next(((fp, a) for fp, a in all_group_analyses if fp == p_want), None)
+                chosen_paths[ind] = by_stem[exact_key]
             else:
                 pat = re.compile(rf"^{re.escape(exact_key)}(?:[rab]|_retrial|_rep)?$", re.IGNORECASE)
-                for fp, a in all_group_analyses:
+                for fp in all_fsas:
                     if pat.match(fp.stem):
-                        chosen_pair = (fp, a)
+                        chosen_paths[ind] = fp
                         break
-            if chosen_pair is not None:
-                chosen_paths[ind] = chosen_pair[0]
-                analyses_120_by_ind[ind] = chosen_pair[1]
+        chosen_paths_by_group[g] = chosen_paths
+        cached_raw_by_group[g] = {ind: raw_by_path[fp] for ind, fp in chosen_paths.items()}
+        analyses_cache[("peak_preserving", 120.0)][g] = {ind: all_group_ana[fp] for ind, fp in chosen_paths.items()}
 
-        # Tier 1 (Nominal) & Tier 2 (Unsupervised Run Mobility Offset on nominal bins)
-        group_offsets: Dict[str, Tuple[float, float]] = {}
-        for mk in panel.markers:
-            obs_sizes = [
-                float(al.size)
-                for _, ana in all_group_analyses
-                if ana.sizing.ok and mk.name in ana.calls
-                for al in ana.calls[mk.name].alleles
-            ]
-            a_off, b_off, _ = estimate_marker_offset(obs_sizes, mk)
-            group_offsets[mk.name] = (a_off, b_off)
+        pfold_map, pk, pcounts = plate_grouped_folds(chosen_paths, k=5, seed=1)
+        plate_folds_by_group[g] = (pfold_map, pk)
+        top_plate_n = max(pcounts.values()) if pcounts else 0
+        tot_g = sum(pcounts.values())
+        plates_per_group[g] = {
+            "n_individuals": tot_g,
+            "n_plates": len(pcounts),
+            "largest_plate_n": top_plate_n,
+            "largest_plate_pct": _pct(top_plate_n, tot_g),
+            "plate_counts": pcounts,
+        }
 
-        for mk in panel.markers:
-            off = group_offsets[mk.name]
-            for ind, ana in analyses_120_by_ind.items():
-                if mk.name not in truth[ind]:
-                    continue
-                t_gt = truth[ind][mk.name]
-                mc1 = ana.calls[mk.name]
-                ex1, h1, _, ob1 = _diploid_match([a.allele for a in mc1.alleles], t_gt)
-                tier1_stats["n_gt"] += 1
-                tier1_stats["gt_exact"] += int(ex1)
-                tier1_stats["n_al"] += 2
-                tier1_stats["al_match"] += h1
-                tier1_stats["offbin_n"] += int(ob1)
+    print("  Plates per multiplex group (AbifFile.header().container):")
+    for g in sorted(plates_per_group):
+        pg = plates_per_group[g]
+        print(
+            f"    {g}: {pg['n_plates']:2d} plates, n={pg['n_individuals']} pigs "
+            f"(largest plate: {pg['largest_plate_n']} = {pg['largest_plate_pct']:.1f}%)"
+        )
 
-                mc2 = call_marker(ana, mk, meth_120_pp, offset=off)
-                ex2, h2, _, ob2 = _diploid_match([a.allele for a in mc2.alleles], t_gt)
-                tier2_stats["n_gt"] += 1
-                tier2_stats["gt_exact"] += int(ex2)
-                tier2_stats["n_al"] += 2
-                tier2_stats["al_match"] += h2
-                tier2_stats["offbin_n"] += int(ob2)
-
-        # Tier 3: Leak-free 5-fold CV (120 RFU peak_preserving)
-        c_120, mk_acc_120 = _run_cv_for_method(analyses_120_by_ind, groups[g], meth_120_pp, g, collect_details=True)
-        cv_120_pp.update(c_120)
-
-        for mk_name, dye in groups[g]:
-            c = mk_acc_120[mk_name]
-            gt_ci = _wilson_ci(c["gt_exact"], c["n_gt"])
-            per_marker_cv[mk_name] = {
-                "panel": g,
-                "dye": dye,
-                "n_gt": c["n_gt"],
-                "gt_concordance_pct": _pct(c["gt_exact"], c["n_gt"]),
-                "gt_ci95": list(gt_ci),
-                "al_concordance_pct": _pct(c["al_match"], c["n_al"]),
-                "pass_gate_pct": _pct(c["pass_gt"], c["n_gt"]),
-                "pass_gt_concordance_pct": _pct(c["pass_exact"], c["pass_gt"]),
-                "offbin_pct": _pct(c["offbin_n"], c["n_gt"]),
-                "novel_allele_n": c["novel_gt"],
-            }
-            per_locus_csv_rows.append(
-                {
-                    "study": "banayo2023_pigs_5fold_cv",
-                    "marker": mk_name,
-                    "dye": dye,
-                    "repeat": 2,
-                    "n_genotypes": c["n_gt"],
-                    "gt_concordance_pct": _pct(c["gt_exact"], c["n_gt"]),
-                    "gt_ci95_lo": gt_ci[0],
-                    "gt_ci95_hi": gt_ci[1],
-                    "allele_concordance_pct": _pct(c["al_match"], c["n_al"]),
-                    "pass_gate_pct": _pct(c["pass_gt"], c["n_gt"]),
-                    "pass_gt_concordance_pct": _pct(c["pass_exact"], c["pass_gt"]),
-                    "offbin_pct": _pct(c["offbin_n"], c["n_gt"]),
-                    "novel_allele_n": c["novel_gt"],
+    # Pre-cache trace analyses for the remaining 3 (baseline, min_rfu) grid points
+    for b in ("peak_preserving", "rolling_min"):
+        for rfu in (50.0, 120.0):
+            if (b, rfu) == ("peak_preserving", 120.0):
+                continue
+            m_cfg = _make_pig_method(b, rfu, project_1bp_rescue=False)
+            for g in groups:
+                analyses_cache[(b, rfu)][g] = {
+                    ind: analyse_traces(tr, 3, std400, m_cfg, panel=None, offscale=offs)
+                    for ind, (tr, offs) in cached_raw_by_group[g].items()
                 }
+
+    # Helper: fit strictly training-only empirical bins for one group's markers
+    def _fit_group_bins(
+        g_name: str,
+        train_inds: List[str],
+        baseline: str,
+        min_rfu: float,
+        bin_hw: float | str,
+    ) -> Dict[str, Tuple[Marker, set]]:
+        meth_fit = _make_pig_method(baseline, min_rfu, project_1bp_rescue=False)
+        ana_g = analyses_cache[(baseline, min_rfu)][g_name]
+        fitted: Dict[str, Tuple[Marker, set]] = {}
+        for mk_name, dye in groups[g_name]:
+            train_als_set = set()
+            for ind in train_inds:
+                if ind in truth and mk_name in truth[ind]:
+                    train_als_set.add(int(truth[ind][mk_name][0]))
+                    train_als_set.add(int(truth[ind][mk_name][1]))
+            train_als = sorted(train_als_set)
+            if not train_als:
+                continue
+            lo_tr = float(min(train_als) - 8.0)
+            hi_tr = float(max(train_als) + 8.0)
+            tr_nom_mk = Marker(
+                mk_name,
+                dye,
+                lo_tr,
+                hi_tr,
+                repeat=2,
+                bins=[Bin(str(a), float(a), 0.55, 0.55) for a in train_als],
+            )
+            obs_for_al: Dict[int, List[float]] = defaultdict(list)
+            for ind in train_inds:
+                if ind not in ana_g or mk_name not in truth[ind]:
+                    continue
+                t_a, t_b = sorted([int(truth[ind][mk_name][0]), int(truth[ind][mk_name][1])])
+                mc_tr = call_marker(ana_g[ind], tr_nom_mk, meth_fit)
+                csz = sorted([float(a.size) for a in mc_tr.alleles])
+                if t_a == t_b and len(csz) == 1:
+                    obs_for_al[t_a].append(csz[0])
+                elif t_a != t_b and len(csz) == 2:
+                    obs_for_al[t_a].append(csz[0])
+                    obs_for_al[t_b].append(csz[1])
+
+            xs, ys, med_map, sd_map = [], [], {}, {}
+            for al_int, vals in obs_for_al.items():
+                if vals:
+                    med_v = float(np.median(vals))
+                    if abs(med_v - al_int) <= 7.0:
+                        med_map[al_int] = med_v
+                        xs.append(float(al_int))
+                        ys.append(med_v)
+                        if len(vals) >= 2:
+                            sd_map[al_int] = float(np.std(vals, ddof=1))
+            slope, intercept = _robust_linear_fit(xs, ys)
+            med_sd = float(np.median(list(sd_map.values()))) if sd_map else 0.25
+            cal_bins = []
+            for a in train_als:
+                center = med_map[a] if a in med_map else float(intercept + slope * a)
+                if bin_hw == "auto":
+                    sd_a = sd_map.get(a, med_sd)
+                    hw = float(min(0.85, max(0.40, 2.0 * sd_a)))
+                else:
+                    hw = float(bin_hw)
+                cal_bins.append(Bin(str(a), center, hw, hw))
+            fitted[mk_name] = (Marker(mk_name, dye, lo_tr, hi_tr, repeat=2, bins=cal_bins), train_als_set)
+        return fitted
+
+    # Helper: score a test fold for one group (optionally applying project-wide 1-bp rescue on isolated copies!)
+    def _score_group_fold(
+        g_name: str,
+        test_inds: List[str],
+        fitted: Dict[str, Tuple[Marker, set]],
+        baseline: str,
+        min_rfu: float,
+        fold_idx: int,
+        *,
+        apply_1bp_rescue: bool = False,
+        collect_details: bool = False,
+    ) -> List[dict]:
+        meth_sc = _make_pig_method(baseline, min_rfu, project_1bp_rescue=apply_1bp_rescue)
+        ana_g = analyses_cache[(baseline, min_rfu)][g_name]
+        panel_markers = [fitted[mk][0] for mk, _ in groups[g_name] if mk in fitted]
+        fold_panel = Panel(f"Fold_{g_name}_{fold_idx}", "ISAG-FAO-20", markers=panel_markers)
+
+        # Call each test individual on an isolated SampleAnalysis copy so 1-bp rescue never leaks across folds
+        test_calls_by_ind: Dict[str, Dict[str, object]] = {}
+        rescue_records = []
+        for idx_s, ind in enumerate(test_inds):
+            if ind not in ana_g:
+                continue
+            orig_ana = ana_g[ind]
+            calls_i = {}
+            for mk_obj in panel_markers:
+                calls_i[mk_obj.name] = call_marker(orig_ana, mk_obj, meth_sc)
+            if apply_1bp_rescue:
+                ana_copy = SampleAnalysis(
+                    sizing=orig_ana.sizing,
+                    traces=orig_ana.traces,
+                    peaks=orig_ana.peaks,
+                    peak_sizes=orig_ana.peak_sizes,
+                    pullup=orig_ana.pullup,
+                    calls=dict(calls_i),
+                    marker_offsets=dict(orig_ana.marker_offsets),
+                )
+                rescue_records.append((idx_s, fold_panel.name, meth_sc.name, ana_copy, set()))
+                test_calls_by_ind[ind] = ana_copy.calls
+            else:
+                test_calls_by_ind[ind] = calls_i
+
+        if apply_1bp_rescue and len(rescue_records) >= 3:
+            apply_project_1bp_rescue(
+                rescue_records,
+                {fold_panel.name: fold_panel},
+                {meth_sc.name: meth_sc},
             )
 
-        cached_group_traces[g] = {ind: raw_by_path[fp] for ind, fp in chosen_paths.items()}
+        out_recs: List[dict] = []
+        for ind in test_inds:
+            if ind not in test_calls_by_ind:
+                continue
+            for mk_name, dye in groups[g_name]:
+                if mk_name not in truth.get(ind, {}) or mk_name not in fitted:
+                    continue
+                _, train_als_set = fitted[mk_name]
+                t_gt = truth[ind][mk_name]
+                t_a_int, t_b_int = int(t_gt[0]), int(t_gt[1])
+                has_novel = (t_a_int not in train_als_set) or (t_b_int not in train_als_set)
+                mc = test_calls_by_ind[ind][mk_name]
+                c_names = [a.allele for a in mc.alleles]
+                ex, hits, n_called, has_ob = _diploid_match(c_names, t_gt)
+                nov_flag = int(has_novel and (has_ob or ("OB" in mc.flags) or (mc.gq < 0.75)))
+                rec = {
+                    "ind": ind,
+                    "panel": g_name,
+                    "fold": fold_idx,
+                    "marker": mk_name,
+                    "dye": dye,
+                    "exact": int(ex),
+                    "al_hits": hits,
+                    "n_called": n_called,
+                    "has_ob": int(has_ob),
+                    "has_novel": int(has_novel),
+                    "novel_flagged": nov_flag,
+                    "gq": float(mc.gq),
+                }
+                if collect_details:
+                    d_cat = "" if ex else _classify_discordance(mc.alleles, mc.flags, t_gt)
+                    rec.update(
+                        {
+                            "truth_a1": t_gt[0],
+                            "truth_a2": t_gt[1],
+                            "called_alleles": "/".join(c_names) if c_names else "NC",
+                            "called_sizes_bp": "/".join(f"{a.size:.2f}" for a in mc.alleles),
+                            "flags": ",".join(mc.flags),
+                            "discordance_category": d_cat,
+                        }
+                    )
+                out_recs.append(rec)
+        return out_recs
 
-    # Score the 25 Cross-Plate Anchor samples on S0005 ONLY (before timing stops!)
+    # 2. Strictly leak-free Tier 1 (Nominal from training pigs) & Tier 2 (Offset from unlabeled test traces)
+    tier1_recs: List[dict] = []
+    tier2_recs: List[dict] = []
+    meth_t12 = _make_pig_method("peak_preserving", 120.0, project_1bp_rescue=False)
+    for fk in range(5):
+        train_all = [ind for ind, f in global_fold_of.items() if f != fk]
+        test_all = [ind for ind, f in global_fold_of.items() if f == fk]
+        for g, mlist in groups.items():
+            ana_g = analyses_cache[("peak_preserving", 120.0)][g]
+            for mk_name, dye in mlist:
+                train_als = sorted(
+                    {
+                        int(a)
+                        for ind in train_all
+                        if mk_name in truth.get(ind, {})
+                        for a in truth[ind][mk_name]
+                    }
+                )
+                if not train_als:
+                    continue
+                tr_nom_mk = Marker(
+                    mk_name,
+                    dye,
+                    float(min(train_als) - 8.0),
+                    float(max(train_als) + 8.0),
+                    repeat=2,
+                    bins=[Bin(str(a), float(a), 0.55, 0.55) for a in train_als],
+                )
+                # Tier 1 on test fold + collect unlabeled test peak sizes for Tier 2 unsupervised offset
+                unlabeled_test_sizes: List[float] = []
+                t1_by_ind = {}
+                for ind in test_all:
+                    if ind not in ana_g:
+                        continue
+                    mc1 = call_marker(ana_g[ind], tr_nom_mk, meth_t12)
+                    t1_by_ind[ind] = mc1
+                    if ana_g[ind].sizing.ok:
+                        unlabeled_test_sizes.extend(float(a.size) for a in mc1.alleles)
+                a_off, b_off, _ = estimate_marker_offset(unlabeled_test_sizes, tr_nom_mk)
+                for ind in test_all:
+                    if ind not in t1_by_ind or mk_name not in truth.get(ind, {}):
+                        continue
+                    t_gt = truth[ind][mk_name]
+                    mc1 = t1_by_ind[ind]
+                    ex1, h1, nc1, ob1 = _diploid_match([a.allele for a in mc1.alleles], t_gt)
+                    tier1_recs.append(
+                        {
+                            "ind": ind, "marker": mk_name, "exact": int(ex1), "al_hits": h1,
+                            "n_called": nc1, "has_ob": int(ob1), "has_novel": 0, "novel_flagged": 0, "gq": float(mc1.gq),
+                        }
+                    )
+                    mc2 = call_marker(ana_g[ind], tr_nom_mk, meth_t12, offset=(a_off, b_off))
+                    ex2, h2, nc2, ob2 = _diploid_match([a.allele for a in mc2.alleles], t_gt)
+                    tier2_recs.append(
+                        {
+                            "ind": ind, "marker": mk_name, "exact": int(ex2), "al_hits": h2,
+                            "n_called": nc2, "has_ob": int(ob2), "has_novel": 0, "novel_flagged": 0, "gq": float(mc2.gq),
+                        }
+                    )
+
+    # 3. Fixed-preset Global Individual 5-Fold CV evaluations
+    def _run_fixed_global_cv(
+        baseline: str,
+        min_rfu: float,
+        bin_hw: float | str,
+        *,
+        apply_1bp_rescue: bool = False,
+        collect_details: bool = False,
+    ) -> Tuple[List[dict], List[dict]]:
+        all_recs: List[dict] = []
+        fold_rows: List[dict] = []
+        s0005_bins_local: List[Bin] = []
+        for fk in range(5):
+            train_all = [ind for ind, f in global_fold_of.items() if f != fk]
+            test_all = [ind for ind, f in global_fold_of.items() if f == fk]
+            f_recs: List[dict] = []
+            for g in groups:
+                fitted = _fit_group_bins(g, train_all, baseline, min_rfu, bin_hw)
+                if collect_details and fk == 0 and g == "G1" and "S0005" in fitted:
+                    s0005_bins_local = list(fitted["S0005"][0].bins)
+                f_recs.extend(
+                    _score_group_fold(
+                        g, test_all, fitted, baseline, min_rfu, fk,
+                        apply_1bp_rescue=apply_1bp_rescue, collect_details=collect_details,
+                    )
+                )
+            all_recs.extend(f_recs)
+            fold_rows.append(
+                {
+                    "fold": fk,
+                    "n_individuals": len({r["ind"] for r in f_recs}),
+                    "n_genotypes": len(f_recs),
+                    "genotype_concordance_pct": _pct(sum(r["exact"] for r in f_recs), len(f_recs)),
+                    "allele_concordance_pct": _pct(sum(r["al_hits"] for r in f_recs), 2 * len(f_recs)),
+                }
+            )
+        if collect_details and s0005_bins_local:
+            nonlocal s0005_full_bins
+            s0005_full_bins = s0005_bins_local
+        return all_recs, fold_rows
+
+    s0005_full_bins: List[Bin] = []
+    recs_120_pp, folds_120_pp = _run_fixed_global_cv("peak_preserving", 120.0, 0.65, apply_1bp_rescue=False, collect_details=True)
+    recs_120_rm, _ = _run_fixed_global_cv("rolling_min", 120.0, 0.65, apply_1bp_rescue=False)
+    recs_def_rescue_auto, folds_def_rescue = _run_fixed_global_cv("peak_preserving", 50.0, "auto", apply_1bp_rescue=True)
+    recs_def_rescue_065, _ = _run_fixed_global_cv("peak_preserving", 50.0, 0.65, apply_1bp_rescue=True)
+    recs_def_norescue_065, _ = _run_fixed_global_cv("peak_preserving", 50.0, 0.65, apply_1bp_rescue=False)
+
+    # 4. Nested 5-Fold x 4-Fold Individual-Grouped CV (Varma & Simon 2006)
+    GRID = [
+        (b, r, w)
+        for b in ("peak_preserving", "rolling_min")
+        for r in (50.0, 120.0)
+        for w in (0.50, 0.65, 0.80)
+    ]
+    nested_recs: List[dict] = []
+    nested_fold_details: List[dict] = []
+    for fk in range(5):
+        outer_train = [ind for ind, f in global_fold_of.items() if f != fk]
+        outer_test = [ind for ind, f in global_fold_of.items() if f == fk]
+        inner_fold_of = global_individual_folds(outer_train, k=4, seed=100 + fk)
+
+        best_cfg = GRID[0]
+        best_inner_acc = -1.0
+        for cfg in GRID:
+            b_c, r_c, w_c = cfg
+            in_hits = 0
+            in_tot = 0
+            for gi in range(4):
+                itr = [ind for ind, f in inner_fold_of.items() if f != gi]
+                ite = [ind for ind, f in inner_fold_of.items() if f == gi]
+                for g in groups:
+                    fitted_in = _fit_group_bins(g, itr, b_c, r_c, w_c)
+                    irecs = _score_group_fold(g, ite, fitted_in, b_c, r_c, gi, apply_1bp_rescue=False)
+                    in_hits += sum(r["exact"] for r in irecs)
+                    in_tot += len(irecs)
+            acc_in = in_hits / max(in_tot, 1)
+            if acc_in > best_inner_acc:
+                best_inner_acc = acc_in
+                best_cfg = cfg
+
+        b_best, r_best, w_best = best_cfg
+        outer_recs_f: List[dict] = []
+        for g in groups:
+            fitted_out = _fit_group_bins(g, outer_train, b_best, r_best, w_best)
+            outer_recs_f.extend(
+                _score_group_fold(g, outer_test, fitted_out, b_best, r_best, fk, apply_1bp_rescue=False)
+            )
+        nested_recs.extend(outer_recs_f)
+        nested_fold_details.append(
+            {
+                "outer_fold": fk,
+                "chosen_baseline": b_best,
+                "chosen_min_rfu": r_best,
+                "chosen_bin_hw_bp": w_best,
+                "inner_cv_gt_concordance_pct": round(100.0 * best_inner_acc, 2),
+                "n_individuals": len({r["ind"] for r in outer_recs_f}),
+                "n_genotypes": len(outer_recs_f),
+                "outer_test_gt_concordance_pct": _pct(sum(r["exact"] for r in outer_recs_f), len(outer_recs_f)),
+                "outer_test_allele_concordance_pct": _pct(sum(r["al_hits"] for r in outer_recs_f), 2 * len(outer_recs_f)),
+            }
+        )
+
+    # 5. Plate-Grouped Transfer Sensitivity CV (whole plates kept together per group G1..G7)
+    plate_cv_recs: List[dict] = []
+    plate_cv_by_group: Dict[str, dict] = {}
+    for g in groups:
+        pfold_map, eff_k = plate_folds_by_group[g]
+        g_recs: List[dict] = []
+        for fk in range(eff_k):
+            tr_p = [ind for ind, f in pfold_map.items() if f != fk]
+            te_p = [ind for ind, f in pfold_map.items() if f == fk]
+            if not tr_p or not te_p:
+                continue
+            fitted_p = _fit_group_bins(g, tr_p, "peak_preserving", 120.0, 0.65)
+            g_recs.extend(_score_group_fold(g, te_p, fitted_p, "peak_preserving", 120.0, fk, apply_1bp_rescue=False))
+        plate_cv_recs.extend(g_recs)
+        plate_cv_by_group[g] = {
+            "n_plates": plates_per_group[g]["n_plates"],
+            "largest_plate_pct": plates_per_group[g]["largest_plate_pct"],
+            "n_genotypes": len(g_recs),
+            "genotype_concordance_pct": _pct(sum(r["exact"] for r in g_recs), len(g_recs)),
+            "allele_concordance_pct": _pct(sum(r["al_hits"] for r in g_recs), 2 * len(g_recs)),
+        }
+
+    # 6. Score the 25 Cross-Plate Anchor samples on S0005 (before throughput timer stops!)
     anchor_dir = fsa_root / "Anchor samples"
     anchor_fsas = sorted(anchor_dir.glob("*.fsa"))
-    s0005_orig = nom_panels["G1"].marker("S0005")
-    s0005_anc_mk = Marker("S0005", "yellow", s0005_orig.min_bp, s0005_orig.max_bp, repeat=2, bins=s0005_full_bins)
+    s0005_anc_mk = Marker("S0005", "yellow", 190.0, 270.0, repeat=2, bins=s0005_full_bins)
     anc_panel = Panel("Anchor_S0005", "ISAG-FAO-20", markers=[s0005_anc_mk])
     anchor_sizes: Dict[Tuple[str, int], List[float]] = defaultdict(list)
     anchor_calls: Dict[str, List[Tuple[str, ...]]] = defaultdict(list)
     for fp in anchor_fsas:
         af = AbifFile(str(fp))
         tr = af.traces()
-        ana = analyse_traces(tr, 3, std400, meth_120_pp, panel=anc_panel, offscale=af.offscale_scans())
+        ana = analyse_traces(tr, 3, std400, meth_throughput, panel=anc_panel, offscale=af.offscale_scans())
         n_total_traces_scored += 1
         n_total_calls_scored += 1
         aid = fp.stem.split()[0].upper()
@@ -1096,26 +1115,58 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
     t_all_elapsed = time.perf_counter() - t_all_start
     peak_rss = _peak_rss_mb()
 
-    # Now evaluate Shipped Microsatellite Default (50 RFU, peak_preserving) & Rolling-Min ablation (120 RFU)
-    for g, ind_traces in cached_group_traces.items():
-        ana_def = {}
-        ana_rm = {}
-        for ind, (tr, offs) in ind_traces.items():
-            ana_def[ind] = analyse_traces(tr, 3, std400, meth_default, panel=None, offscale=offs)
-            ana_rm[ind] = analyse_traces(tr, 3, std400, meth_120_rm, panel=None, offscale=offs)
-        c_def, _ = _run_cv_for_method(ana_def, groups[g], meth_default, g, collect_details=False)
-        c_rm, _ = _run_cv_for_method(ana_rm, groups[g], meth_120_rm, g, collect_details=False)
-        cv_default_50.update(c_def)
-        cv_120_rm.update(c_rm)
-
-    # Export per-sample pigs_cv_calls.csv
+    # Export per-sample pigs_cv_calls.csv & per-marker summary
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    discordance_modes = Counter(r["discordance_category"] for r in recs_120_pp if not r["exact"])
     pigs_csv = RESULTS_DIR / "pigs_cv_calls.csv"
-    if pigs_call_csv_rows:
+    if recs_120_pp:
+        csv_fields = [
+            "ind", "panel", "fold", "marker", "dye", "truth_a1", "truth_a2",
+            "called_alleles", "called_sizes_bp", "gq", "flags", "exact", "al_hits",
+            "has_ob", "has_novel", "discordance_category",
+        ]
         with open(pigs_csv, "w", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=list(pigs_call_csv_rows[0].keys()))
+            w = csv.DictWriter(fh, fieldnames=csv_fields, extrasaction="ignore")
             w.writeheader()
-            w.writerows(pigs_call_csv_rows)
+            w.writerows(recs_120_pp)
+
+    per_marker_cv: Dict[str, dict] = {}
+    per_locus_csv_rows: List[dict] = []
+    for g, mlist in groups.items():
+        for mk_name, dye in mlist:
+            m_recs = [r for r in recs_120_pp if r["marker"] == mk_name]
+            ms = _summarize_cv_records(m_recs)
+            per_marker_cv[mk_name] = {
+                "panel": g,
+                "dye": dye,
+                "n_gt": ms["n_genotypes"],
+                "gt_concordance_pct": ms["genotype_concordance_pct"],
+                "gt_ci95": ms["genotype_ci95"],
+                "al_concordance_pct": ms["allele_concordance_pct"],
+                "pass_gate_pct": ms["pass_gate_pct"],
+                "flagged_pct": ms["flagged_pct"],
+                "pass_gt_concordance_pct": ms["pass_gate_genotype_concordance_pct"],
+                "offbin_pct": ms["offbin_pct"],
+                "novel_allele_n": ms["novel_allele_n"],
+            }
+            per_locus_csv_rows.append(
+                {
+                    "study": "banayo2023_pigs_global_5fold_cv",
+                    "marker": mk_name,
+                    "dye": dye,
+                    "repeat": 2,
+                    "n_genotypes": ms["n_genotypes"],
+                    "gt_concordance_pct": ms["genotype_concordance_pct"],
+                    "gt_ci95_lo": ms["genotype_ci95"][0],
+                    "gt_ci95_hi": ms["genotype_ci95"][1],
+                    "allele_concordance_pct": ms["allele_concordance_pct"],
+                    "pass_gate_pct": ms["pass_gate_pct"],
+                    "flagged_pct": ms["flagged_pct"],
+                    "pass_gt_concordance_pct": ms["pass_gate_genotype_concordance_pct"],
+                    "offbin_pct": ms["offbin_pct"],
+                    "novel_allele_n": ms["novel_allele_n"],
+                }
+            )
 
     anchor_sds, anchor_ranges = [], []
     anchor_rep_hits = anchor_rep_tot = 0
@@ -1130,30 +1181,48 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
             anchor_sds.append(float(np.std(vals, ddof=1)))
             anchor_ranges.append(float(np.max(vals) - np.min(vals)))
 
-    cv_120_sum = _summarize_cv_counter(cv_120_pp)
-    cv_def_sum = _summarize_cv_counter(cv_default_50)
-    cv_rm_sum = _summarize_cv_counter(cv_120_rm)
+    t1_sum = _summarize_cv_records(tier1_recs)
+    t2_sum = _summarize_cv_records(tier2_recs)
+    nested_sum = _summarize_cv_records(nested_recs)
+    cv_120_sum = _summarize_cv_records(recs_120_pp)
+    cv_rm_sum = _summarize_cv_records(recs_120_rm)
+    cv_def_auto_sum = _summarize_cv_records(recs_def_rescue_auto)
+    cv_def_065_sum = _summarize_cv_records(recs_def_rescue_065)
+    cv_def_nores_sum = _summarize_cv_records(recs_def_norescue_065)
+    plate_cv_sum = _summarize_cv_records(plate_cv_recs)
+
+    paired_tests = {
+        "peak_preserving_vs_rolling_min_120rfu": _compare_paired_record_sets(
+            recs_120_pp, recs_120_rm, "peak_preserving (120 RFU)", "rolling_min (120 RFU)"
+        ),
+        "shipped_default_with_vs_without_1bp_rescue": _compare_paired_record_sets(
+            recs_def_rescue_065, recs_def_norescue_065, "Shipped Default +1bp rescue", "Shipped Default no rescue"
+        ),
+        "nested_cv_vs_shipped_default_auto": _compare_paired_record_sets(
+            nested_recs, recs_def_rescue_auto, "Nested 5x4 CV", "Shipped Default (auto_bins + 1bp rescue)"
+        ),
+    }
 
     res = {
+        "evaluation_role": "developmental_cross_validation",
+        "evaluation_note": (
+            "Banayo et al. (2023) was visible during v0.1.4-v0.3.0 development. Nested and grouped 5-fold CV "
+            "cleanly evaluates bin-learning and hyperparameter selection without fold leakage, but prospective "
+            "validation of the frozen v0.4.0 algorithm requires an unseen external dataset."
+        ),
         "n_individuals_in_truth": len(truth),
         "n_markers": 20,
-        "tier1_nominal": {
-            "n_genotypes": tier1_stats["n_gt"],
-            "genotype_concordance_pct": _pct(tier1_stats["gt_exact"], tier1_stats["n_gt"]),
-            "genotype_ci95": list(_wilson_ci(tier1_stats["gt_exact"], tier1_stats["n_gt"])),
-            "allele_concordance_pct": _pct(tier1_stats["al_match"], tier1_stats["n_al"]),
-            "offbin_pct": _pct(tier1_stats["offbin_n"], tier1_stats["n_gt"]),
-        },
-        "tier2_unsupervised_offset": {
-            "n_genotypes": tier2_stats["n_gt"],
-            "genotype_concordance_pct": _pct(tier2_stats["gt_exact"], tier2_stats["n_gt"]),
-            "genotype_ci95": list(_wilson_ci(tier2_stats["gt_exact"], tier2_stats["n_gt"])),
-            "allele_concordance_pct": _pct(tier2_stats["al_match"], tier2_stats["n_al"]),
-            "offbin_pct": _pct(tier2_stats["offbin_n"], tier2_stats["n_gt"]),
-        },
-        "tier3_leak_free_cv_120rfu": cv_120_sum,
-        "tier3_leak_free_cv_shipped_default_50rfu": cv_def_sum,
-        "tier3_leak_free_cv_rolling_min_120rfu": cv_rm_sum,
+        "plates_per_group": plates_per_group,
+        "tier1_leak_free_nominal": t1_sum,
+        "tier2_leak_free_unsupervised_offset": t2_sum,
+        "tier3_nested_5x4_cv": {**nested_sum, "per_outer_fold": nested_fold_details},
+        "tier3_global_cv_120rfu_peak_preserving": {**cv_120_sum, "per_fold": folds_120_pp},
+        "tier3_global_cv_120rfu_rolling_min": cv_rm_sum,
+        "tier3_shipped_default_50rfu_1bp_rescue_autobins": {**cv_def_auto_sum, "per_fold": folds_def_rescue},
+        "tier3_shipped_default_50rfu_1bp_rescue_065": cv_def_065_sum,
+        "tier3_shipped_default_50rfu_no_rescue_065": cv_def_nores_sum,
+        "plate_grouped_transfer_sensitivity": {**plate_cv_sum, "by_group": plate_cv_by_group},
+        "paired_statistical_tests": paired_tests,
         "discordance_taxonomy": dict(discordance_modes.most_common()),
         "per_marker_cv": per_marker_cv,
         "cross_plate_anchors": {
@@ -1177,37 +1246,37 @@ def benchmark_banayo_pigs() -> Tuple[dict, List[dict]]:
         },
     }
     print(
-        f"  Tier 1 (Uncalibrated Nominal): GT={res['tier1_nominal']['genotype_concordance_pct']}% | "
-        f"Allele={res['tier1_nominal']['allele_concordance_pct']}% (n={tier1_stats['n_gt']})"
+        f"  Tier 1 (Leak-Free Nominal):       GT={t1_sum['genotype_concordance_pct']}% {t1_sum['genotype_ci95']} | "
+        f"Allele={t1_sum['allele_concordance_pct']}% (n={t1_sum['n_genotypes']})"
     )
     print(
-        f"  Tier 2 (Unsupervised Offset):  GT={res['tier2_unsupervised_offset']['genotype_concordance_pct']}% | "
-        f"Allele={res['tier2_unsupervised_offset']['allele_concordance_pct']}%"
+        f"  Tier 2 (Leak-Free Test Offset):   GT={t2_sum['genotype_concordance_pct']}% {t2_sum['genotype_ci95']} | "
+        f"Allele={t2_sum['allele_concordance_pct']}%"
     )
     print(
-        f"  Tier 3 Leak-Free 5-Fold CV (120 RFU peak_preserving): GT={cv_120_sum['genotype_concordance_pct']}% "
-        f"(95% CI {cv_120_sum['genotype_ci95'][0]}–{cv_120_sum['genotype_ci95'][1]}%) | "
-        f"Allele={cv_120_sum['allele_concordance_pct']}% | OB={cv_120_sum['offbin_pct']}% | "
-        f"Novel alleles={cv_120_sum['novel_allele_n']} ({cv_120_sum['novel_allele_flagged_pct']}% flagged OB/low-GQ)"
+        f"  Tier 3 Nested 5x4 CV (unbiased):  GT={nested_sum['genotype_concordance_pct']}% (cluster 95% CI {nested_sum['genotype_ci95'][0]}–{nested_sum['genotype_ci95'][1]}%) | "
+        f"Allele={nested_sum['allele_concordance_pct']}% | GQ>=0.75 ({nested_sum['pass_gate_pct']}%, flagged {nested_sum['flagged_pct']}%): GT={nested_sum['pass_gate_genotype_concordance_pct']}%"
+    )
+    for fd in nested_fold_details:
+        print(
+            f"    Fold {fd['outer_fold']}: chosen=({fd['chosen_baseline']}, {int(fd['chosen_min_rfu'])} RFU, ±{fd['chosen_bin_hw_bp']} bp) "
+            f"inner={fd['inner_cv_gt_concordance_pct']}% -> outer test GT={fd['outer_test_gt_concordance_pct']}% (n={fd['n_genotypes']})"
+        )
+    print(
+        f"  Tier 3 Shipped Default (+1bp, auto_bins): GT={cv_def_auto_sum['genotype_concordance_pct']}% {cv_def_auto_sum['genotype_ci95']} | "
+        f"(±0.65: {cv_def_065_sum['genotype_concordance_pct']}% vs no-rescue {cv_def_nores_sum['genotype_concordance_pct']}%, McNemar p={paired_tests['shipped_default_with_vs_without_1bp_rescue']['p_value']})"
     )
     print(
-        f"    GQ>=0.75 Pass ({cv_120_sum['pass_gate_pct']}%): GT={cv_120_sum['pass_gate_genotype_concordance_pct']}% | "
-        f"Allele={cv_120_sum['pass_gate_allele_concordance_pct']}% | "
-        f"Flagged (GQ<0.75): GT={cv_120_sum['flagged_genotype_concordance_pct']}%"
+        f"  Tier 3 Baseline Ablation (120 RFU): PP={cv_120_sum['genotype_concordance_pct']}% vs RM={cv_rm_sum['genotype_concordance_pct']}% "
+        f"(Δ={paired_tests['peak_preserving_vs_rolling_min_120rfu']['diff_pct']:+.2f}%, cluster CI {paired_tests['peak_preserving_vs_rolling_min_120rfu']['diff_ci95_cluster_bootstrap']}, McNemar p={paired_tests['peak_preserving_vs_rolling_min_120rfu']['p_value']})"
     )
     print(
-        f"  Tier 3 Shipped Default (50 RFU peak_preserving): GT={cv_def_sum['genotype_concordance_pct']}% | "
-        f"GQ>=0.75 ({cv_def_sum['pass_gate_pct']}%): GT={cv_def_sum['pass_gate_genotype_concordance_pct']}%"
-    )
-    print(
-        f"  Tier 3 Ablation (120 RFU rolling_min):           GT={cv_rm_sum['genotype_concordance_pct']}% | "
-        f"GQ>=0.75 ({cv_rm_sum['pass_gate_pct']}%): GT={cv_rm_sum['pass_gate_genotype_concordance_pct']}%"
+        f"  Plate-Grouped Transfer Sensitivity: GT={plate_cv_sum['genotype_concordance_pct']}% {plate_cv_sum['genotype_ci95']} (n={plate_cv_sum['n_genotypes']})"
     )
     print(
         f"  25 Plate Anchors (S0005): repeatability={res['cross_plate_anchors']['genotype_repeatability_pct']}%, "
-        f"min SD={res['cross_plate_anchors']['min_sizing_sd_bp']:.4f} bp, "
-        f"median SD={res['cross_plate_anchors']['median_sizing_sd_bp']:.4f} bp, "
-        f"max SD={res['cross_plate_anchors']['max_sizing_sd_bp']:.4f} bp"
+        f"min/med/max SD={res['cross_plate_anchors']['min_sizing_sd_bp']:.4f} / "
+        f"{res['cross_plate_anchors']['median_sizing_sd_bp']:.4f} / {res['cross_plate_anchors']['max_sizing_sd_bp']:.4f} bp"
     )
     print(
         f"  End-to-End Throughput: {n_total_traces_scored} traces in {t_all_elapsed:.2f}s "
@@ -1301,6 +1370,10 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
         disc = Counter()
         per_mk = {mk.name: Counter() for mk in panel.markers}
         call_rows = []
+        t1_by_ind: Dict[str, List[int]] = defaultdict(list)
+        t2_gt_by_ind: Dict[str, List[int]] = defaultdict(list)
+        t2_al_by_ind: Dict[str, List[int]] = defaultdict(list)
+        t2_pass_by_ind: Dict[str, List[int]] = defaultdict(list)
         for sid, ana in sorted(analyses.items()):
             for i, mk in enumerate(panel.markers):
                 truth_pair = gt[sid][i]
@@ -1314,10 +1387,13 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
                 t1["n_al"] += 2
                 t1["al_match"] += h1
                 t1["offbin_n"] += int(ob1)
+                t1_by_ind[sid].append(int(ex1))
 
                 mc2 = call_marker(ana, mk, meth_obj, offset=offsets[mk.name])
                 c2_names = [a.allele for a in mc2.alleles]
                 ex2, h2, _, ob2 = _diploid_match(c2_names, truth_pair)
+                t2_gt_by_ind[sid].append(int(ex2))
+                t2_al_by_ind[sid].extend([1] * h2 + [0] * (2 - h2))
                 for acc in (t2, per_mk[mk.name]):
                     acc["n_gt"] += 1
                     acc["gt_exact"] += int(ex2)
@@ -1332,6 +1408,8 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
                     else:
                         acc["flag_gt"] += 1
                         acc["flag_exact"] += int(ex2)
+                if mc2.gq >= 0.75:
+                    t2_pass_by_ind[sid].append(int(ex2))
                 d_cat = "" if ex2 else _classify_discordance(mc2.alleles, mc2.flags, truth_pair)
                 if not ex2:
                     disc[d_cat] += 1
@@ -1354,11 +1432,17 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
                             "discordance_category": d_cat,
                         }
                     )
-        return t1, t2, disc, per_mk, call_rows
+        cl = {
+            "t1_gt": {k: (sum(v), len(v)) for k, v in t1_by_ind.items()},
+            "t2_gt": {k: (sum(v), len(v)) for k, v in t2_gt_by_ind.items()},
+            "t2_al": {k: (sum(v), len(v)) for k, v in t2_al_by_ind.items()},
+            "t2_pass": {k: (sum(v), len(v)) for k, v in t2_pass_by_ind.items()},
+        }
+        return t1, t2, disc, per_mk, call_rows, cl
 
-    t1_150, t2_150, disc_150, per_mk_150, call_rows_150 = _eval_turtle_method(meth_150_pp, collect_rows=True)
-    t1_def, t2_def, _, _, _ = _eval_turtle_method(meth_default, collect_rows=False)
-    _, t2_rm, _, _, _ = _eval_turtle_method(meth_150_rm, collect_rows=False)
+    t1_150, t2_150, disc_150, per_mk_150, call_rows_150, cl_150 = _eval_turtle_method(meth_150_pp, collect_rows=True)
+    t1_def, t2_def, _, _, _, cl_def = _eval_turtle_method(meth_default, collect_rows=False)
+    _, t2_rm, _, _, _, cl_rm = _eval_turtle_method(meth_150_rm, collect_rows=False)
 
     # Export turtles_calls.csv
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1369,19 +1453,20 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
             w.writeheader()
             w.writerows(call_rows_150)
 
-    def _pack_t2(c: Counter) -> dict:
+    def _pack_t2(c: Counter, cl: dict) -> dict:
         return {
             "n_genotypes": c["n_gt"],
             "genotype_concordance_pct": _pct(c["gt_exact"], c["n_gt"]),
-            "genotype_ci95": list(_wilson_ci(c["gt_exact"], c["n_gt"])),
+            "genotype_ci95": list(cluster_bootstrap_ci(cl["t2_gt"])),
             "allele_concordance_pct": _pct(c["al_match"], c["n_al"]),
-            "allele_ci95": list(_wilson_ci(c["al_match"], c["n_al"])),
+            "allele_ci95": list(cluster_bootstrap_ci(cl["t2_al"])),
             "offbin_n": c["offbin_n"],
             "offbin_pct": _pct(c["offbin_n"], c["n_gt"]),
             "pass_gate_n": c["pass_gt"],
             "pass_gate_pct": _pct(c["pass_gt"], c["n_gt"]),
+            "flagged_pct": _pct(c["flag_gt"], c["n_gt"]),
             "pass_gate_genotype_concordance_pct": _pct(c["pass_exact"], c["pass_gt"]),
-            "pass_gate_genotype_ci95": list(_wilson_ci(c["pass_exact"], c["pass_gt"])),
+            "pass_gate_genotype_ci95": list(cluster_bootstrap_ci(cl["t2_pass"])),
             "pass_gate_allele_concordance_pct": _pct(c["pass_al_match"], c["pass_al"]),
             "flagged_n": c["flag_gt"],
             "flagged_genotype_concordance_pct": _pct(c["flag_exact"], c["flag_gt"]),
@@ -1399,12 +1484,13 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
             "gt_ci95": list(gt_ci),
             "al_concordance_pct": _pct(c["al_match"], c["n_al"]),
             "pass_gate_pct": _pct(c["pass_gt"], c["n_gt"]),
+            "flagged_pct": _pct(c["flag_gt"], c["n_gt"]),
             "pass_gt_concordance_pct": _pct(c["pass_exact"], c["pass_gt"]),
             "offbin_pct": _pct(c["offbin_n"], c["n_gt"]),
         }
         per_locus_csv_rows.append(
             {
-                "study": "florida_turtles_2016_developmental",
+                "study": "lasala2020_turtles_developmental",
                 "marker": mk.name,
                 "dye": mk.dye,
                 "repeat": 4,
@@ -1414,6 +1500,7 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
                 "gt_ci95_hi": gt_ci[1],
                 "allele_concordance_pct": _pct(c["al_match"], c["n_al"]),
                 "pass_gate_pct": _pct(c["pass_gt"], c["n_gt"]),
+                "flagged_pct": _pct(c["flag_gt"], c["n_gt"]),
                 "pass_gt_concordance_pct": _pct(c["pass_exact"], c["pass_gt"]),
                 "offbin_pct": _pct(c["offbin_n"], c["n_gt"]),
                 "novel_allele_n": 0,
@@ -1423,21 +1510,24 @@ def benchmark_florida_turtles_colony() -> Tuple[dict, List[dict]]:
     res = {
         "evaluation_type": "developmental",
         "evaluation_note": (
-            "Nominal allele lists derived from published locus summaries; algorithm parameters "
-            "were refined during development prior to the v0.3.0 freeze (not an independent out-of-sample test)."
+            "Single-family developmental dataset (mother + 36 hatchlings; Lasala et al., 2020). "
+            "Nominal allele bins are derived directly from the llz526*.txt genotypes of the same 37 animals "
+            "and algorithm settings were inspected during development prior to the v0.4.0 freeze; excluded from "
+            "head-to-head peer benchmarking and reported strictly as a developmental diagnostic. "
+            "Confidence intervals use whole-individual clustered bootstrap resampling (B=2,000, n=37 individuals)."
         ),
         "n_individuals": len(raw_traces),
         "n_markers": 7,
         "tier1_nominal_150rfu": {
             "n_genotypes": t1_150["n_gt"],
             "genotype_concordance_pct": _pct(t1_150["gt_exact"], t1_150["n_gt"]),
-            "genotype_ci95": list(_wilson_ci(t1_150["gt_exact"], t1_150["n_gt"])),
+            "genotype_ci95": list(cluster_bootstrap_ci(cl_150["t1_gt"])),
             "allele_concordance_pct": _pct(t1_150["al_match"], t1_150["n_al"]),
             "offbin_pct": _pct(t1_150["offbin_n"], t1_150["n_gt"]),
         },
-        "tier2_mobility_offset_150rfu": _pack_t2(t2_150),
-        "tier2_shipped_default_50rfu": _pack_t2(t2_def),
-        "tier2_ablation_rolling_min_150rfu": _pack_t2(t2_rm),
+        "tier2_mobility_offset_150rfu": _pack_t2(t2_150, cl_150),
+        "tier2_shipped_default_50rfu": _pack_t2(t2_def, cl_def),
+        "tier2_ablation_rolling_min_150rfu": _pack_t2(t2_rm, cl_rm),
         "per_marker": per_marker_out,
         "discordance_taxonomy": dict(disc_150.most_common()),
     }
@@ -1542,6 +1632,7 @@ def benchmark_poelchau_aflp() -> dict:
     tp = tn = fp_cnt = fn = 0
     n_trees_scored = 0
     scored_primary: Dict[str, set] = {}
+    tree_clusters: Dict[str, Tuple[int, int]] = {}
     for ind, fp in sorted(primary_by_ind.items()):
         if ind not in truth_aflp:
             continue
@@ -1551,22 +1642,27 @@ def benchmark_poelchau_aflp() -> dict:
         scored_primary[ind] = present
         n_trees_scored += 1
         tvec = truth_aflp[ind]
+        t_agree = 0
         for i, lname in enumerate(locus_names):
             pred = 1 if lname in present else 0
             obs = tvec[i]
             if pred == 1 and obs == 1:
                 tp += 1
+                t_agree += 1
             elif pred == 0 and obs == 0:
                 tn += 1
+                t_agree += 1
             elif pred == 1 and obs == 0:
                 fp_cnt += 1
             else:
                 fn += 1
+        tree_clusters[ind] = (t_agree, len(locus_names))
 
     rep_pairs = 0
     rep_agree = 0
     rep_total = 0
     jaccards = []
+    rep_clusters: Dict[str, Tuple[int, int]] = {}
     for ind, rep_fp in sorted(rep_by_ind.items()):
         if ind not in scored_primary:
             continue
@@ -1575,10 +1671,13 @@ def benchmark_poelchau_aflp() -> dict:
         if r_set is None:
             continue
         rep_pairs += 1
+        p_ag = 0
         for lname in locus_names:
             rep_total += 1
             if (lname in p_set) == (lname in r_set):
                 rep_agree += 1
+                p_ag += 1
+        rep_clusters[ind] = (p_ag, len(locus_names))
         union = len(p_set | r_set)
         if union > 0:
             jaccards.append(len(p_set & r_set) / union)
@@ -1598,7 +1697,8 @@ def benchmark_poelchau_aflp() -> dict:
         "caveat": (
             "AFLP presence/absence scoring is preliminary/experimental and requires manual bin "
             "definition and locus-specific RFU threshold curation (no empirical AFLP bin-width "
-            "optimization or per-locus normalization was applied here)."
+            "optimization or per-locus normalization was applied here). Confidence intervals use "
+            "whole-tree / whole-replicate-pair clustered bootstrap resampling (B=2,000)."
         ),
         "n_trees_scored": n_trees_scored,
         "n_loci": len(locus_names),
@@ -1608,7 +1708,7 @@ def benchmark_poelchau_aflp() -> dict:
         "fp": fp_cnt,
         "fn": fn,
         "concordance_pct": acc,
-        "concordance_ci95": list(_wilson_ci(tp + tn, tot)),
+        "concordance_ci95": list(cluster_bootstrap_ci(tree_clusters)),
         "sensitivity_pct": sens,
         "specificity_pct": spec,
         "precision_pct": prec,
@@ -1618,7 +1718,7 @@ def benchmark_poelchau_aflp() -> dict:
             "n_pairs": rep_pairs,
             "n_binary_comparisons": rep_total,
             "binary_repeatability_pct": _pct(rep_agree, rep_total),
-            "binary_repeatability_ci95": list(_wilson_ci(rep_agree, rep_total)),
+            "binary_repeatability_ci95": list(cluster_bootstrap_ci(rep_clusters)),
             "mismatch_error_pct": round(100.0 - _pct(rep_agree, rep_total), 2),
             "median_jaccard": round(float(np.median(jaccards)), 4) if jaccards else 0.0,
         },
@@ -1919,7 +2019,7 @@ def benchmark_sqlite_scalability() -> dict:
 
 # -------------------------------------------- Publication-Style Light-Background Figure
 def render_validation_figure(summary: dict, out_path: Path) -> None:
-    """Render a crisp 2x2 light-background publication figure (300 DPI metadata, Okabe-Ito palette)."""
+    """Render a caption-ready 2x2 light-background publication figure (300 DPI, Okabe-Ito, no baked-in title)."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
@@ -1928,7 +2028,7 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     _ = app
 
-    W, H = 2000, 1300
+    W, H = 2000, 1220
     img = QImage(W, H, QImage.Format_ARGB32)
     img.fill(QColor("#FFFFFF"))
 
@@ -1936,7 +2036,6 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     p.setRenderHint(QPainter.Antialiasing, True)
     p.setRenderHint(QPainter.TextAntialiasing, True)
 
-    # Publication light theme + Okabe-Ito colorblind-safe palette
     bg_card = QColor("#FFFFFF")
     bg_track = QColor("#F1F5F9")
     border_c = QColor("#CBD5E1")
@@ -1944,12 +2043,12 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     txt_main = QColor("#0F172A")
     txt_muted = QColor("#475569")
 
-    col_green = QColor("#009E73")   # Okabe-Ito bluish green
-    col_blue = QColor("#0072B2")    # Okabe-Ito blue
-    col_sky = QColor("#56B4E9")     # Okabe-Ito sky blue
-    col_orange = QColor("#E69F00")  # Okabe-Ito orange
-    col_vermil = QColor("#D55E00")  # Okabe-Ito vermilion
-    col_purple = QColor("#CC79A7")  # Okabe-Ito reddish purple
+    col_green = QColor("#009E73")
+    col_blue = QColor("#0072B2")
+    col_sky = QColor("#56B4E9")
+    col_orange = QColor("#E69F00")
+    col_vermil = QColor("#D55E00")
+    col_purple = QColor("#CC79A7")
 
     fam = "Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans"
 
@@ -1959,28 +2058,10 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
         f.setBold(bold)
         return f
 
-    # Main title banner
-    p.setPen(txt_main)
-    p.setFont(_font(22, bold=True))
-    p.drawText(
-        QRectF(48, 22, W - 96, 36),
-        Qt.AlignLeft | Qt.AlignVCenter,
-        f"FragmentMapper v{__version__} — External Validation & Performance Benchmarks",
-    )
-    p.setPen(txt_muted)
-    p.setFont(_font(12))
-    tot = summary["calibration"]["totals"]
-    gt50 = summary["independent_ladder_50"]
-    p.drawText(
-        QRectF(48, 60, W - 96, 24),
-        Qt.AlignLeft | Qt.AlignVCenter,
-        f"{tot['n_files']:,} publicly archived .fsa traces across {tot['n_datasets_fsa']} datasets ({tot['n_research_groups']} independent research groups) • "
-        f"50-trace ladder peak-identity ground truth • Leak-free 5-fold CV • 100k SQLite scaling",
-    )
-
-    margin = 48
-    gap = 28
-    top_y = 100
+    # Caption-ready layout: NO baked-in figure title or subtitle; crisp panel tags (A-D) only
+    margin = 36
+    gap = 26
+    top_y = 32
     cw = (W - 2 * margin - gap) / 2.0
     ch = (H - top_y - margin - gap) / 2.0
     cards = [
@@ -1990,38 +2071,38 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
         QRectF(margin + cw + gap, top_y + ch + gap, cw, ch),
     ]
 
-    def draw_card(rect: QRectF, title: str, subtitle: str) -> QRectF:
-        p.setPen(QPen(border_c, 1.4))
+    def draw_card(rect: QRectF, tag: str, label: str) -> QRectF:
+        p.setPen(QPen(border_c, 1.3))
         p.setBrush(bg_card)
-        p.drawRoundedRect(rect, 10, 10)
+        p.drawRoundedRect(rect, 8, 8)
         p.setPen(txt_main)
-        p.setFont(_font(14, bold=True))
-        p.drawText(QRectF(rect.x() + 22, rect.y() + 14, rect.width() - 44, 24), Qt.AlignLeft | Qt.AlignVCenter, title)
-        p.setPen(txt_muted)
-        p.setFont(_font(10.3))
-        p.drawText(QRectF(rect.x() + 22, rect.y() + 40, rect.width() - 44, 20), Qt.AlignLeft | Qt.AlignVCenter, subtitle)
-        return QRectF(rect.x() + 22, rect.y() + 72, rect.width() - 44, rect.height() - 92)
+        p.setFont(_font(15, bold=True))
+        p.drawText(QRectF(rect.x() + 20, rect.y() + 14, 28, 26), Qt.AlignLeft | Qt.AlignVCenter, tag)
+        p.setFont(_font(12.5, bold=True))
+        p.drawText(QRectF(rect.x() + 48, rect.y() + 14, rect.width() - 68, 26), Qt.AlignLeft | Qt.AlignVCenter, label)
+        return QRectF(rect.x() + 22, rect.y() + 54, rect.width() - 44, rect.height() - 72)
+
+    tot = summary["calibration"]["totals"]
 
     # ---------------- Panel A: Auto-Calibration Pass Rate across 6 Datasets
     inner_a = draw_card(
         cards[0],
-        f"A. Automated Size-Standard Calibration (n = {tot['n_files']:,} .fsa Traces)",
-        f"SQ ≥ 0.75: {tot['pass_sq75_pct']:.2f}% ({tot['n_pass_sq75']:,}/{tot['n_files']:,}) • "
-        f"50-trace peak-identity F1: {gt50['exact_f1_pct']:.1f}% (Sens {gt50['exact_sensitivity_pct']:.1f}%, Spec {gt50['non_ladder_specificity_pct']:.1f}%)",
+        "A",
+        f"Automated Size-Standard Calibration (n = {tot['n_files']:,} .fsa traces; overall {tot['pass_sq75_pct']:.2f}%)",
     )
     short_names = {
-        "banayo2023_pigs": "Pigs SSR (400HD-R, n=1,518)",
-        "florida_turtles_2013_2015": "Turtles 13–15 (500-O, n=929)",
-        "florida_turtles_2016_repeats": "Turtles 2016 (500-O, n=611)",
-        "plukenetia_aflp": "Plukenetia 310 (600-O, n=852)",
-        "poelchau2012_trees_aflp": "B. simaruba AFLP (500-R, n=860)",
-        "kuesters2025_pooledpeaks": "pooledpeaks (600-O, n=12)",
+        "banayo2023_pigs": "Banayo et al. 2023 (400HD-R, n=1,518)",
+        "florida_turtles_2013_2015": "Lasala et al. 2018 (500-O, n=929)",
+        "florida_turtles_2016_repeats": "Lasala et al. 2020 (500-O, n=611)",
+        "plukenetia_aflp": "Vašek et al. 2017 (310, 600-O, n=852)",
+        "poelchau2012_trees_aflp": "Poelchau & Hamrick 2012 (500-R, n=860)",
+        "kuesters2025_pooledpeaks": "Kuesters et al. 2025 (600-O, n=12)",
     }
     studies = summary["calibration"]["studies"]
     row_h = (inner_a.height() - 26) / len(studies)
-    lbl_w = 278
+    lbl_w = 304
     bar_x0 = inner_a.x() + lbl_w
-    bar_w_max = inner_a.width() - lbl_w - 76
+    bar_w_max = inner_a.width() - lbl_w - 72
     for gx_pct in (0, 25, 50, 75, 100):
         gx = bar_x0 + bar_w_max * (gx_pct / 100.0)
         p.setPen(QPen(grid_c, 1.0, Qt.DashLine))
@@ -2031,10 +2112,10 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
         p.drawText(QRectF(gx - 24, inner_a.bottom() - 20, 48, 18), Qt.AlignCenter, f"{gx_pct}%")
 
     for i, st in enumerate(studies):
-        cy = inner_a.y() + i * row_h + (row_h - 26) * 0.5
-        bh = min(26.0, row_h * 0.56)
+        cy = inner_a.y() + i * row_h + (row_h - 28) * 0.5
+        bh = min(28.0, row_h * 0.56)
         p.setPen(txt_main)
-        p.setFont(_font(11))
+        p.setFont(_font(10.5))
         p.drawText(
             QRectF(inner_a.x(), cy, lbl_w - 10, bh),
             Qt.AlignRight | Qt.AlignVCenter,
@@ -2048,16 +2129,16 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
         p.setBrush(col)
         p.drawRoundedRect(QRectF(bar_x0, cy, bar_w_max * (val / 100.0), bh), 4, 4)
         p.setPen(txt_main)
-        p.setFont(_font(11, bold=True))
-        p.drawText(QRectF(bar_x0 + bar_w_max + 8, cy, 66, bh), Qt.AlignLeft | Qt.AlignVCenter, f"{val:.1f}%")
+        p.setFont(_font(10.8, bold=True))
+        p.drawText(QRectF(bar_x0 + bar_w_max + 8, cy, 62, bh), Qt.AlignLeft | Qt.AlignVCenter, f"{val:.1f}%")
 
     # ---------------- Panel B: Sizing Algorithm LOO Precision
     loo = summary["calibration"]["loo_algorithms_overall"]
     n_loo = loo["local_southern"]["n_traces"]
     inner_b = draw_card(
         cards[1],
-        f"B. Sizing Algorithm Precision (Interior LOO |Δbp|, n = {n_loo:,})",
-        "Leave-one-out cross-validation of interior ladder fragments on SQ ≥ 0.75 traces (lower is better)",
+        "B",
+        f"Interior Ladder LOO Error (|Δbp|, n = {n_loo:,} calibrated traces)",
     )
     meth_order = [
         ("local_southern", "Local Southern", col_green),
@@ -2068,8 +2149,8 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     max_bp = max(loo[m]["p95_bp"] for m, _, _ in meth_order) * 1.18
     bx_left = inner_b.x() + 62
     bx_w = inner_b.width() - 80
-    by_top = inner_b.y() + 14
-    by_h = inner_b.height() - 64
+    by_top = inner_b.y() + 18
+    by_h = inner_b.height() - 62
     for tick in np.linspace(0, round(max_bp, 1), 5):
         gy = by_top + by_h * (1.0 - tick / max_bp)
         p.setPen(QPen(grid_c, 1.0, Qt.DashLine))
@@ -2118,33 +2199,35 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     p.setPen(txt_muted)
     p.drawText(QRectF(bx_left + bx_w - 86, inner_b.y() - 1, 82, 20), Qt.AlignLeft | Qt.AlignVCenter, "95th %ile")
 
-    # ---------------- Panel C: Empirical Concordance & Repeatability (True % metrics ONLY — no r*100!)
+    # ---------------- Panel C: Empirical Concordance & Repeatability (%)
     pigs = summary["banayo_pigs"]
-    p_cv = pigs["tier3_leak_free_cv_120rfu"]
+    p_nest = pigs["tier3_nested_5x4_cv"]
+    p_def = pigs["tier3_shipped_default_50rfu_1bp_rescue_autobins"]
+    p_plt = pigs["plate_grouped_transfer_sensitivity"]
     turt = summary["florida_turtles_colony"]
     t_off = turt["tier2_mobility_offset_150rfu"]
     aflp = summary["poelchau_aflp"]
     pp = summary["pooledpeaks"]
     inner_c = draw_card(
         cards[2],
-        "C. Empirical Concordance, Repeatability & Peak Identity (%)",
-        "Leak-free 5-fold CV (Pigs), Developmental (Turtles), Preliminary AFLP, & 50-Trace Ladder Identity",
+        "C",
+        "Developmental Concordance & Technical Repeatability (%, clustered 95% CI)",
     )
     c_bars = [
-        ("50-Trace Ladder Peak Identity (F1)", gt50["exact_f1_pct"], col_green),
-        ("Pigs 20-SSR Leak-Free CV (GQ≥0.75 Al.)", p_cv["pass_gate_allele_concordance_pct"], col_green),
-        ("Pigs 20-SSR Leak-Free CV (All Alleles)", p_cv["allele_concordance_pct"], col_blue),
-        ("Pigs 20-SSR Leak-Free CV (All Exact GT)", p_cv["genotype_concordance_pct"], col_sky),
-        ("Pigs 25-Plate Anchors (Repeatability)", pigs["cross_plate_anchors"]["genotype_repeatability_pct"], col_green),
-        ("Turtles 7-SSR Dev. (GQ≥0.75 Alleles)", t_off["pass_gate_allele_concordance_pct"], col_green),
-        ("Turtles 7-SSR Dev. (All Exact GT)", t_off["genotype_concordance_pct"], col_blue),
-        (f"B. simaruba Prelim. AFLP ({aflp['n_binary_calls'] // 1000}k 0/1)", aflp["concordance_pct"], col_purple),
-        (f"B. simaruba AFLP Replicates ({aflp['technical_replicates']['n_pairs']} pairs)", aflp["technical_replicates"]["binary_repeatability_pct"], col_purple),
+        (f"Pigs Nested 5×4 CV (GQ≥0.75, {p_nest['pass_gate_pct']:.0f}%)", p_nest["pass_gate_genotype_concordance_pct"], p_nest["pass_gate_genotype_ci95"], col_green),
+        ("Pigs Nested 5×4 CV (All Alleles)", p_nest["allele_concordance_pct"], p_nest["allele_ci95"], col_blue),
+        ("Pigs Nested 5×4 CV (All Exact GT)", p_nest["genotype_concordance_pct"], p_nest["genotype_ci95"], col_sky),
+        ("Pigs Shipped Default (+1-bp, auto_bins)", p_def["genotype_concordance_pct"], p_def["genotype_ci95"], col_sky),
+        ("Pigs Plate-Transfer Sensitivity (Exact GT)", p_plt["genotype_concordance_pct"], p_plt["genotype_ci95"], col_orange),
+        ("Pigs 25-Plate Anchors (Repeatability)", pigs["cross_plate_anchors"]["genotype_repeatability_pct"], None, col_green),
+        ("Turtles 7-SSR Dev. (All Exact GT)", t_off["genotype_concordance_pct"], t_off["genotype_ci95"], col_blue),
+        (f"B. simaruba Prelim. AFLP ({aflp['n_binary_calls'] // 1000}k 0/1)", aflp["concordance_pct"], aflp["concordance_ci95"], col_purple),
+        (f"B. simaruba AFLP Reps ({aflp['technical_replicates']['n_pairs']} pairs)", aflp["technical_replicates"]["binary_repeatability_pct"], aflp["technical_replicates"]["binary_repeatability_ci95"], col_purple),
     ]
     callout_h = 34
     plot_h_c = inner_c.height() - callout_h - 24
     c_row_h = plot_h_c / len(c_bars)
-    c_lbl_w = 290
+    c_lbl_w = 300
     cx0 = inner_c.x() + c_lbl_w
     cw_max = inner_c.width() - c_lbl_w - 72
     for gx_pct in (0, 25, 50, 75, 100):
@@ -2154,22 +2237,29 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
         p.setPen(txt_muted)
         p.setFont(_font(9.0))
         p.drawText(QRectF(gx - 20, inner_c.y() + plot_h_c + 2, 40, 16), Qt.AlignCenter, f"{gx_pct}%")
-    for i, (lbl, val, col) in enumerate(c_bars):
+    for i, (lbl, val, ci, col) in enumerate(c_bars):
         cy = inner_c.y() + i * c_row_h + 2
         bh = min(20.0, c_row_h * 0.64)
         p.setPen(txt_main)
-        p.setFont(_font(10.3))
+        p.setFont(_font(10.0))
         p.drawText(QRectF(inner_c.x(), cy, c_lbl_w - 10, bh), Qt.AlignRight | Qt.AlignVCenter, lbl)
         p.setPen(Qt.NoPen)
         p.setBrush(bg_track)
         p.drawRoundedRect(QRectF(cx0, cy, cw_max, bh), 4, 4)
         p.setBrush(col)
         p.drawRoundedRect(QRectF(cx0, cy, cw_max * (max(0.0, min(val, 100.0)) / 100.0), bh), 4, 4)
+        if ci is not None and ci[1] > ci[0]:
+            xlo = cx0 + cw_max * (max(0.0, min(ci[0], 100.0)) / 100.0)
+            xhi = cx0 + cw_max * (max(0.0, min(ci[1], 100.0)) / 100.0)
+            ym = cy + bh * 0.5
+            p.setPen(QPen(txt_main, 1.3))
+            p.drawLine(QPointF(xlo, ym), QPointF(xhi, ym))
+            p.drawLine(QPointF(xlo, ym - 4), QPointF(xlo, ym + 4))
+            p.drawLine(QPointF(xhi, ym - 4), QPointF(xhi, ym + 4))
         p.setPen(txt_main)
-        p.setFont(_font(10.3, bold=True))
+        p.setFont(_font(10.0, bold=True))
         p.drawText(QRectF(cx0 + cw_max + 8, cy, 62, bh), Qt.AlignLeft | Qt.AlignVCenter, f"{val:.1f}%")
 
-    # Clean non-percentage callout for pooledpeaks software-to-software agreement & replicate SD
     box_c = QRectF(inner_c.x(), inner_c.bottom() - callout_h + 2, inner_c.width(), callout_h - 4)
     p.setPen(QPen(border_c, 1.0))
     p.setBrush(QColor("#F8FAFC"))
@@ -2179,7 +2269,7 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     p.drawText(
         box_c.adjusted(10, 0, -10, 0),
         Qt.AlignLeft | Qt.AlignVCenter,
-        f"pooledpeaks (Kuesters et al. 2025): rep. SD = {pp['overall_replicate_sd_bp']:.3f} bp "
+        f"Kuesters et al. 2025: rep. SD = {pp['overall_replicate_sd_bp']:.3f} bp "
         f"(3730: {pp['run2012_3730_sd_bp']:.3f}; SeqStudio: {pp['run2022_seqstudio_sd_bp']:.3f}) • "
         f"Shae_10 software agreement r = {pp['pooled_shae10_allele_freq_pearson_r']:.4f} (n={pp['pooled_shae10_n_allele_points']})",
     )
@@ -2191,14 +2281,13 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     tp_bench = pigs["throughput_benchmark"]
     inner_d = draw_card(
         cards[3],
-        "D. SQLite Archive Search Latency (1k → 100k) & Real Disk Indexing",
-        f"Real .fsa disk index: {ridx['files_per_sec']:.0f} files/s ({ridx['n_files_indexed']:,} files in {ridx['wall_sec']:.1f}s) • "
-        f"Batch score: {tp_bench['traces_per_sec']:.1f} traces/s, {tp_bench['peak_rss_mb']:.0f} MB RSS",
+        "D",
+        f"SQLite Archive Scaling (1k → 100k) · Disk Index {ridx['files_per_sec']:.0f}/s · Score {tp_bench['traces_per_sec']:.1f}/s",
     )
     dx_left = inner_d.x() + 64
     dx_w = inner_d.width() - 134
-    dy_top = inner_d.y() + 22
-    dy_h = inner_d.height() - 72
+    dy_top = inner_d.y() + 26
+    dy_h = inner_d.height() - 74
     max_ms = max(max(s["query_p95_ms"] for s in scales) * 1.28, 10.0)
     max_mb = max(s["db_size_mb"] for s in scales) * 1.25
 
@@ -2251,10 +2340,8 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
     for idx_pt, (pt, sc) in enumerate(zip(pts_p50, scales)):
         p.setPen(col_blue)
         p.setFont(_font(9.5, bold=True))
-        if idx_pt == 0:
+        if idx_pt <= 1:
             p.drawText(QRectF(pt.x() + 10, pt.y() - 18, 62, 16), Qt.AlignLeft | Qt.AlignVCenter, f"{sc['query_p50_ms']:.2f} ms")
-        elif idx_pt == 1:
-            p.drawText(QRectF(pt.x() + 10, pt.y() - 16, 62, 16), Qt.AlignLeft | Qt.AlignVCenter, f"{sc['query_p50_ms']:.2f} ms")
         else:
             p.drawText(QRectF(pt.x() - 36, pt.y() - 24, 72, 18), Qt.AlignCenter, f"{sc['query_p50_ms']:.1f} ms")
     for idx_pt, (pt95, sc) in enumerate(zip(pts_p95, scales)):
@@ -2265,7 +2352,7 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
             p.drawText(QRectF(pt95.x() - 44, pt95.y() + y_off, 88, 18), Qt.AlignCenter, f"{sc['query_p95_ms']:.1f} ms")
 
     lx = dx_left + 8
-    ly = dy_top - 12
+    ly = dy_top - 16
     for col, txt in ((col_blue, "Query p50 (ms)"), (col_vermil, "Query p95 (ms)"), (col_orange, "SQLite Size (MB)")):
         p.setBrush(col)
         p.setPen(Qt.NoPen)
@@ -2276,22 +2363,27 @@ def render_validation_figure(summary: dict, out_path: Path) -> None:
         lx += 136
 
     p.end()
-    img.setDotsPerMeterX(11811)  # 300 DPI PNG pHYs metadata (set after painting so Qt font metrics stay 96-DPI pixel-exact)
+    img.setDotsPerMeterX(11811)
     img.setDotsPerMeterY(11811)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(out_path))
-    print(f"\n==> Saved publication-style light-background benchmark figure: {out_path}")
+    print(f"\n==> Saved caption-ready light-background benchmark figure: {out_path}")
 
 
 # -------------------------------------------- Markdown Report Writer
 def write_markdown_report(summary: dict, out_path: Path) -> None:
+    prov = summary.get("provenance", {})
     cal = summary["calibration"]
     tot = cal["totals"]
-    gt50 = summary["independent_ladder_50"]
     pigs = summary["banayo_pigs"]
-    p_cv = pigs["tier3_leak_free_cv_120rfu"]
-    p_def = pigs["tier3_leak_free_cv_shipped_default_50rfu"]
-    p_rm = pigs["tier3_leak_free_cv_rolling_min_120rfu"]
+    p_nest = pigs["tier3_nested_5x4_cv"]
+    p_120 = pigs["tier3_global_cv_120rfu_peak_preserving"]
+    p_rm = pigs["tier3_global_cv_120rfu_rolling_min"]
+    p_def_auto = pigs["tier3_shipped_default_50rfu_1bp_rescue_autobins"]
+    p_def_065 = pigs["tier3_shipped_default_50rfu_1bp_rescue_065"]
+    p_def_nores = pigs["tier3_shipped_default_50rfu_no_rescue_065"]
+    p_plt = pigs["plate_grouped_transfer_sensitivity"]
+    p_tests = pigs["paired_statistical_tests"]
     turt = summary["florida_turtles_colony"]
     t_off = turt["tier2_mobility_offset_150rfu"]
     t_def = turt["tier2_shipped_default_50rfu"]
@@ -2306,10 +2398,22 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
     def _ci(pair) -> str:
         return f"({pair[0]:.2f}–{pair[1]:.2f}%)"
 
+    def _fmt_p(pv: float) -> str:
+        return "< 0.0001" if pv < 1e-4 else f"{pv:.4f}"
+
     lines = [
-        f"# FragmentMapper v{__version__} — Reproducible External Validation & Performance Report",
+        f"# FragmentMapper v{__version__} — Reproducible Validation & Performance Report",
         "",
-        f"Generated reproducibly via `benchmarks/download_datasets.py` (checksums in `benchmarks/dataset_manifest.sha256`, pinned environments in `benchmarks/requirements_bench.txt`) and `benchmarks/run_validation.py` from **{tot['n_files']:,} publicly archived `.fsa` traces** across **{tot['n_datasets_fsa']} datasets from {tot['n_research_groups']} independent research groups** (plus **{hid['n_files']} encrypted ABIF v3.00 `.hid` robustness checks**).",
+        f"Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) "
+        f"(Git commit `{prov.get('git_commit', 'unknown')[:12]}`, dirty=`{prov.get('git_dirty')}`, "
+        f"protocol SHA-256 `{str(prov.get('protocol_sha256', ''))[:16]}`). "
+        f"Datasets verified via `benchmarks/download_datasets.py --verify-only` against `benchmarks/dataset_manifest.sha256` "
+        f"(**{tot['n_files']:,} publicly archived `.fsa` traces** across **{tot['n_datasets_fsa']} datasets from {tot['n_research_groups']} independent research groups**, plus **{hid['n_files']} encrypted ABIF v3.00 `.hid` robustness checks**).",
+        "",
+        "> **Scope & Developmental Disclosure:** All public datasets below were visible during v0.1.4–v0.3.0 algorithm development. "
+        "Nested and grouped cross-validation cleanly evaluates bin learning and hyperparameter selection without fold leakage, "
+        "while prospective validation of the frozen v0.4.0 software requires an unseen external dataset (planned separately). "
+        "All genotyping and AFLP confidence intervals use clustered bootstrap resampling of whole individuals/trees (`B = 2,000`, `seed = 42`).",
         "",
         "Per-sample and per-locus audit tables are exported alongside this report in `benchmarks/results/pigs_cv_calls.csv`, `benchmarks/results/turtles_calls.csv`, and `benchmarks/results/per_locus_summary.csv`.",
         "",
@@ -2334,19 +2438,9 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
             f"**{tot['n_pass_sq75']:,} / {tot['n_files']:,} ({tot['pass_sq75_pct']:.2f}%)** {_ci(tot['pass_sq75_ci95'])} | "
             f"**{tot['pass_unified_pct']:.2f}%** | — | **{cal['loo_algorithms_overall']['local_southern']['median_bp']:.3f} bp** | **{tot['overall_traces_per_sec']:.1f} /s** |",
             "",
-            f"- **Legacy Model 310 Multicomponent Deconvolution (`MTRX(4)`) Ablation** (*Plukenetia volubilis*, `n = {mtrx['n_tested']}` traces): without automatic `MTRX(4)` spectral deconvolution, calibration passed on **{mtrx['pass_without_mtrx_pct']:.1f}%** (`{mtrx['pass_without_mtrx']}/{mtrx['n_tested']}`); with automatic `MTRX(4)` deconvolution enabled in `AbifFile.traces()`, calibration increased to **{mtrx['pass_with_mtrx_pct']:.1f}%** (`{mtrx['pass_with_mtrx']}/{mtrx['n_tested']}`).",
+            f"- **Legacy Model 310 Multicomponent Deconvolution (`MTRX(4)`) Ablation** (Vašek et al., 2017, `n = {mtrx['n_tested']}` traces): without automatic `MTRX(4)` spectral deconvolution, calibration passed on **{mtrx['pass_without_mtrx_pct']:.1f}%** (`{mtrx['pass_without_mtrx']}/{mtrx['n_tested']}`); with automatic `MTRX(4)` deconvolution enabled in `AbifFile.traces()`, calibration increased to **{mtrx['pass_with_mtrx_pct']:.1f}%** (`{mtrx['pass_with_mtrx']}/{mtrx['n_tested']}`).",
             f"- **Encrypted ABIF v3.00 `.hid` Robustness Check** ({hid['source']}): **{hid['n_cleanly_detected_and_rejected']}/{hid['n_files']}** encrypted `.hid` files were cleanly detected (`data_kind=\"encrypted\"`) and rejected with a descriptive `ABIFError`.",
-            "",
-            "### 1B. Independent 50-Trace Ladder Peak-Identity Ground-Truth Validation",
-            "",
-            f"Evaluated on `benchmarks/annotated_ladders_50.json` (**{gt50['n_valid_traces']} valid ladders** with **{gt50['total_gt_peaks']:,} verified physical ladder peaks** and **{gt50['total_non_ladder_candidates']:,} non-ladder candidate peaks**, plus **{gt50['n_failed_injection_traces']} failed/noise-only capillary injection**):",
-            "",
-            f"- **Exact Fragment-Identity Sensitivity (Recall):** **{gt50['exact_sensitivity_pct']:.2f}%** 95% CI {_ci(gt50['exact_sensitivity_ci95'])} (`{gt50['exact_tp']:,} / {gt50['total_gt_peaks']:,}` peaks within `±4` scans with exact size label).",
-            f"- **Exact Fragment-Identity Precision:** **{gt50['exact_precision_pct']:.2f}%** 95% CI {_ci(gt50['exact_precision_ci95'])} (`{gt50['wrong_label_fp']}` wrong-label + `{gt50['spurious_fp']}` spurious peaks).",
-            f"- **Exact Fragment-Identity F1:** **{gt50['exact_f1_pct']:.2f}%**.",
-            f"- **Non-Ladder Candidate Specificity:** **{gt50['non_ladder_specificity_pct']:.2f}%** 95% CI {_ci(gt50['non_ladder_specificity_ci95'])} against `{gt50['total_non_ladder_candidates']:,}` background/crosstalk candidate peaks.",
-            f"- **Full-Ladder Exact Trace Match:** **{gt50['n_valid_full_exact_traces']} / {gt50['n_valid_traces']} ({gt50['full_exact_trace_pct']:.1f}%)** valid traces matched every single peak with zero errors.",
-            f"- **Failed-Injection Specificity Control:** **{gt50['n_failed_injection_rejected']} / {gt50['n_failed_injection_traces']}** cleanly rejected (`SQ < 0.75`).",
+            "- **Blinded Ladder Peak-Identity Validation:** The algorithm-seeded 50-trace ladder ground-truth script used in v0.3.0 was removed in v0.4.0 to eliminate incorporation bias. Independent blinded manual ladder annotation and evaluation is supported via the standalone tool `benchmarks/annotate_ladders_blind.py` (which displays raw ladder fluorescence and unlabeled SciPy peak candidates without loading predictions from any tool).",
             "",
             "## 2. Internal Size-Standard Calibration Algorithm Precision (Interior LOO)",
             "",
@@ -2368,27 +2462,83 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
             "",
             "## 3. Empirical Diploid Microsatellite Concordance vs. Published Reference Genotypes",
             "",
-            "All calls are evaluated strictly: incomplete off-bin calls (`?`) are never dropped or duplicated into homozygotes (`120/?` is scored strictly discordant).",
+            "All calls are evaluated strictly: off-bin calls (`?`) are never dropped or duplicated into homozygotes (`120/?` is scored strictly discordant). All confidence intervals below are **95% whole-individual clustered bootstrap CIs** (`B = 2,000`).",
             "",
             "### 3A. Banayo et al. (2023) — Philippine Pigs (196 Individuals × 20 ISAG–FAO Dinucleotide SSRs, `10.5061/dryad.b8gtht7gg`)",
             "",
-            "Strict 5-fold cross-validated empirical bin calibration (training-fold-only allele catalogues and marker search bounds; zero test-fold alleles in bin definitions):",
+            f"> **Developmental CV Note:** {pigs['evaluation_note']}",
             "",
-            "| Evaluation Tier / Preset | Held-Out Calls | Allele Concordance (95% CI) | Exact Diploid GT Concordance (95% CI) | Off-Bin `?` Rate |",
-            "|---|---:|---:|---:|---:|",
-            f"| Tier 1 — Uncalibrated Nominal Integer Bins (`120 RFU`) | {pigs['tier1_nominal']['n_genotypes']:,} | {pigs['tier1_nominal']['allele_concordance_pct']:.2f}% | {pigs['tier1_nominal']['genotype_concordance_pct']:.2f}% {_ci(pigs['tier1_nominal']['genotype_ci95'])} | {pigs['tier1_nominal']['offbin_pct']:.2f}% |",
-            f"| Tier 2 — Unsupervised `Run Mobility Offset` on Nominal Bins (`120 RFU`) | {pigs['tier2_unsupervised_offset']['n_genotypes']:,} | {pigs['tier2_unsupervised_offset']['allele_concordance_pct']:.2f}% | {pigs['tier2_unsupervised_offset']['genotype_concordance_pct']:.2f}% {_ci(pigs['tier2_unsupervised_offset']['genotype_ci95'])} | {pigs['tier2_unsupervised_offset']['offbin_pct']:.2f}% |",
-            f"| Tier 3 — Leak-Free 5-Fold CV (`120 RFU`, `peak_preserving`, **All held-out calls**) | {p_cv['n_genotypes']:,} | **{p_cv['allele_concordance_pct']:.2f}%** {_ci(p_cv['allele_ci95'])} | **{p_cv['genotype_concordance_pct']:.2f}%** {_ci(p_cv['genotype_ci95'])} | {p_cv['offbin_pct']:.2f}% |",
-            f"| Tier 3 — Leak-Free 5-Fold CV (`120 RFU`, in-catalogue subset only) | {p_cv['in_catalogue_n']:,} | {p_cv['in_catalogue_allele_concordance_pct']:.2f}% | {p_cv['in_catalogue_genotype_concordance_pct']:.2f}% {_ci(p_cv['in_catalogue_genotype_ci95'])} | — |",
-            f"| Tier 3 — Automated Pass Gate (`GQ ≥ 0.75`, **{p_cv['pass_gate_pct']:.1f}%** of held-out calls) | {p_cv['pass_gate_n']:,} | **{p_cv['pass_gate_allele_concordance_pct']:.2f}%** {_ci(p_cv['pass_gate_allele_ci95'])} | **{p_cv['pass_gate_genotype_concordance_pct']:.2f}%** {_ci(p_cv['pass_gate_genotype_ci95'])} | — |",
-            f"| Tier 3 — Flagged for Visual Review (`GQ < 0.75`, {p_cv['flagged_pct']:.1f}% of calls) | {p_cv['flagged_n']:,} | {p_cv['flagged_allele_concordance_pct']:.2f}% | {p_cv['flagged_genotype_concordance_pct']:.2f}% | — |",
-            f"| Shipped `Microsatellite Default` (`50 RFU`, `peak_preserving`, all held-out) | {p_def['n_genotypes']:,} | {p_def['allele_concordance_pct']:.2f}% | {p_def['genotype_concordance_pct']:.2f}% {_ci(p_def['genotype_ci95'])} (`GQ≥0.75`: {p_def['pass_gate_genotype_concordance_pct']:.2f}% on {p_def['pass_gate_pct']:.1f}%) | {p_def['offbin_pct']:.2f}% |",
-            f"| Ablation: Legacy `rolling_min` Baseline (`120 RFU`, all held-out) | {p_rm['n_genotypes']:,} | {p_rm['allele_concordance_pct']:.2f}% | {p_rm['genotype_concordance_pct']:.2f}% {_ci(p_rm['genotype_ci95'])} (`GQ≥0.75`: {p_rm['pass_gate_genotype_concordance_pct']:.2f}% on {p_rm['pass_gate_pct']:.1f}%) | {p_rm['offbin_pct']:.2f}% |",
+            "All 20 loci of each individual share one global 5-fold assignment (`seed = 42`). Allele catalogues, marker search bounds, and empirical bin positions are learned strictly from training folds (including Tier 1 and Tier 2). Shipped-default runs apply `apply_project_1bp_rescue` on isolated per-fold copies, matching the GUI and CLI.",
             "",
-            f"- **Novel Held-Out Alleles:** `{p_cv['novel_allele_n']}` held-out test genotypes carried at least one rare allele absent from the 4 training folds; FragmentMapper flagged **{p_cv['novel_allele_flagged_ob_or_lowgq_n']} / {p_cv['novel_allele_n']} ({p_cv['novel_allele_flagged_pct']:.1f}%)** cleanly as off-bin (`?`/`OB`) or `GQ < 0.75` for visual review.",
-            f"- **Why Tier 2 Unsupervised Offset is ~{pigs['tier2_unsupervised_offset']['genotype_concordance_pct']:.0f}%:** Without a kit `Bins.txt` file, several Banayo dinucleotide markers exhibit systematic ±2–4 bp dye/kit offsets exceeding one repeat unit; unsupervised nearest-integer shift locks onto the wrong repeat phase, confirming why kit bin definitions (Tier 3) or visual bin alignment are required for dinucleotide panels.",
+            "| Evaluation Tier / Preset | Held-Out Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | `GQ ≥ 0.75` Pass Gate (Retained / Flagged) | Off-Bin `?` |",
+            "|---|---:|---:|---:|---:|---:|",
+            f"| Tier 1 — Leak-Free Training-Catalogue Nominal (`120 RFU`) | {pigs['tier1_leak_free_nominal']['n_genotypes']:,} | {pigs['tier1_leak_free_nominal']['allele_concordance_pct']:.2f}% {_ci(pigs['tier1_leak_free_nominal']['allele_ci95'])} | {pigs['tier1_leak_free_nominal']['genotype_concordance_pct']:.2f}% {_ci(pigs['tier1_leak_free_nominal']['genotype_ci95'])} | {pigs['tier1_leak_free_nominal']['pass_gate_genotype_concordance_pct']:.2f}% ({pigs['tier1_leak_free_nominal']['pass_gate_pct']:.1f}% / {pigs['tier1_leak_free_nominal']['flagged_pct']:.1f}%) | {pigs['tier1_leak_free_nominal']['offbin_pct']:.2f}% |",
+            f"| Tier 2 — Leak-Free Test-Fold Unsupervised Offset (`120 RFU`) | {pigs['tier2_leak_free_unsupervised_offset']['n_genotypes']:,} | {pigs['tier2_leak_free_unsupervised_offset']['allele_concordance_pct']:.2f}% {_ci(pigs['tier2_leak_free_unsupervised_offset']['allele_ci95'])} | {pigs['tier2_leak_free_unsupervised_offset']['genotype_concordance_pct']:.2f}% {_ci(pigs['tier2_leak_free_unsupervised_offset']['genotype_ci95'])} | {pigs['tier2_leak_free_unsupervised_offset']['pass_gate_genotype_concordance_pct']:.2f}% ({pigs['tier2_leak_free_unsupervised_offset']['pass_gate_pct']:.1f}% / {pigs['tier2_leak_free_unsupervised_offset']['flagged_pct']:.1f}%) | {pigs['tier2_leak_free_unsupervised_offset']['offbin_pct']:.2f}% |",
+            f"| **Tier 3 — Nested 5×4 CV (inner grid tuning, all held-out)** | {p_nest['n_genotypes']:,} | **{p_nest['allele_concordance_pct']:.2f}%** {_ci(p_nest['allele_ci95'])} | **{p_nest['genotype_concordance_pct']:.2f}%** {_ci(p_nest['genotype_ci95'])} | **{p_nest['pass_gate_genotype_concordance_pct']:.2f}%** {_ci(p_nest['pass_gate_genotype_ci95'])} ({p_nest['pass_gate_pct']:.1f}% / {p_nest['flagged_pct']:.1f}%) | {p_nest['offbin_pct']:.2f}% |",
+            f"| Tier 3 — Shipped Default (`50 RFU`, `+1-bp rescue`, `auto_bins`) | {p_def_auto['n_genotypes']:,} | {p_def_auto['allele_concordance_pct']:.2f}% {_ci(p_def_auto['allele_ci95'])} | {p_def_auto['genotype_concordance_pct']:.2f}% {_ci(p_def_auto['genotype_ci95'])} | {p_def_auto['pass_gate_genotype_concordance_pct']:.2f}% ({p_def_auto['pass_gate_pct']:.1f}% / {p_def_auto['flagged_pct']:.1f}%) | {p_def_auto['offbin_pct']:.2f}% |",
+            f"| Tier 3 — Shipped Default (`50 RFU`, `+1-bp rescue`, `±0.65 bp`) | {p_def_065['n_genotypes']:,} | {p_def_065['allele_concordance_pct']:.2f}% {_ci(p_def_065['allele_ci95'])} | {p_def_065['genotype_concordance_pct']:.2f}% {_ci(p_def_065['genotype_ci95'])} | {p_def_065['pass_gate_genotype_concordance_pct']:.2f}% ({p_def_065['pass_gate_pct']:.1f}% / {p_def_065['flagged_pct']:.1f}%) | {p_def_065['offbin_pct']:.2f}% |",
+            f"| Ablation: Shipped Default without 1-bp rescue (`50 RFU`, `±0.65`) | {p_def_nores['n_genotypes']:,} | {p_def_nores['allele_concordance_pct']:.2f}% {_ci(p_def_nores['allele_ci95'])} | {p_def_nores['genotype_concordance_pct']:.2f}% {_ci(p_def_nores['genotype_ci95'])} | {p_def_nores['pass_gate_genotype_concordance_pct']:.2f}% ({p_def_nores['pass_gate_pct']:.1f}% / {p_def_nores['flagged_pct']:.1f}%) | {p_def_nores['offbin_pct']:.2f}% |",
+            f"| Tier 3 — Fixed `120 RFU`, `peak_preserving`, `±0.65 bp` | {p_120['n_genotypes']:,} | {p_120['allele_concordance_pct']:.2f}% {_ci(p_120['allele_ci95'])} | {p_120['genotype_concordance_pct']:.2f}% {_ci(p_120['genotype_ci95'])} | {p_120['pass_gate_genotype_concordance_pct']:.2f}% ({p_120['pass_gate_pct']:.1f}% / {p_120['flagged_pct']:.1f}%) | {p_120['offbin_pct']:.2f}% |",
+            f"| Ablation: Fixed `120 RFU`, `rolling_min`, `±0.65 bp` | {p_rm['n_genotypes']:,} | {p_rm['allele_concordance_pct']:.2f}% {_ci(p_rm['allele_ci95'])} | {p_rm['genotype_concordance_pct']:.2f}% {_ci(p_rm['genotype_ci95'])} | {p_rm['pass_gate_genotype_concordance_pct']:.2f}% ({p_rm['pass_gate_pct']:.1f}% / {p_rm['flagged_pct']:.1f}%) | {p_rm['offbin_pct']:.2f}% |",
+            f"| **Plate-Grouped Transfer Sensitivity** (whole-plate folds per group) | {p_plt['n_genotypes']:,} | {p_plt['allele_concordance_pct']:.2f}% {_ci(p_plt['allele_ci95'])} | {p_plt['genotype_concordance_pct']:.2f}% {_ci(p_plt['genotype_ci95'])} | {p_plt['pass_gate_genotype_concordance_pct']:.2f}% ({p_plt['pass_gate_pct']:.1f}% / {p_plt['flagged_pct']:.1f}%) | {p_plt['offbin_pct']:.2f}% |",
             "",
-            "**Discordant-Call Failure-Mode Breakdown (Tier 3, `120 RFU`, all held-out calls):**",
+            f"- **Novel Held-Out Alleles (Nested 5×4 CV):** `{p_nest['novel_allele_n']}` held-out test genotypes carried at least one rare allele absent from the 4 training folds; FragmentMapper flagged **{p_nest['novel_allele_flagged_ob_or_lowgq_n']} / {p_nest['novel_allele_n']} ({p_nest['novel_allele_flagged_pct']:.1f}%)** cleanly as off-bin (`?`/`OB`) or `GQ < 0.75` for visual review (in-catalogue exact GT: **{p_nest['in_catalogue_genotype_concordance_pct']:.2f}%** on `{p_nest['in_catalogue_n']:,}` calls).",
+            "",
+            "**Nested 5×4 CV Outer-Fold Selections & Test Accuracy:**",
+            "",
+            "| Outer Fold | Chosen `(baseline, min_rfu, ±bin_hw)` | Inner 4-Fold GT | Outer Test GT | Outer Test Alleles | Held-Out Calls |",
+            "|---:|---|---:|---:|---:|---:|",
+        ]
+    )
+    for fd in p_nest["per_outer_fold"]:
+        lines.append(
+            f"| Fold {fd['outer_fold']} | `{fd['chosen_baseline']}`, `{int(fd['chosen_min_rfu'])} RFU`, `±{fd['chosen_bin_hw_bp']} bp` | "
+            f"{fd['inner_cv_gt_concordance_pct']:.2f}% | **{fd['outer_test_gt_concordance_pct']:.2f}%** | "
+            f"{fd['outer_test_allele_concordance_pct']:.2f}% | {fd['n_genotypes']} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "**Paired Statistical Comparisons on Identical Held-Out Genotypes (Whole-Pig Clustered Bootstrap Diff CI + McNemar's Test):**",
+            "",
+            "| Comparison (`A` vs `B`) | `A` Exact GT | `B` Exact GT | Paired Δ (`A - B`, Cluster 95% CI) | Discordant (`A+/B-` vs `A-/B+`) | McNemar *p* |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for tk in (
+        "peak_preserving_vs_rolling_min_120rfu",
+        "shipped_default_with_vs_without_1bp_rescue",
+        "nested_cv_vs_shipped_default_auto",
+    ):
+        pt = p_tests[tk]
+        dci = pt["diff_ci95_cluster_bootstrap"]
+        lines.append(
+            f"| {pt['label_a']} vs. {pt['label_b']} | {pt['gt_a_pct']:.2f}% | {pt['gt_b_pct']:.2f}% | "
+            f"{pt['diff_pct']:+.2f}% ({dci[0]:+.2f} to {dci[1]:+.2f}%) | "
+            f"{pt['only_a']} vs {pt['only_b']} | {_fmt_p(pt['p_value'])} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "**Plate Distribution Across Multiplex Groups (`AbifFile.header().container`):**",
+            "",
+            "| Multiplex Group | Individuals | Distinct Plates | Largest Single Plate (`n`, % of group) | Plate-Transfer Exact GT |",
+            "|---|---:|---:|---|---:|",
+        ]
+    )
+    for g, pinfo in sorted(pigs["plates_per_group"].items()):
+        pg_gt = p_plt["by_group"].get(g, {}).get("genotype_concordance_pct", 0.0)
+        lines.append(
+            f"| `{g}` | {pinfo['n_individuals']} | {pinfo['n_plates']} | "
+            f"`{pinfo['largest_plate_name']}` ({pinfo['largest_plate_n']}, {pinfo['largest_plate_pct']:.1f}%) | {pg_gt:.2f}% |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "**Discordant-Call Failure-Mode Breakdown (Global 5-Fold CV, `120 RFU`, all held-out calls):**",
             "",
             "| Failure Category | Count |",
             "|---|---:|",
@@ -2400,23 +2550,22 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
     lines.extend(
         [
             "",
-            "### 3B. SW Florida Loggerhead Sea Turtles (2016) — 37 Individuals × 7 Tetranucleotide SSRs (`10.5061/dryad.t38b3k2`)",
+            "### 3B. Lasala et al. (2020) — SW Florida Loggerhead Sea Turtles (Developmental: 37 Individuals × 7 Tetranucleotide SSRs, `10.5061/dryad.t38b3k2`)",
             "",
-            f"> **Developmental Evaluation Note:** {turt['evaluation_note']}",
+            f"> **Developmental Diagnostic Note:** {turt['evaluation_note']}",
             "",
-            "| Evaluation Tier / Preset | Locus Calls | Allele Concordance (95% CI) | Exact Diploid GT Concordance (95% CI) |",
-            "|---|---:|---:|---:|",
-            f"| Tier 1 — Nominal Bins (`150 RFU`) | {turt['tier1_nominal_150rfu']['n_genotypes']} | {turt['tier1_nominal_150rfu']['allele_concordance_pct']:.2f}% | {turt['tier1_nominal_150rfu']['genotype_concordance_pct']:.2f}% {_ci(turt['tier1_nominal_150rfu']['genotype_ci95'])} |",
-            f"| Tier 2 — `Run Mobility Offset` (`150 RFU`, `peak_preserving`, all calls) | {t_off['n_genotypes']} | **{t_off['allele_concordance_pct']:.2f}%** {_ci(t_off['allele_ci95'])} | **{t_off['genotype_concordance_pct']:.2f}%** {_ci(t_off['genotype_ci95'])} |",
-            f"| Tier 2 — Automated Pass Gate (`GQ ≥ 0.75`, {t_off['pass_gate_pct']:.1f}% of calls) | {t_off['pass_gate_n']} | **{t_off['pass_gate_allele_concordance_pct']:.2f}%** | **{t_off['pass_gate_genotype_concordance_pct']:.2f}%** {_ci(t_off['pass_gate_genotype_ci95'])} |",
-            f"| Shipped `Microsatellite Default` (`50 RFU`, `peak_preserving`, +Offset) | {t_def['n_genotypes']} | {t_def['allele_concordance_pct']:.2f}% | {t_def['genotype_concordance_pct']:.2f}% (`GQ≥0.75`: {t_def['pass_gate_genotype_concordance_pct']:.2f}% on {t_def['pass_gate_pct']:.1f}%) |",
-            f"| Ablation: Legacy `rolling_min` (`150 RFU`, +Offset) | {t_rm['n_genotypes']} | {t_rm['allele_concordance_pct']:.2f}% | {t_rm['genotype_concordance_pct']:.2f}% (`GQ≥0.75`: {t_rm['pass_gate_genotype_concordance_pct']:.2f}% on {t_rm['pass_gate_pct']:.1f}%) |",
+            "| Evaluation Tier / Preset | Locus Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | `GQ ≥ 0.75` Pass Gate (Retained / Flagged) |",
+            "|---|---:|---:|---:|---:|",
+            f"| Tier 1 — Nominal Bins (`150 RFU`) | {turt['tier1_nominal_150rfu']['n_genotypes']} | {turt['tier1_nominal_150rfu']['allele_concordance_pct']:.2f}% | {turt['tier1_nominal_150rfu']['genotype_concordance_pct']:.2f}% {_ci(turt['tier1_nominal_150rfu']['genotype_ci95'])} | — |",
+            f"| Tier 2 — `Run Mobility Offset` (`150 RFU`, `peak_preserving`) | {t_off['n_genotypes']} | **{t_off['allele_concordance_pct']:.2f}%** {_ci(t_off['allele_ci95'])} | **{t_off['genotype_concordance_pct']:.2f}%** {_ci(t_off['genotype_ci95'])} | {t_off['pass_gate_genotype_concordance_pct']:.2f}% {_ci(t_off['pass_gate_genotype_ci95'])} ({t_off['pass_gate_pct']:.1f}% / {t_off['flagged_pct']:.1f}%) |",
+            f"| Shipped `Microsatellite Default` (`50 RFU`, `peak_preserving`, +Offset) | {t_def['n_genotypes']} | {t_def['allele_concordance_pct']:.2f}% {_ci(t_def['allele_ci95'])} | {t_def['genotype_concordance_pct']:.2f}% {_ci(t_def['genotype_ci95'])} | {t_def['pass_gate_genotype_concordance_pct']:.2f}% ({t_def['pass_gate_pct']:.1f}% / {t_def['flagged_pct']:.1f}%) |",
+            f"| Ablation: Legacy `rolling_min` (`150 RFU`, +Offset) | {t_rm['n_genotypes']} | {t_rm['allele_concordance_pct']:.2f}% {_ci(t_rm['allele_ci95'])} | {t_rm['genotype_concordance_pct']:.2f}% {_ci(t_rm['genotype_ci95'])} | {t_rm['pass_gate_genotype_concordance_pct']:.2f}% ({t_rm['pass_gate_pct']:.1f}% / {t_rm['flagged_pct']:.1f}%) |",
             "",
             "## 4. Preliminary AFLP Scoring, Pooled-Peak Agreement & Replicate Reproducibility",
             "",
-            f"- **Poelchau & Hamrick (2012) *Bursera simaruba* AFLP (Preliminary / Experimental)** (`10.5061/dryad.jr421`, **{aflp['n_trees_scored']} calibrated trees × {aflp['n_loci']} loci = {aflp['n_binary_calls']:,} binary 0/1 calls**): uncurated nominal-bin concordance **{aflp['concordance_pct']:.2f}%** 95% CI {_ci(aflp['concordance_ci95'])} (sensitivity {aflp['sensitivity_pct']:.2f}%, specificity {aflp['specificity_pct']:.2f}%, F1 {aflp['f1_pct']:.2f}%, Cohen's κ = {aflp['cohens_kappa']:.4f}). *Caveat:* AFLP support is preliminary/experimental and requires manual bin curation and locus-specific RFU thresholds to reach publication-grade error rates.",
-            f"- **AFLP Technical Replicate Repeatability** (`{aflp['technical_replicates']['n_pairs']}` `_rep_` pairs, `{aflp['technical_replicates']['n_binary_comparisons']:,}` locus comparisons): **{aflp['technical_replicates']['binary_repeatability_pct']:.2f}%** 95% CI {_ci(aflp['technical_replicates']['binary_repeatability_ci95'])} (mismatch error **{aflp['technical_replicates']['mismatch_error_pct']:.2f}%**, median Jaccard **{aflp['technical_replicates']['median_jaccard']:.4f}**).",
-            f"- **Banayo et al. (2023) 25 Cross-Plate Anchor Runs (`S0005`)** (`{pigs['cross_plate_anchors']['n_anchor_runs']}` runs, `{pigs['cross_plate_anchors']['n_locus_calls']}` locus calls): genotype repeatability **{pigs['cross_plate_anchors']['genotype_repeatability_pct']:.2f}%** 95% CI {_ci(pigs['cross_plate_anchors']['genotype_repeatability_ci95'])}; cross-plate sizing SD across allele series: **min {pigs['cross_plate_anchors']['min_sizing_sd_bp']:.4f} bp**, **median {pigs['cross_plate_anchors']['median_sizing_sd_bp']:.4f} bp**, **max {pigs['cross_plate_anchors']['max_sizing_sd_bp']:.4f} bp**.",
+            f"- **Poelchau & Hamrick (2012) *Bursera simaruba* AFLP (Preliminary / Experimental)** (`10.5061/dryad.jr421`, **{aflp['n_trees_scored']} calibrated trees × {aflp['n_loci']} loci = {aflp['n_binary_calls']:,} binary 0/1 calls**): uncurated nominal-bin concordance **{aflp['concordance_pct']:.2f}%** (tree-clustered 95% CI {_ci(aflp['concordance_ci95'])}; sensitivity {aflp['sensitivity_pct']:.2f}%, specificity {aflp['specificity_pct']:.2f}%, F1 {aflp['f1_pct']:.2f}%, Cohen's κ = {aflp['cohens_kappa']:.4f}). *Caveat:* AFLP support is preliminary/experimental and requires manual bin curation and locus-specific RFU thresholds.",
+            f"- **AFLP Technical Replicate Repeatability** (`{aflp['technical_replicates']['n_pairs']}` `_rep_` pairs, `{aflp['technical_replicates']['n_binary_comparisons']:,}` locus comparisons): **{aflp['technical_replicates']['binary_repeatability_pct']:.2f}%** (pair-clustered 95% CI {_ci(aflp['technical_replicates']['binary_repeatability_ci95'])}; mismatch error **{aflp['technical_replicates']['mismatch_error_pct']:.2f}%**, median Jaccard **{aflp['technical_replicates']['median_jaccard']:.4f}**).",
+            f"- **Banayo et al. (2023) 25 Cross-Plate Anchor Runs (`S0005`)** (`{pigs['cross_plate_anchors']['n_anchor_runs']}` runs, `{pigs['cross_plate_anchors']['n_locus_calls']}` locus calls): genotype repeatability **{pigs['cross_plate_anchors']['genotype_repeatability_pct']:.2f}%**; cross-plate sizing SD across allele series: **min {pigs['cross_plate_anchors']['min_sizing_sd_bp']:.4f} bp**, **median {pigs['cross_plate_anchors']['median_sizing_sd_bp']:.4f} bp**, **max {pigs['cross_plate_anchors']['max_sizing_sd_bp']:.4f} bp**.",
             f"- **Kuesters et al. (2025) `pooledpeaks` Technical Replicates & Software Agreement** (`10.21105/joss.07853`, 6 `a`/`b` pairs across 2012 Model 3730 & 2022 SeqStudio `MODL 3200`, `{pp['n_total_peaks_rep_a']}` peaks detected in replicate `a`):",
             f"  - At `≤ 0.8 bp` matching cutoff: `{pp['cutoff_sensitivity']['0.8_bp']['n_matched_shared_peaks']}/{pp['n_total_peaks_rep_a']}` ({pp['cutoff_sensitivity']['0.8_bp']['matched_pct_of_rep_a']:.1f}%) matched peaks, median `|Δbp|` = **{pp['cutoff_sensitivity']['0.8_bp']['median_abs_diff_bp']:.4f} bp**, SD = **{pp['cutoff_sensitivity']['0.8_bp']['overall_replicate_sd_bp']:.4f} bp** (2012 Model 3730: `{pp['cutoff_sensitivity']['0.8_bp']['run2012_3730_sd_bp']:.4f} bp`; 2022 SeqStudio: `{pp['cutoff_sensitivity']['0.8_bp']['run2022_seqstudio_sd_bp']:.4f} bp`).",
             f"  - At `≤ 1.0 bp` matching cutoff: `{pp['cutoff_sensitivity']['1.0_bp']['n_matched_shared_peaks']}/{pp['n_total_peaks_rep_a']}` ({pp['cutoff_sensitivity']['1.0_bp']['matched_pct_of_rep_a']:.1f}%) matched peaks, median `|Δbp|` = **{pp['cutoff_sensitivity']['1.0_bp']['median_abs_diff_bp']:.4f} bp**, SD = **{pp['cutoff_sensitivity']['1.0_bp']['overall_replicate_sd_bp']:.4f} bp**.",
@@ -2424,7 +2573,7 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
             "",
             "## 5. Computational Throughput, Real Disk Indexing & SQLite Scalability",
             "",
-            f"- **End-to-End Batch Scoring (`banayo2023_pigs`):** `{pigs['throughput_benchmark']['n_traces_scored']:,}` `.fsa` traces (`{pigs['throughput_benchmark']['n_locus_calls_scored']:,}` locus calls) in **{pigs['throughput_benchmark']['wall_sec']:.2f} s** (**{pigs['throughput_benchmark']['traces_per_sec']:.1f} traces/s**, **{pigs['throughput_benchmark']['calls_per_sec']:.1f} calls/s**), peak RSS **{pigs['throughput_benchmark']['peak_rss_mb']:.1f} MB**.",
+            f"- **End-to-End Batch Scoring (Banayo et al., 2023):** `{pigs['throughput_benchmark']['n_traces_scored']:,}` `.fsa` traces (`{pigs['throughput_benchmark']['n_locus_calls_scored']:,}` locus calls) in **{pigs['throughput_benchmark']['wall_sec']:.2f} s** (**{pigs['throughput_benchmark']['traces_per_sec']:.1f} traces/s**, **{pigs['throughput_benchmark']['calls_per_sec']:.1f} calls/s**), peak RSS **{pigs['throughput_benchmark']['peak_rss_mb']:.1f} MB**.",
             f"- **Real `.fsa` Disk-Read + ABIF Parse + SHA-1 Indexing (`Archive.import_folder`):** `{ridx['n_files_indexed']:,}` real Banayo `.fsa` files indexed in **{ridx['wall_sec']:.2f} s** (**{ridx['files_per_sec']:.1f} files/s**, SQLite DB `{ridx['db_size_mb']:.2f} MB`).",
             "- **Synthetic SQLite Archive Scaling (raw SQLite metadata batch insert & indexed query latency, `1k → 100k` samples):**",
             "",
@@ -2442,22 +2591,21 @@ def write_markdown_report(summary: dict, out_path: Path) -> None:
         pr = json.loads(peer_json.read_text(encoding="utf-8"))
         pc = pr["multi_study_calibration"]["totals"]
         ml = pr["multi_study_calibration"]["matched_loo"]["matched_fm_vs_fragman"]
-        ppig = pr["banayo_pigs_5fold_cv"]
-        ptur = pr["florida_turtles_developmental"]
+        ppig_m = pr["banayo_pigs_5fold_cv"]["matched_120rfu"]
+        ppig_d = pr["banayo_pigs_5fold_cv"]["documented_defaults"]
         pspd = pr["throughput_comparison"]
-        pgt = pr.get("independent_ladder_50", {})
         lines.extend(
             [
                 "",
                 "## 6. Fair Head-to-Head Peer Comparison (Fragman & Fraggler-Sizing)",
                 "",
-                "Evaluated reproducibly via `benchmarks/run_peer_comparison.py` (full report in [`PEER_COMPARISON.md`](PEER_COMPARISON.md)). `Fraggler` is benchmarked strictly on native size-standard calibration/sizing and excluded from diploid SSR genotyping.",
+                "Evaluated reproducibly via `benchmarks/run_peer_comparison.py` under `benchmarks/PROTOCOL.md` (full report in [`PEER_COMPARISON.md`](PEER_COMPARISON.md)). `Fraggler` is benchmarked strictly on native size-standard calibration/sizing and excluded from diploid SSR genotyping; the developmental turtle cohort is excluded from head-to-head genotyping tables.",
                 "",
-                f"- **6-Dataset Unified Objective Calibration (`n = {pc['n_files']}`, monotonic + `≥ 6` peaks + median interior LOO `≤ 1.0 bp`):** FragmentMapper **{pc['fragmentmapper_unified_pct']:.1f}%** vs. Fragman `{pr['tools']['fragman']['version']}` **{pc['fragman_unified_pct']:.1f}%** vs. Fraggler `{pr['tools']['fraggler']['version']}` **{pc['fraggler_unified_pct']:.1f}%**.",
-                f"- **50-Trace Independent Ladder Peak-Identity F1:** FragmentMapper **{pgt['fragmentmapper']['exact_f1_pct']:.1f}%** vs. Fragman **{pgt['fragman']['exact_f1_pct']:.1f}%** vs. Fraggler **{pgt['fraggler']['exact_f1_pct']:.1f}%**.",
+                f"- **6-Dataset Unified Objective Calibration (`n = {pc['n_files']}`, harmonized: monotonic 200-pt curve + `≥ 6` peaks + `≥ 6`-peak median interior LOO `≤ 1.0 bp` at documented tool defaults):** FragmentMapper (`50 RFU`) **{pc['fragmentmapper_unified_pct']:.1f}%** vs. Fragman `{pr['tools']['fragman']['version']}` (`100 RFU`) **{pc['fragman_unified_pct']:.1f}%** vs. Fraggler `{pr['tools']['fraggler']['version']}` (`200 RFU`) **{pc['fraggler_unified_pct']:.1f}%** (matched-RFU sweep at 50 / 100 / 200 RFU reported in `PEER_COMPARISON.md`).",
                 f"- **Matched-Subset Interior LOO Sizing Error (`n = {ml['n_common_traces']}` commonly calibrated traces):** FragmentMapper **{ml['fragmentmapper']['median_bp']:.4f} bp** vs. Fragman **{ml['fragman']['median_bp']:.4f} bp**.",
-                f"- **Banayo Pigs 20-SSR (`n = {ppig['fragmentmapper']['n_genotypes']:,}` leak-free 5-fold CV, training-fold-only catalogues):** FragmentMapper **{ppig['fragmentmapper']['genotype_concordance_pct']:.2f}%** exact GT / **{ppig['fragmentmapper']['allele_concordance_pct']:.2f}%** alleles (**{ppig['fragmentmapper']['pass_gate_genotype_concordance_pct']:.2f}%** / **{ppig['fragmentmapper']['pass_gate_allele_concordance_pct']:.2f}%** at `GQ ≥ 0.75`) vs. Fragman **{ppig['fragman']['genotype_concordance_pct']:.2f}%** / **{ppig['fragman']['allele_concordance_pct']:.2f}%**.",
-                f"- **Loggerhead Turtles 7-SSR (`n = {ptur['fragmentmapper_offset']['n_genotypes']}`, developmental):** FragmentMapper **{ptur['fragmentmapper_offset']['genotype_concordance_pct']:.2f}%** exact GT / **{ptur['fragmentmapper_offset']['allele_concordance_pct']:.2f}%** alleles (**{ptur['fragmentmapper_offset']['pass_gate_genotype_concordance_pct']:.2f}%** at `GQ ≥ 0.75`) vs. Fragman (shifted) **{ptur['fragman_shifted']['genotype_concordance_pct']:.2f}%** / **{ptur['fragman_shifted']['allele_concordance_pct']:.2f}%**.",
+                f"- **Banayo et al. (2023) Pigs 20-SSR (`n = {ppig_m['fragmentmapper']['n_genotypes']:,}` global 5-fold CV, both tools learning training bins via their own callers):**",
+                f"  - *Matched `120 RFU / ±0.65 bp`:* FragmentMapper **{ppig_m['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(ppig_m['fragmentmapper']['genotype_ci95'])} exact GT vs. Fragman (`score.markers`-trained) **{ppig_m['fragman']['genotype_concordance_pct']:.2f}%** {_ci(ppig_m['fragman']['genotype_ci95'])} (paired Δ = **{ppig_m['paired_comparison']['diff_pct']:+.2f}%**, McNemar *p* = `{_fmt_p(ppig_m['paired_comparison']['p_value'])}`).",
+                f"  - *Documented Defaults (FM `50 RFU + 1-bp rescue` vs. Fragman `200 RFU / ±0.50 bp`):* FragmentMapper **{ppig_d['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(ppig_d['fragmentmapper']['genotype_ci95'])} exact GT vs. Fragman **{ppig_d['fragman']['genotype_concordance_pct']:.2f}%** {_ci(ppig_d['fragman']['genotype_ci95'])} (paired Δ = **{ppig_d['paired_comparison']['diff_pct']:+.2f}%**, McNemar *p* = `{_fmt_p(ppig_d['paired_comparison']['p_value'])}`).",
                 f"- **Throughput:** 6-dataset calibration **{pspd['calib_512']['fragmentmapper_tps']:.1f} traces/s** ({pspd['calib_512']['fragmentmapper_tps'] / max(pspd['calib_512']['fragman_tps'], 0.1):.1f}× vs. Fragman, {pspd['calib_512']['fragmentmapper_tps'] / max(pspd['calib_512']['fraggler_tps'], 0.1):.1f}× vs. Fraggler); Banayo 20-SSR cohort **{pspd['pigs_cohort']['fragmentmapper_tps']:.1f} traces/s** ({pspd['pigs_cohort']['fragmentmapper_tps'] / max(pspd['pigs_cohort']['fragman_tps'], 0.1):.1f}× vs. Fragman).",
             ]
         )
@@ -2474,8 +2622,8 @@ def main() -> None:
             f"validation_data/ not found at {DATA_ROOT}. Run `python benchmarks/download_datasets.py` first."
         )
     t_start = time.perf_counter()
+    prov = git_and_protocol_provenance(ROOT)
     cal_res = benchmark_calibration_and_loo()
-    gt50_res = benchmark_independent_ladder_50()
     pigs_res, pigs_locus_rows = benchmark_banayo_pigs()
     turt_res, turt_locus_rows = benchmark_florida_turtles_colony()
     aflp_res = benchmark_poelchau_aflp()
@@ -2495,8 +2643,8 @@ def main() -> None:
     summary = {
         "version": __version__,
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "provenance": prov,
         "calibration": cal_res,
-        "independent_ladder_50": gt50_res,
         "banayo_pigs": pigs_res,
         "florida_turtles_colony": turt_res,
         "poelchau_aflp": aflp_res,

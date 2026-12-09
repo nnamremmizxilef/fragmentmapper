@@ -10,7 +10,7 @@ assignees: ''
 Describe the bug clearly and concisely.
 
 ### Steps to Reproduce
-1. Open FragmentMapper version `0.3.0` on `[macOS / Windows / Linux]`
+1. Open FragmentMapper version `0.4.0` on `[macOS / Windows / Linux]`
 2. ...
 
 ### Expected vs. Actual Behaviour

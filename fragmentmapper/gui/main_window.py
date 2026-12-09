@@ -7,8 +7,18 @@ import os
 import shutil
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QUndoCommand, QUndoStack
+from PySide6.QtCore import QItemSelectionModel, QPoint, QPointF, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QDesktopServices,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QUndoCommand,
+    QUndoStack,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -23,6 +33,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -31,6 +42,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableView,
     QTableWidget,
@@ -61,6 +73,7 @@ from ..core.tables import (
 from .archive_browser import ArchiveBrowser
 from .common import Worker, app_icon, app_pixmap, icon
 from .export_studio import ExportStudioDialog
+from .inspector import SampleInspectorDialog, sample_sizing_status, status_dot_icon
 from .library import LibraryManager
 from .models import ComboDelegate, GenotypesModel, SamplesModel, SortFilterProxy, sample_type_items
 from .plotwindow import PlotWindow
@@ -74,6 +87,7 @@ from .theme import (
     active_theme_tokens,
     apply_desktop_theme,
     current_preferences,
+    is_dark_theme,
     load_preferences,
     save_preferences,
 )
@@ -275,10 +289,11 @@ class SidebarWorkspaceCommand(QUndoCommand):
 
 
 class ProjectTreeWidget(QTreeWidget):
-    """Draggable, folder-capable project organizer tree for the left sidebar."""
+    """Draggable, folder-capable project organizer tree with expandable sample lists."""
 
     ROLE_KIND = Qt.UserRole
     ROLE_ID = Qt.UserRole + 1
+    ROLE_PID = Qt.UserRole + 2
 
     structureChanged = Signal()
     deleteRequested = Signal()
@@ -304,14 +319,47 @@ class ProjectTreeWidget(QTreeWidget):
         self.setExpandsOnDoubleClick(False)
 
     def dropEvent(self, ev):
-        # Prevent dropping directly onto a project item (projects cannot hold children)
+        cur = self.currentItem()
+        if cur is not None and cur.data(0, self.ROLE_KIND) == "sample":
+            ev.ignore()
+            return
+        # Prevent dropping onto or inside sample lists / projects (only folders accept children)
         target = self.itemAt(ev.position().toPoint())
-        if target is not None and target.data(0, self.ROLE_KIND) == "project":
-            if self.dropIndicatorPosition() == QAbstractItemView.OnItem:
+        if target is not None:
+            tkind = target.data(0, self.ROLE_KIND)
+            if tkind == "sample":
+                ev.ignore()
+                return
+            if tkind == "project" and self.dropIndicatorPosition() == QAbstractItemView.OnItem:
                 ev.ignore()
                 return
         super().dropEvent(ev)
         self.structureChanged.emit()
+
+    def drawBranches(self, painter: QPainter, rect, index):
+        tok = active_theme_tokens()
+        painter.save()
+        painter.fillRect(rect, QColor(str(tok["bg_sidebar"])))
+        item = self.itemFromIndex(index)
+        has_kids = item is not None and (
+            item.childCount() > 0 or item.childIndicatorPolicy() == QTreeWidgetItem.ShowIndicator
+        )
+        if has_kids:
+            ind = max(12, self.indentation())
+            cx = rect.right() - ind * 0.5 + 1.0
+            cy = rect.center().y() + 0.5
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            pen = QPen(QColor(str(tok["text_secondary"])), 1.55)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            if self.isExpanded(index):
+                painter.drawLine(QPointF(cx - 3.3, cy - 1.5), QPointF(cx, cy + 2.0))
+                painter.drawLine(QPointF(cx, cy + 2.0), QPointF(cx + 3.3, cy - 1.5))
+            else:
+                painter.drawLine(QPointF(cx - 1.5, cy - 3.3), QPointF(cx + 2.0, cy))
+                painter.drawLine(QPointF(cx + 2.0, cy), QPointF(cx - 1.5, cy + 3.3))
+        painter.restore()
 
     def keyPressEvent(self, ev):
         if ev.matches(QKeySequence.Undo):
@@ -355,6 +403,88 @@ class SamplesTableView(QTableView):
         super().mouseDoubleClickEvent(ev)
 
 
+class _AccentCloseButton(QToolButton):
+    """Minimal accent-colored '×' close button rendered directly on the tab background (no red box)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("TabCloseButton")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(22, 18)
+        self.setToolTip("Close tab")
+        self.setFocusPolicy(Qt.NoFocus)
+        self._hovered = False
+
+    def enterEvent(self, ev):
+        self._hovered = True
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, _ev):
+        tok = active_theme_tokens()
+        col = QColor(str(tok["accent"]))
+        if self._hovered or self.isDown():
+            col = col.lighter(126) if tok.get("dark") else col.darker(120)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(col, 1.9 if (self._hovered or self.isDown()) else 1.55)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        # Sit slightly left inside the RightSide slot so it breathes from the tab's right edge
+        cx = 5.5
+        cy = self.height() * 0.5
+        r = 3.5
+        p.drawLine(QPointF(cx - r, cy - r), QPointF(cx + r, cy + r))
+        p.drawLine(QPointF(cx + r, cy - r), QPointF(cx - r, cy + r))
+        p.end()
+
+
+class _ConstrainedToolHost(QWidget):
+    """Layout-isolated host container so embedded tools fill available space without expanding MainWindow."""
+
+    def __init__(self, tool_widget: QWidget, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setMinimumSize(0, 0)
+        self.tool_widget: Optional[QWidget] = tool_widget
+        tool_widget.setParent(self)
+        tool_widget.setWindowFlags(Qt.Widget)
+        tool_widget.setMinimumSize(0, 0)
+        tool_widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        tool_widget.show()
+        self._sync_child_geometry()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, 0)
+
+    def sizeHint(self) -> QSize:
+        return QSize(640, 420)
+
+    def _sync_child_geometry(self):
+        if self.tool_widget is not None:
+            self.tool_widget.setGeometry(0, 0, self.width(), self.height())
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._sync_child_geometry()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._sync_child_geometry()
+
+    def detach_widget(self) -> Optional[QWidget]:
+        w = self.tool_widget
+        self.tool_widget = None
+        if w is not None:
+            w.setParent(None)
+        return w
+
+
 class ToolTabPage(QWidget):
     """Closable workspace tab container wrapping an embedded tool widget with a Pop Out header."""
 
@@ -379,7 +509,11 @@ class ToolTabPage(QWidget):
         self._detached = False
         self._closing = False
 
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setMinimumSize(0, 0)
+
         lay = QVBoxLayout(self)
+        lay.setSizeConstraint(QLayout.SetNoConstraint)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
@@ -406,18 +540,19 @@ class ToolTabPage(QWidget):
         hl.addWidget(self.btn_popout)
         lay.addWidget(self.hdr)
 
-        self.body_lay = QVBoxLayout()
-        self.body_lay.setContentsMargins(0, 0, 0, 0)
-        self.body_lay.setSpacing(0)
-        lay.addLayout(self.body_lay, 1)
-
-        tool_widget.setParent(self)
-        tool_widget.setWindowFlags(Qt.Widget)
-        self.body_lay.addWidget(tool_widget)
-        tool_widget.show()
+        if hasattr(tool_widget, "set_embedded"):
+            tool_widget.set_embedded(True)
+        self._host = _ConstrainedToolHost(tool_widget, self)
+        lay.addWidget(self._host, 1)
 
         if isinstance(tool_widget, QDialog):
             tool_widget.finished.connect(self._on_embedded_finished)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, 0)
+
+    def sizeHint(self) -> QSize:
+        return QSize(640, 420)
 
     def _on_embedded_finished(self, _res: int = 0):
         if not self._detached and not self._closing:
@@ -431,8 +566,7 @@ class ToolTabPage(QWidget):
                 self.tool_widget.finished.disconnect(self._on_embedded_finished)
             except Exception:
                 pass
-        self.body_lay.removeWidget(self.tool_widget)
-        self.tool_widget.setParent(None)
+        self._host.detach_widget()
         return self.tool_widget
 
     def refresh_icons(self):
@@ -498,6 +632,8 @@ class DetachedToolWindow(QWidget):
         self.body_lay.setSpacing(0)
         lay.addLayout(self.body_lay, 1)
 
+        if hasattr(tool_widget, "set_embedded"):
+            tool_widget.set_embedded(True)
         tool_widget.setParent(self)
         tool_widget.setWindowFlags(Qt.Widget)
         self.body_lay.addWidget(tool_widget)
@@ -539,6 +675,8 @@ class MainWindow(QMainWindow):
         self.undo = QUndoStack(self)
         self.sidebar_undo = QUndoStack(self)
         self._quick_export_filtered_only: bool = False
+        self._quick_export_exclude_stale: bool = True
+        self._quick_export_reviewed_only: bool = False
         self._quick_export_timer = QTimer(self)
         self._quick_export_timer.setSingleShot(True)
         self._quick_export_timer.timeout.connect(self._reset_quick_export_btn_text)
@@ -546,6 +684,8 @@ class MainWindow(QMainWindow):
         self._tool_pages: List[ToolTabPage] = []
         self._detached_windows: List[DetachedToolWindow] = []
         self._plot_counter: int = 0
+        self._expanded_projects: set[int] = set()
+        self._pending_sidebar_sample: Optional[Tuple[int, int]] = None
         self.prefs: UiPreferences = current_preferences()
         self.setWindowIcon(app_icon())
         self.resize(1460, 860)
@@ -729,8 +869,12 @@ class MainWindow(QMainWindow):
         self.a_panels = act(t, "Panel Manager", lambda: self.library(0), "Ctrl+J", "panels")
         act(t, "Size Standards...", lambda: self.library(1))
         act(t, "Analysis Methods...", lambda: self.library(2))
-        self.a_inspector = act(t, "Sample Inspector", self.inspect_selected_sample, "Ctrl+I", "inspector")
-        self.a_inspector.setToolTip("Inspect raw ABIF tags, uncorrected fluorescence traces, and EPT run telemetry (Ctrl+I)")
+        self.a_inspector = act(
+            t, "Sample Inspector (Raw Data && EPT)...", self.inspect_selected_sample, "Ctrl+I", "inspector"
+        )
+        self.a_inspector.setToolTip(
+            "Inspect raw ABIF tags, uncorrected fluorescence traces, and EPT run telemetry across project samples (Ctrl+I)"
+        )
         self.a_archive = act(t, "Archive Browser", self.archive_browser, "Ctrl+F", "search")
         act(t, "Audit Trail...", self.audit_trail)
 
@@ -761,7 +905,7 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.btn_analyse)
 
         tb.addSeparator()
-        for a in (self.a_plot, self.a_size, self.a_inspector, self.a_panels, self.a_archive):
+        for a in (self.a_plot, self.a_size, self.a_panels, self.a_archive):
             tb.addAction(a)
         tb.addSeparator()
 
@@ -861,22 +1005,22 @@ class MainWindow(QMainWindow):
         dl.addLayout(proj_hdr_row)
 
         self.proj_filter = QLineEdit()
-        self.proj_filter.setPlaceholderText("Filter projects...")
+        self.proj_filter.setPlaceholderText("Filter projects & samples...")
         self.proj_filter.setClearButtonEnabled(True)
-        self.proj_filter.setToolTip("Quickly filter projects and folders in the sidebar by name")
+        self.proj_filter.setToolTip("Quickly filter folders, projects, and sample names in the sidebar")
         self.proj_filter.textChanged.connect(lambda _: self.refresh_projects())
         dl.addWidget(self.proj_filter)
 
         self.proj_tree = ProjectTreeWidget()
         self.proj_tree.setToolTip(
-            "Organize local & server projects into folders, drag-and-drop to move or reorder, "
-            "undo/redo organization changes, or right-click to reveal/relink folders or remove from viewer "
+            "Organize local & server projects into folders, expand any project to browse its samples directly, "
+            "drag-and-drop to move or reorder, undo/redo changes, or right-click projects and samples for quick actions "
             "(original .fsa files on disk are never touched)."
         )
         self.proj_tree.itemClicked.connect(self._on_project_tree_clicked)
         self.proj_tree.itemDoubleClicked.connect(self._on_project_tree_dclicked)
-        self.proj_tree.itemExpanded.connect(lambda it: self._on_folder_expanded(it, True))
-        self.proj_tree.itemCollapsed.connect(lambda it: self._on_folder_expanded(it, False))
+        self.proj_tree.itemExpanded.connect(lambda it: self._on_tree_item_expanded(it, True))
+        self.proj_tree.itemCollapsed.connect(lambda it: self._on_tree_item_expanded(it, False))
         self.proj_tree.structureChanged.connect(self._persist_project_tree_structure)
         self.proj_tree.customContextMenuRequested.connect(self._project_tree_context_menu)
         self.proj_tree.deleteRequested.connect(self.remove_selected_project_item)
@@ -926,7 +1070,8 @@ class MainWindow(QMainWindow):
         wl.setSpacing(0)
 
         self.tabs = QTabWidget()
-        self.tabs.setTabsClosable(True)
+        self.tabs.setTabsClosable(False)
+        self.tabs.setUsesScrollButtons(True)
         self.tabs.setMovable(False)
         self.tabs.tabCloseRequested.connect(self._on_tab_close_requested)
         tbar = self.tabs.tabBar()
@@ -1006,6 +1151,16 @@ class MainWindow(QMainWindow):
         btn_fill.setToolTip("Copy top selected cell value down to all selected rows (Ctrl+D)")
         btn_fill.clicked.connect(self.fill_down)
         sf_row.addWidget(btn_fill)
+
+        self.btn_inspect_raw = QPushButton("Inspect Raw / EPT")
+        self.btn_inspect_raw.setIcon(icon("inspector"))
+        self.btn_inspect_raw.setIconSize(QSize(14, 14))
+        self.btn_inspect_raw.setToolTip(
+            "Open the project-wide Sample Inspector to examine ABIF metadata tags, raw uncorrected fluorescence traces, "
+            "and capillary EPT run telemetry, with instant switching between samples (Ctrl+I)"
+        )
+        self.btn_inspect_raw.clicked.connect(lambda: self.inspect_selected_sample())
+        sf_row.addWidget(self.btn_inspect_raw)
 
         sl.addLayout(sf_row)
         sl.addWidget(self.sv)
@@ -1100,15 +1255,21 @@ class MainWindow(QMainWindow):
         self.a_plot.setIcon(icon("plot"))
         self.a_size.setIcon(icon("sizematch"))
         self.a_inspector.setIcon(icon("inspector"))
+        if hasattr(self, "btn_inspect_raw"):
+            self.btn_inspect_raw.setIcon(icon("inspector"))
         self.a_panels.setIcon(icon("panels"))
         self.a_archive.setIcon(icon("search"))
         self.a_exp_tb.setIcon(icon("export"))
         self.a_export_studio.setIcon(icon("report"))
+        tbar = self.tabs.tabBar()
         for tp in self._tool_pages:
             tp.refresh_icons()
             idx = self.tabs.indexOf(tp)
             if idx >= 0:
                 self.tabs.setTabIcon(idx, icon(tp.icon_name))
+                cb = tbar.tabButton(idx, QTabBar.RightSide)
+                if cb is not None:
+                    cb.update()
         for dw in self._detached_windows:
             dw.refresh_icons()
         if hasattr(self, "btn_proj_folder"):
@@ -1177,10 +1338,16 @@ class MainWindow(QMainWindow):
 
         self._update_title()
 
-        # Propagate live appearance updates to all open PlotWindows
+        # Propagate live appearance updates to all open PlotWindows & Sample Inspectors
         for w in list(self.plot_windows):
             if hasattr(w, "apply_appearance"):
                 w.apply_appearance(prefs)
+        for tp in list(self._tool_pages):
+            if isinstance(tp.tool_widget, SampleInspectorDialog):
+                tp.tool_widget.apply_appearance(prefs)
+        for dw in list(self._detached_windows):
+            if isinstance(dw.tool_widget, SampleInspectorDialog):
+                dw.tool_widget.apply_appearance(prefs)
 
     def _restore_window_layout(self):
         if not self.prefs.remember_geometry:
@@ -1545,8 +1712,65 @@ class MainWindow(QMainWindow):
             )
         )
 
+    def _project_samples_matching(self, pid: int, flt: str) -> List[dict]:
+        """Return project_samples rows matching *flt* (or all rows if *flt* is empty)."""
+        rows = [dict(r) for r in self.ar.project_samples(pid)]
+        if not flt:
+            return rows
+        q = flt.lower()
+        return [
+            r
+            for r in rows
+            if q in str(r.get("sample_name") or "").lower()
+            or q in str(r.get("file_name") or "").lower()
+            or q in str(r.get("well") or "").lower()
+        ]
+
+    def _populate_project_sample_children(
+        self, proj_item: QTreeWidgetItem, pid: int, flt: str = "", pending_sample: Optional[Tuple[int, int]] = None
+    ) -> Optional[QTreeWidgetItem]:
+        """Populate sample child items directly under a project node in the Projects sidebar."""
+        proj_item.takeChildren()
+        rows = self._project_samples_matching(pid, flt)
+        if not rows:
+            proj_item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicator)
+            return None
+        dark = is_dark_theme()
+        dot_cache: dict[str, object] = {}
+        matched_sel: Optional[QTreeWidgetItem] = None
+        for r in rows:
+            sid = int(r["sample_id"])
+            sname = str(r.get("sample_name") or "").strip() or str(r.get("file_name") or f"Sample {sid}")
+            fname = str(r.get("file_name") or "")
+            well = str(r.get("well") or "").strip()
+            panel = str(r.get("panel") or "").strip()
+            reviewed = bool(int(r.get("reviewed") or 0))
+            status, sq = sample_sizing_status(r)
+            if status not in dot_cache:
+                dot_cache[status] = status_dot_icon(status, dark=dark)
+            label = f"{sname}  ✓" if reviewed else sname
+            ch = QTreeWidgetItem([label])
+            ch.setData(0, ProjectTreeWidget.ROLE_KIND, "sample")
+            ch.setData(0, ProjectTreeWidget.ROLE_ID, sid)
+            ch.setData(0, ProjectTreeWidget.ROLE_PID, int(pid))
+            ch.setIcon(0, dot_cache[status])
+            ch.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            sq_txt = f"SQ {sq:.4f}" if isinstance(sq, (int, float)) else "unanalysed"
+            tip = [f"Sample: {sname}"]
+            if fname and fname != sname:
+                tip.append(f"File: {fname}")
+            meta = "  ·  ".join(x for x in (well, panel, f"{status} ({sq_txt})") if x)
+            if meta:
+                tip.append(meta)
+            tip.append("Click to select · Double-click to plot · Right-click to inspect raw/EPT")
+            ch.setToolTip(0, "\n".join(tip))
+            proj_item.addChild(ch)
+            if pending_sample is not None and pending_sample == (int(pid), sid):
+                matched_sel = ch
+        return matched_sel
+
     def refresh_projects(self):
-        """Rebuild the hierarchical Projects sidebar tree from SQLite with Local/Server/Offline cues."""
+        """Rebuild the hierarchical Projects sidebar tree from SQLite with expandable sample lists."""
         self.proj_tree.blockSignals(True)
         try:
             self.proj_tree.clear()
@@ -1583,13 +1807,25 @@ class MainWindow(QMainWindow):
                 if pfid is not None and pfid not in valid_fids:
                     children_by_parent.setdefault(None, []).extend(children_by_parent.pop(pfid))
 
+            pending_sample = self._pending_sidebar_sample
+            self._pending_sidebar_sample = None
             selected_item: Optional[QTreeWidgetItem] = None
+
+            # Precompute sample matches per project when filtering
+            sample_match_pids: set[int] = set()
+            if flt:
+                for p in projs:
+                    pid_c = int(p["id"])
+                    if flt not in str(p["name"]).lower() and self._project_samples_matching(pid_c, flt):
+                        sample_match_pids.add(pid_c)
 
             def _subtree_matches(parent_fid: Optional[int]) -> bool:
                 if not flt:
                     return True
                 for _, _, kind, row in children_by_parent.get(parent_fid, []):
                     if flt in str(row["name"]).lower():
+                        return True
+                    if kind == "project" and int(row["id"]) in sample_match_pids:
                         return True
                     if kind == "folder" and _subtree_matches(int(row["id"])):
                         return True
@@ -1623,24 +1859,30 @@ class MainWindow(QMainWindow):
                         _populate(it, fid, force_show=self_match)
                         it.setExpanded(True if flt else bool(row["expanded"]))
                     else:
-                        if flt and not force_show and flt not in name_s.lower():
-                            continue
                         pid_v = int(row["id"])
+                        name_match = (not flt) or force_show or (flt in name_s.lower())
+                        has_sample_match = pid_v in sample_match_pids
+                        if not name_match and not has_sample_match:
+                            continue
                         src_info = self.ar.project_source_info(pid_v)
                         loc = src_info["location"]
                         is_offline = bool(src_info["offline"])
                         loc_tag = {"server": "Server", "mixed": "Local + Server", "local": "Local"}.get(loc, "Empty")
-                        label = f"{name_s}   ({row['n']})"
+                        n_samples = int(row["n"] or 0)
+                        label = f"{name_s}   ({n_samples})"
                         if is_offline:
                             label += "  [offline]"
                         it = QTreeWidgetItem([label])
                         it.setData(0, ProjectTreeWidget.ROLE_KIND, "project")
                         it.setData(0, ProjectTreeWidget.ROLE_ID, pid_v)
+                        it.setData(0, ProjectTreeWidget.ROLE_PID, pid_v)
                         it.setIcon(0, off_ic if is_offline else (srv_ic if loc in ("server", "mixed") else proj_ic))
                         it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
+                        if n_samples > 0:
+                            it.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
                         tip_lines = [
                             f"Project: {name_s}",
-                            f"Samples: {row['n']}  ·  Source: {loc_tag}",
+                            f"Samples: {n_samples}  ·  Source: {loc_tag}",
                         ]
                         if src_info["common_dir"]:
                             tip_lines.append(f"Folder: {src_info['common_dir']}")
@@ -1649,13 +1891,25 @@ class MainWindow(QMainWindow):
                                 f"Offline/Unreachable: {src_info['n_missing']} of {src_info['n_total']} trace file(s) not currently mounted "
                                 "(tables remain readable; mount drive or right-click → Relink Source Folder)."
                             )
+                        tip_lines.append("Expand arrow to browse samples directly · Right-click to inspect or manage")
                         tip_lines.append(f"Last modified: {row['modified']}")
                         it.setToolTip(0, "\n".join(tip_lines))
                         if parent_widget_or_item is self.proj_tree:
                             self.proj_tree.addTopLevelItem(it)
                         else:
                             parent_widget_or_item.addChild(it)
-                        if pid_v == self.pid:
+
+                        sample_sel_it: Optional[QTreeWidgetItem] = None
+                        if n_samples > 0 and (pid_v in self._expanded_projects or has_sample_match):
+                            sample_flt = "" if name_match else flt
+                            sample_sel_it = self._populate_project_sample_children(
+                                it, pid_v, flt=sample_flt, pending_sample=pending_sample
+                            )
+                            it.setExpanded(True)
+
+                        if sample_sel_it is not None:
+                            selected_item = sample_sel_it
+                        elif pid_v == self.pid and selected_item is None:
                             selected_item = it
 
             _populate(self.proj_tree, None)
@@ -1670,6 +1924,22 @@ class MainWindow(QMainWindow):
         finally:
             self.proj_tree.blockSignals(False)
 
+    def _select_sample_in_table(self, sid: int):
+        """Highlight and scroll to *sid* in the Samples table."""
+        src_row = next((i for i, r in enumerate(self.sm.rows) if int(r["sample_id"]) == int(sid)), None)
+        if src_row is None:
+            return
+        src_idx = self.sm.index(src_row, 0)
+        proxy_idx = self.sp.mapFromSource(src_idx)
+        if not proxy_idx.isValid():
+            return
+        if self.sv.selectionModel() is not None:
+            self.sv.selectionModel().select(
+                proxy_idx, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows
+            )
+            self.sv.setCurrentIndex(proxy_idx)
+        self.sv.scrollTo(proxy_idx, QAbstractItemView.PositionAtCenter)
+
     def _on_project_tree_clicked(self, item: QTreeWidgetItem, _col: int = 0):
         if item is None:
             return
@@ -1678,18 +1948,53 @@ class MainWindow(QMainWindow):
         if kind == "project" and item_id is not None:
             if int(item_id) != self.pid:
                 self.open_project(int(item_id))
+        elif kind == "sample" and item_id is not None:
+            sid = int(item_id)
+            pid = int(item.data(0, ProjectTreeWidget.ROLE_PID))
+            self._expanded_projects.add(pid)
+            if pid != self.pid:
+                self._pending_sidebar_sample = (pid, sid)
+                self.open_project(pid)
+            self._select_sample_in_table(sid)
+            tw = self._active_tool_widget()
+            if isinstance(tw, SampleInspectorDialog) and tw.project_id == self.pid:
+                tw.select_sample(sid, emit_signal=False)
 
     def _on_project_tree_dclicked(self, item: QTreeWidgetItem, _col: int = 0):
         if item is None:
             return
-        if item.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+        kind = item.data(0, ProjectTreeWidget.ROLE_KIND)
+        if kind in ("folder", "project"):
             item.setExpanded(not item.isExpanded())
+        elif kind == "sample":
+            sid = int(item.data(0, ProjectTreeWidget.ROLE_ID))
+            pid = int(item.data(0, ProjectTreeWidget.ROLE_PID))
+            self._expanded_projects.add(pid)
+            if pid != self.pid:
+                self._pending_sidebar_sample = (pid, sid)
+                self.open_project(pid)
+            rows = [r for r in self.sm.rows if int(r["sample_id"]) == sid]
+            if rows:
+                self._open_plot(rows)
 
-    def _on_folder_expanded(self, item: QTreeWidgetItem, expanded: bool):
-        if item is not None and item.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
-            fid = item.data(0, ProjectTreeWidget.ROLE_ID)
-            if fid is not None:
-                self.ar.set_folder_expanded(int(fid), expanded)
+    def _on_tree_item_expanded(self, item: QTreeWidgetItem, expanded: bool):
+        if item is None:
+            return
+        kind = item.data(0, ProjectTreeWidget.ROLE_KIND)
+        item_id = item.data(0, ProjectTreeWidget.ROLE_ID)
+        if item_id is None:
+            return
+        if kind == "folder":
+            self.ar.set_folder_expanded(int(item_id), expanded)
+        elif kind == "project":
+            pid = int(item_id)
+            if expanded:
+                self._expanded_projects.add(pid)
+                if item.childCount() == 0:
+                    flt = self.proj_filter.text().strip().lower() if hasattr(self, "proj_filter") else ""
+                    self._populate_project_sample_children(item, pid, flt=flt)
+            else:
+                self._expanded_projects.discard(pid)
 
     def _persist_project_tree_structure(self, label: str = "Reorder Projects"):
         """Walk the Projects tree after drag-and-drop or reordering, save to SQLite, and record Undo."""
@@ -1704,9 +2009,11 @@ class MainWindow(QMainWindow):
             ordered: List[Tuple[str, int]] = []
             for i in range(count):
                 ch = self.proj_tree.topLevelItem(i) if parent_item is None else parent_item.child(i)
-                kind = ch.data(0, ProjectTreeWidget.ROLE_KIND)
+                kind = str(ch.data(0, ProjectTreeWidget.ROLE_KIND))
+                if kind not in ("folder", "project"):
+                    continue
                 item_id = int(ch.data(0, ProjectTreeWidget.ROLE_ID))
-                ordered.append((str(kind), item_id))
+                ordered.append((kind, item_id))
             self.ar.reorder_project_items(parent_fid, ordered)
             for i in range(count):
                 ch = self.proj_tree.topLevelItem(i) if parent_item is None else parent_item.child(i)
@@ -1717,15 +2024,12 @@ class MainWindow(QMainWindow):
         self._record_sidebar_change(before, label)
 
     def _selected_folder_context(self) -> Optional[int]:
-        """Return the folder ID of the currently selected folder (or parent folder of selected project)."""
+        """Return the folder ID of the currently selected folder (or ancestor folder of selected project/sample)."""
         it = self.proj_tree.currentItem()
-        if it is None:
-            return None
-        if it.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
-            return int(it.data(0, ProjectTreeWidget.ROLE_ID))
-        par = it.parent()
-        if par is not None and par.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
-            return int(par.data(0, ProjectTreeWidget.ROLE_ID))
+        while it is not None:
+            if it.data(0, ProjectTreeWidget.ROLE_KIND) == "folder":
+                return int(it.data(0, ProjectTreeWidget.ROLE_ID))
+            it = it.parent()
         return None
 
     def new_project_folder(self, parent_id: Optional[int] = None):
@@ -1767,6 +2071,8 @@ class MainWindow(QMainWindow):
         if it is None:
             return
         kind = str(it.data(0, ProjectTreeWidget.ROLE_KIND))
+        if kind not in ("folder", "project"):
+            return
         item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
         par = it.parent()
         if par is None:
@@ -1805,6 +2111,8 @@ class MainWindow(QMainWindow):
         if it is None:
             return
         kind = it.data(0, ProjectTreeWidget.ROLE_KIND)
+        if kind not in ("folder", "project"):
+            return
         item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
         if kind == "folder":
             self.rename_project_folder(item_id)
@@ -1832,8 +2140,41 @@ class MainWindow(QMainWindow):
         item_id = int(it.data(0, ProjectTreeWidget.ROLE_ID))
         if kind == "folder":
             self.delete_project_folder(item_id)
+        elif kind == "sample":
+            pid = int(it.data(0, ProjectTreeWidget.ROLE_PID))
+            self._remove_single_sample_from_project(pid, item_id)
         else:
             self.delete_project(item_id)
+
+    def _reveal_sample_file(self, sid: int):
+        row = self.ar.con.execute("SELECT path, file_name FROM samples WHERE id=?", (int(sid),)).fetchone()
+        path = str(row["path"]) if row else ""
+        folder = os.path.dirname(path) if path else ""
+        if not folder or not os.path.exists(folder):
+            QMessageBox.information(
+                self,
+                "Trace File Not Mounted",
+                f"The trace file folder is not currently reachable:\n{path or '(unknown path)'}",
+            )
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _remove_single_sample_from_project(self, pid: int, sid: int):
+        row = self.ar.con.execute("SELECT sample_name, file_name FROM samples WHERE id=?", (int(sid),)).fetchone()
+        sname = (str(row["sample_name"] or "").strip() or str(row["file_name"])) if row else f"Sample {sid}"
+        ans = QMessageBox.question(
+            self,
+            "Remove Sample from Project",
+            f"Remove sample <b>{sname}</b> from this project?<br><br>"
+            "<i>Original .fsa/.hid files on disk are never deleted or modified.</i>",
+        )
+        if ans == QMessageBox.Yes:
+            self.ar.remove_from_project(int(pid), [int(sid)])
+            if int(pid) == self.pid:
+                self.sm.load(self.pid)
+                self.refresh_genotypes()
+                self._sync_open_sample_inspector()
+            self.refresh_projects()
 
     def _collect_subtree_project_ids(self, folder_id: int) -> List[int]:
         to_visit = [folder_id]
@@ -2130,10 +2471,62 @@ class MainWindow(QMainWindow):
                     )
             menu.addSeparator()
             menu.addAction("Remove Folder from Viewer...", lambda: self.delete_project_folder(item_id))
+        elif kind == "sample":
+            pid_s = int(it.data(0, ProjectTreeWidget.ROLE_PID))
+            menu.addAction(
+                "Inspect Sample (Raw Data && EPT)...",
+                lambda: self.inspect_selected_sample(sample_id=item_id, project_id=pid_s),
+            )
+            menu.addAction(
+                "Display Plot",
+                lambda: (
+                    self.open_project(pid_s) if pid_s != self.pid else None,
+                    self._open_plot([r for r in self.sm.rows if int(r["sample_id"]) == item_id]),
+                ),
+            )
+            menu.addAction(
+                "Size Match Editor",
+                lambda: (
+                    self.open_project(pid_s) if pid_s != self.pid else None,
+                    self.size_match([r for r in self.sm.rows if int(r["sample_id"]) == item_id]),
+                ),
+            )
+            menu.addAction(
+                "Show in Samples Table",
+                lambda: (
+                    self.open_project(pid_s) if pid_s != self.pid else None,
+                    self.tabs.setCurrentIndex(0),
+                    self._select_sample_in_table(item_id),
+                ),
+            )
+            menu.addSeparator()
+            menu.addAction("Reveal Trace File in Finder / Explorer", lambda: self._reveal_sample_file(item_id))
+            menu.addAction(
+                "Remove Sample from Project...",
+                lambda: self._remove_single_sample_from_project(pid_s, item_id),
+            )
         else:
             menu.addAction("Open Project", lambda: self.open_project(item_id))
-            menu.addAction("Rename Project...", lambda: self.rename_project(item_id))
+            if it.childIndicatorPolicy() == QTreeWidgetItem.ShowIndicator or it.childCount() > 0:
+                menu.addAction(
+                    "Collapse Samples" if it.isExpanded() else "Expand Samples",
+                    lambda: it.setExpanded(not it.isExpanded()),
+                )
             menu.addSeparator()
+            menu.addAction(
+                "Inspect Project Samples (Raw Data && EPT)...",
+                lambda: self.inspect_selected_sample(project_id=item_id),
+            )
+            menu.addAction(
+                "Display Project Plots",
+                lambda: (self.open_project(item_id) if item_id != self.pid else None, self._open_plot(self.sm.rows)),
+            )
+            menu.addAction(
+                "Size Match Editor",
+                lambda: (self.open_project(item_id) if item_id != self.pid else None, self.size_match(self.sm.rows)),
+            )
+            menu.addSeparator()
+            menu.addAction("Rename Project...", lambda: self.rename_project(item_id))
             a_up = menu.addAction("Move Up", lambda: self.move_selected_project_item(-1))
             a_dn = menu.addAction("Move Down", lambda: self.move_selected_project_item(1))
             a_up.setEnabled(can_reorder)
@@ -2358,6 +2751,7 @@ class MainWindow(QMainWindow):
         self.sm.load(self.pid)
         self.sv.resizeColumnsToContents()
         self.refresh_projects()
+        self._sync_open_sample_inspector()
         self._update_title()
         msg = (
             f"{n} sample(s) added.\n\nSet Panel, Size Standard, and Analysis Method "
@@ -2377,6 +2771,7 @@ class MainWindow(QMainWindow):
             self.sm.load(self.pid)
             self.refresh_genotypes()
             self.refresh_projects()
+            self._sync_open_sample_inspector()
 
     def fill_down(self):
         idx = sorted(self.sv.selectionModel().selectedIndexes(), key=lambda i: (i.column(), i.row()))
@@ -2440,6 +2835,9 @@ class MainWindow(QMainWindow):
         self.sm.load(self.pid)
         self.sv.resizeColumnsToContents()
         self.refresh_genotypes()
+        if self.pid in self._expanded_projects:
+            self.refresh_projects()
+        self._sync_open_sample_inspector()
         for w in self.plot_windows:
             w.sizing_changed([r["sample_id"] for r in self.sm.rows])
         n_stale = self.ar.count_stale_calls(self.pid) if self.pid is not None else 0
@@ -2525,6 +2923,14 @@ class MainWindow(QMainWindow):
                 return dw, "window"
         return None, None
 
+    def _attach_tab_close_button(self, idx: int, page: ToolTabPage):
+        """Attach a crisp accent-colored '×' close button directly on the tab background."""
+        tbar = self.tabs.tabBar()
+        btn = _AccentCloseButton(tbar)
+        btn.clicked.connect(lambda _=False, p=page: self._close_tab_page(p))
+        tbar.setTabButton(idx, QTabBar.LeftSide, None)
+        tbar.setTabButton(idx, QTabBar.RightSide, btn)
+
     def _open_tool(
         self,
         widget: QWidget,
@@ -2574,6 +2980,7 @@ class MainWindow(QMainWindow):
         page.closeRequested.connect(self._close_tab_page)
         self._tool_pages.append(page)
         idx = self.tabs.addTab(page, icon(icon_name), title)
+        self._attach_tab_close_button(idx, page)
         self.tabs.setCurrentIndex(idx)
         return widget
 
@@ -2615,6 +3022,7 @@ class MainWindow(QMainWindow):
         page.closeRequested.connect(self._close_tab_page)
         self._tool_pages.append(page)
         idx = self.tabs.addTab(page, icon(icon_name), title)
+        self._attach_tab_close_button(idx, page)
         self.tabs.setCurrentIndex(idx)
         return page
 
@@ -2686,6 +3094,8 @@ class MainWindow(QMainWindow):
         w.sampleReviewedChanged.connect(self._on_sample_reviewed_changed)
         w.panelEdited.connect(self._on_panel_edited_in_plot)
         w.openSizeMatch.connect(lambda sids: self.size_match([r for r in self.sm.rows if r["sample_id"] in sids]))
+        w.openSampleInspector.connect(lambda sid: self.inspect_selected_sample(sample_id=sid))
+        w._inspector_routed = True
         w.destroyed.connect(lambda *_: self.plot_windows.remove(w) if w in self.plot_windows else None)
         self.plot_windows.append(w)
         if marker:
@@ -2700,6 +3110,9 @@ class MainWindow(QMainWindow):
     def _on_sample_reviewed_changed(self, sid: int, reviewed: bool):
         self.sm.set_reviewed_for_sid(sid, reviewed)
         self.sp.invalidate()
+        if self.pid in self._expanded_projects:
+            self.refresh_projects()
+        self._sync_open_sample_inspector()
 
     def _on_panel_edited_in_plot(self):
         self.an.reload_library()
@@ -2743,24 +3156,66 @@ class MainWindow(QMainWindow):
             dlg, "Size Match Editor", "sizematch", tool_key="size_match", project_scoped=True, replace_existing=True
         )
 
-    def inspect_selected_sample(self):
+    def _sync_open_sample_inspector(self):
+        """Refresh the sample list inside an open Sample Inspector if it belongs to the active project."""
+        existing, _kind = self._find_tool_by_key("sample_inspector")
+        if existing is not None and isinstance(existing.tool_widget, SampleInspectorDialog):
+            if self.pid is not None and existing.tool_widget.project_id == self.pid:
+                existing.tool_widget.set_project_samples(self.pid, list(self.sm.rows))
+
+    def inspect_selected_sample(self, sample_id: Optional[int] = None, project_id: Optional[int] = None):
+        if isinstance(sample_id, bool):
+            sample_id = None
+        if isinstance(project_id, bool):
+            project_id = None
+        if project_id is not None and int(project_id) != self.pid:
+            self.open_project(int(project_id))
         if not self._need_project():
             return
-        rows = self._selected_sample_rows() or self.sm.rows
-        if not rows:
+        all_rows = list(self.sm.rows)
+        if not all_rows:
             QMessageBox.information(self, "Sample Inspector", "Add at least one sample to the project first.")
             return
-        from .inspector import SampleInspectorDialog
 
-        sid = int(rows[0]["sample_id"])
-        fname = str(rows[0].get("file_name") or f"Sample {sid}")
-        short_fn = fname if len(fname) <= 22 else fname[:19] + "..."
-        dlg = SampleInspectorDialog(self.ar, sid, parent=self)
+        if sample_id is not None:
+            sid = int(sample_id)
+        else:
+            sel = self._selected_sample_rows()
+            sid = int(sel[0]["sample_id"]) if sel else int(all_rows[0]["sample_id"])
+
+        r_proj = self.ar.con.execute("SELECT name FROM projects WHERE id=?", (self.pid,)).fetchone()
+        proj_name = str(r_proj["name"]) if r_proj else ""
+
+        existing, kind = self._find_tool_by_key("sample_inspector")
+        if (
+            existing is not None
+            and isinstance(existing.tool_widget, SampleInspectorDialog)
+            and existing.tool_widget.project_id == self.pid
+        ):
+            existing.tool_widget.set_project_samples(self.pid, all_rows, select_sid=sid, project_name=proj_name)
+            if kind == "tab":
+                idx = self.tabs.indexOf(existing)
+                if idx >= 0:
+                    self.tabs.setCurrentIndex(idx)
+            else:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+            return
+
+        dlg = SampleInspectorDialog(
+            self.ar,
+            sid,
+            project_id=self.pid,
+            rows=all_rows,
+            project_name=proj_name,
+            parent=self,
+        )
         self._open_tool(
             dlg,
-            f"Inspector: {short_fn}",
+            "Sample Inspector",
             "inspector",
-            tool_key=f"inspector_{sid}",
+            tool_key="sample_inspector",
             project_scoped=True,
             replace_existing=True,
         )
@@ -2768,6 +3223,9 @@ class MainWindow(QMainWindow):
     def _sizing_changed(self, sids):
         self.sm.load(self.pid)
         self.refresh_genotypes()
+        if self.pid in self._expanded_projects:
+            self.refresh_projects()
+        self._sync_open_sample_inspector()
         for w in self.plot_windows:
             w.sizing_changed(sids)
 
@@ -2920,15 +3378,28 @@ class MainWindow(QMainWindow):
         *,
         filtered_only: bool = False,
         missing: str = "",
+        exclude_stale: Optional[bool] = None,
+        reviewed_only: Optional[bool] = None,
     ) -> Tuple[List[str], List[List[str]]]:
         """Build ``(headers, rows)`` in ``long``, ``wide``, or ``binary`` shape for fast export."""
         samples, calls = self._collect_genotype_export_rows(filtered_only=filtered_only)
+        use_ex_stale = self._quick_export_exclude_stale if exclude_stale is None else bool(exclude_stale)
+        use_rev_only = self._quick_export_reviewed_only if reviewed_only is None else bool(reviewed_only)
+        if use_rev_only:
+            rev_sids = {int(s["sample_id"]) for s in samples if bool(int(s.get("reviewed") or 0))}
+            samples = [s for s in samples if int(s["sample_id"]) in rev_sids]
+            calls = [c for c in calls if int(c["sample_id"]) in rev_sids]
         ploidy = self._current_ploidy_cols()
         if shape == "wide":
-            return build_wide_genotype_rows(samples, calls, n_alleles=ploidy, missing=missing)
+            return build_wide_genotype_rows(
+                samples, calls, n_alleles=ploidy, missing=missing, exclude_stale=use_ex_stale, reviewed_only=use_rev_only
+            )
         if shape == "binary":
-            return build_binary_aflp_rows(samples, calls, panels_db=self.ar.panels(), missing=missing or "NA")
-        return build_long_genotype_rows(calls, n_alleles=ploidy, missing=missing)
+            return build_binary_aflp_rows(
+                samples, calls, panels_db=self.ar.panels(), missing=missing or "NA",
+                exclude_stale=use_ex_stale, reviewed_only=use_rev_only,
+            )
+        return build_long_genotype_rows(calls, n_alleles=ploidy, missing=missing, exclude_stale=use_ex_stale)
 
     def _reset_quick_export_btn_text(self):
         if hasattr(self, "btn_g_export"):
@@ -2989,6 +3460,19 @@ class MainWindow(QMainWindow):
         a_filt.setChecked(self._quick_export_filtered_only)
         a_filt.toggled.connect(lambda on: setattr(self, "_quick_export_filtered_only", bool(on)))
         menu.addAction(a_filt)
+
+        n_stale = self.ar.count_stale_calls(self.pid) if self.pid is not None else 0
+        a_stale = QAction(f"Exclude STALE manual calls ({n_stale} in project)", menu)
+        a_stale.setCheckable(True)
+        a_stale.setChecked(self._quick_export_exclude_stale)
+        a_stale.toggled.connect(lambda on: setattr(self, "_quick_export_exclude_stale", bool(on)))
+        menu.addAction(a_stale)
+
+        a_rev = QAction("Reviewed samples only (publication-ready)", menu)
+        a_rev.setCheckable(True)
+        a_rev.setChecked(self._quick_export_reviewed_only)
+        a_rev.toggled.connect(lambda on: setattr(self, "_quick_export_reviewed_only", bool(on)))
+        menu.addAction(a_rev)
         menu.addSeparator()
 
         m_long = menu.addMenu("Long Format (Sample × Marker)")

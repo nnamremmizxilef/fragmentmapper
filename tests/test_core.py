@@ -217,30 +217,47 @@ def test_cli_demo_and_analyse(tmp_path):
     assert len(rows) == 8
 
 
-@pytest.mark.skipif(not os.path.isdir(D), reason="external reference data not downloaded")
 @pytest.mark.parametrize(
-    "fname,expect",
+    "sample_id,compression",
     [
-        ("2_FAC321_0000205983_B02_004.fsa", {75: 2774, 250: 4936, 500: 7731}),
-        ("1_0000206138_C01_005.fsa", {75: 2837, 340: 6090, 500: 7843}),
+        ("Synth_EndComp_B02", 0.68),
+        ("Synth_EndComp_C01", 0.76),
     ],
 )
-def test_external_fsa_ladder_matching(fname, expect):
-    fpath = os.path.join(D, fname)
-    if not os.path.exists(fpath):
-        pytest.skip(f"{fname} not present")
-    tr = AbifFile(fpath).traces()
-    # Both Standard_500_Orange and Standard_500(-250)_Orange must match the 500 nt peak
-    r = size_sample(tr, 4, STD500)
-    got = dict(zip(r.ladder_sizes.astype(int).tolist(), r.ladder_scans.astype(int).tolist()))
-    for k, v in expect.items():
-        assert got[k] == v
-    assert r.sq >= 0.75
+def test_end_compressed_fsa_ladder_matching(tmp_path, sample_id, compression):
+    """Self-contained regression for severe 490/500 nt end-compression on both 500 and 500(-250) standards."""
+    from fragmentmapper.core.mockdata import write_abif_fsa
 
-    r_no250 = size_sample(tr, 4, STD500_NO250)
+    sizes = np.array(STD500, dtype=float)
+    # Realistic smooth capillary migration with severe compression between 490 and 500 nt
+    scans = 1850.0 + 12.1 * sizes - 0.0005 * (sizes ** 2)
+    # Apply end-compression specifically on the 490 -> 500 nt terminal interval
+    scans[-1] = scans[-2] + (scans[-1] - scans[-2]) * compression
+    scans = np.round(scans)
+
+    n_scans = 8400
+    grid = np.arange(n_scans, dtype=float)
+    tr = np.zeros((5, n_scans), dtype=np.float32)
+    for sc in scans:
+        tr[4] += (1800.0 * np.exp(-0.5 * ((grid - sc) / 2.8) ** 2)).astype(np.float32)
+    # Add realistic primer-dimer noise early in the trace
+    tr[4] += (3500.0 * np.exp(-0.5 * ((grid - 420.0) / 15.0) ** 2)).astype(np.float32)
+
+    fpath = tmp_path / f"{sample_id}.fsa"
+    write_abif_fsa(str(fpath), tr, sample_id, "B02", run_name="EndCompRun")
+
+    loaded = AbifFile(str(fpath)).traces()
+    r = size_sample(loaded, 4, STD500)
+    got = dict(zip(r.ladder_sizes.astype(int).tolist(), r.ladder_scans.astype(int).tolist()))
+    assert abs(got[75] - int(scans[2])) <= 1
+    assert abs(got[250] - int(scans[8])) <= 1
+    assert abs(got[500] - int(scans[-1])) <= 1
+    assert r.sq >= 0.90
+
+    r_no250 = size_sample(loaded, 4, STD500_NO250)
     got_no250 = dict(zip(r_no250.ladder_sizes.astype(int).tolist(), r_no250.ladder_scans.astype(int).tolist()))
-    assert got_no250[500] == expect[500]
-    assert r_no250.sq >= 0.75
+    assert abs(got_no250[500] - int(scans[-1])) <= 1
+    assert r_no250.sq >= 0.90
 
 
 def test_baseline_peak_preserving():
@@ -1382,6 +1399,11 @@ def test_updater_sha256_manifest_and_download_verification(tmp_path, monkeypatch
     assert not list((tmp_path / "bad").glob("*.part"))
     assert not (tmp_path / "bad" / asset.name).exists()
 
+    # Missing SHA256SUMS.txt must also refuse automatic install by default (require_checksum=True)
+    with pytest.raises(updater.ChecksumMismatchError):
+        updater.download_asset(asset, dest_dir=tmp_path / "nochk", release_assets=[asset])
+    assert not (tmp_path / "nochk" / asset.name).exists()
+
 
 def test_benchmark_diploid_match_offbin_not_duplicated():
     """Off-bin calls ('120/?') must NEVER be collapsed into homozygote '120/120'."""
@@ -1408,3 +1430,218 @@ def test_benchmark_diploid_match_offbin_not_duplicated():
     # Wilson 95% CI sanity
     lo, hi = _wilson_ci(90, 100)
     assert 82.0 < lo < 90.0 < hi < 95.5
+
+
+def test_v040_mtrx_forward_inverse_and_singular_handling(tmp_path):
+    """AbifFile.traces() handles standard inverse MTRX(4), auto-inverts forward MTRX(4), and guards singular matrices."""
+    import struct
+
+    n = 400
+    x = np.arange(n, dtype=float)
+    pure = np.zeros((4, n), dtype=np.float64)
+    pure[0] = 2000.0 * np.exp(-0.5 * ((x - 150.0) / 3.0) ** 2)
+    pure[1] = 1800.0 * np.exp(-0.5 * ((x - 250.0) / 3.0) ** 2)
+    pure[2] = 1600.0 * np.exp(-0.5 * ((x - 300.0) / 3.0) ** 2)
+    pure[3] = 1500.0 * np.exp(-0.5 * ((x - 350.0) / 3.0) ** 2)
+
+    S_fwd = np.array(
+        [
+            [1.00, 0.25, 0.00, 0.00],
+            [0.20, 1.00, 0.15, 0.00],
+            [0.00, 0.15, 1.00, 0.10],
+            [0.00, 0.00, 0.10, 1.00],
+        ],
+        dtype=np.float64,
+    )
+    S_inv = np.linalg.inv(S_fwd)
+    mixed = np.round((S_fwd @ pure) + 300.0).astype(np.int16)  # positive dark-current baseline
+
+    def _write_with_mtrx(fp, M_mat):
+        payload = bytearray()
+        entries = []
+        base_off = 128
+        for ch_i in range(4):
+            b = mixed[ch_i].astype(">i2").tobytes()
+            entries.append((b"DATA", ch_i + 1, 4, 2, n, len(b), base_off + len(payload)))
+            payload.extend(b)
+        mb = np.round(M_mat.ravel() * 1000.0).astype(">i2").tobytes()
+        entries.append((b"MTRX", 4, 4, 2, 16, len(mb), base_off + len(payload)))
+        payload.extend(mb)
+        dir_off = base_off + len(payload)
+        hdr = bytearray(b"ABIF" + struct.pack(">H", 101))
+        hdr += struct.pack(">4sihhiiii", b"tdir", 1, 1023, 28, len(entries), 28 * len(entries), dir_off, 0)
+        hdr += b"\x00" * (128 - len(hdr))
+        dir_bytes = bytearray()
+        for nm, num, et, es, ne, ds, off in entries:
+            dir_bytes += struct.pack(">4sihhiiii", nm, num, et, es, ne, ds, off, 0)
+        fp.write_bytes(bytes(hdr) + bytes(payload) + bytes(dir_bytes))
+
+    # 1. Standard inverse MTRX(4) reduces bleed-through into ch1 at scan 150
+    f_inv = tmp_path / "inv.fsa"
+    _write_with_mtrx(f_inv, S_inv)
+    tr_inv = AbifFile(str(f_inv)).traces()
+    assert tr_inv[0, 150] > 1500.0
+    assert tr_inv[1, 150] < 80.0
+
+    # 2. Forward MTRX(4) (positive off-diagonals) is detected and inverted cleanly
+    f_fwd = tmp_path / "fwd.fsa"
+    _write_with_mtrx(f_fwd, S_fwd)
+    tr_fwd = AbifFile(str(f_fwd)).traces()
+    assert tr_fwd[0, 150] > 1500.0
+    assert tr_fwd[1, 150] < 80.0
+
+    # 3. Singular matrix falls back safely without NaN/Inf
+    f_sing = tmp_path / "sing.fsa"
+    _write_with_mtrx(f_sing, np.ones((4, 4), dtype=np.float64))
+    tr_sing = AbifFile(str(f_sing)).traces()
+    assert np.all(np.isfinite(tr_sing))
+
+
+def test_v040_aflp_low_status_and_per_bin_panel_check():
+    """AFLP binary export emits NA for status='low' AND for bins absent from a sample's assigned panel."""
+    from fragmentmapper.core.panels import Bin, Marker, Panel
+    from fragmentmapper.core.tables import build_binary_aflp_rows
+
+    p1 = Panel("P1", "Kit", markers=[Marker("M1", "blue", 80, 200, 1, bins=[Bin("100", 100.0, 0.6, 0.6), Bin("120", 120.0, 0.6, 0.6)])])
+    p2 = Panel("P2", "Kit", markers=[Marker("M1", "blue", 80, 200, 1, bins=[Bin("100", 100.0, 0.6, 0.6), Bin("140", 140.0, 0.6, 0.6)])])
+    panels_db = {"P1": p1, "P2": p2}
+
+    samples = [
+        {"sample_id": 1, "file_name": "s1.fsa", "sample_name": "S1", "panel": "P1", "status": "pass", "sq": 0.99, "reviewed": 1},
+        {"sample_id": 2, "file_name": "s2.fsa", "sample_name": "S2", "panel": "P2", "status": "pass", "sq": 0.99, "reviewed": 1},
+        {"sample_id": 3, "file_name": "s3.fsa", "sample_name": "S3", "panel": "P1", "status": "low", "sq": 0.42, "reviewed": 0},
+    ]
+    calls = [
+        {"sample_id": 1, "marker": "M1", "alleles": [{"allele": "100"}], "flags": []},
+        {"sample_id": 2, "marker": "M1", "alleles": [{"allele": "140"}], "flags": []},
+        {"sample_id": 3, "marker": "M1", "alleles": [{"allele": "100"}], "flags": []},
+    ]
+    head, rows = build_binary_aflp_rows(samples, calls, panels_db=panels_db, missing="NA")
+    # Columns: M1_100, M1_120, M1_140
+    idx100, idx120, idx140 = head.index("M1_100"), head.index("M1_120"), head.index("M1_140")
+    # S1 (P1 has 100 & 120, NOT 140) -> 1, 0, NA
+    assert (rows[0][idx100], rows[0][idx120], rows[0][idx140]) == ("1", "0", "NA")
+    # S2 (P2 has 100 & 140, NOT 120) -> 0, NA, 1
+    assert (rows[1][idx100], rows[1][idx120], rows[1][idx140]) == ("0", "NA", "1")
+    # S3 (status='low') -> all NA, NEVER false '0'!
+    assert (rows[2][idx100], rows[2][idx120], rows[2][idx140]) == ("NA", "NA", "NA")
+
+
+def test_v040_biological_ploidy_decoupled_from_export_columns():
+    """Single-peak homozygote duplication follows biological ploidy, not the selected export column count."""
+    from fragmentmapper.core.tables import build_long_genotype_rows, build_wide_genotype_rows
+
+    samples = [
+        {"sample_id": 1, "file_name": "hap.fsa", "sample_name": "Hap", "panel": "P", "status": "pass", "sq": 0.99, "reviewed": 1},
+        {"sample_id": 2, "file_name": "dip.fsa", "sample_name": "Dip", "panel": "P", "status": "pass", "sq": 0.99, "reviewed": 1},
+    ]
+    calls = [
+        {
+            "sample_id": 1, "file_name": "hap.fsa", "sample_name": "Hap", "panel": "P",
+            "marker": "M1", "dye": "blue", "ploidy": 1, "gq": 1.0, "flags": [],
+            "alleles": [{"allele": "150", "size": 150.0, "height": 900.0, "area": 4000.0}],
+        },
+        {
+            "sample_id": 2, "file_name": "dip.fsa", "sample_name": "Dip", "panel": "P",
+            "marker": "M1", "dye": "blue", "ploidy": 2, "gq": 1.0, "flags": [],
+            "alleles": [{"allele": "160", "size": 160.0, "height": 900.0, "area": 4000.0}],
+        },
+    ]
+    # Haploid exported in 2-column table must NOT be duplicated!
+    _, long2 = build_long_genotype_rows(calls, n_alleles=2, missing="")
+    assert long2[0][5:7] == ["150", ""]
+    assert long2[1][5:7] == ["160", "160"]
+
+    # Diploid homozygote exported in 4-column table MUST still preserve diploid A/A duplication!
+    _, long4 = build_long_genotype_rows(calls, n_alleles=4, missing="")
+    assert long4[0][5:9] == ["150", "", "", ""]
+    assert long4[1][5:9] == ["160", "160", "", ""]
+
+    _, wide4 = build_wide_genotype_rows(samples, calls, n_alleles=4, missing="")
+    assert wide4[0][5:9] == ["150", "", "", ""]
+    assert wide4[1][5:9] == ["160", "160", "", ""]
+
+
+def test_v040_config_hash_provenance_and_export_readiness(tmp_path):
+    """sample_config_hash captures sample_type, software version, and manual sizing; exports filter STALE & unreviewed."""
+    from fragmentmapper.core.tables import build_long_genotype_rows, build_wide_genotype_rows
+
+    ar = Archive(str(tmp_path / "prov.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+    rows = ar.project_samples(pid)
+    sid0 = int(rows[0]["sample_id"])
+
+    h_base = ar.sample_config_hash(pid, DEMO_PANEL_NAME, "Standard_500(-250)_Orange", "Microsatellite Default", sample_type="Sample")
+    h_ctrl = ar.sample_config_hash(pid, DEMO_PANEL_NAME, "Standard_500(-250)_Orange", "Microsatellite Default", sample_type="Positive Control")
+    assert h_base != h_ctrl
+
+    man_sz1 = json.dumps({"manual": True, "method": "local_southern", "ladder_scans": [100, 200, 300, 400], "ladder_sizes": [50, 100, 150, 200]})
+    man_sz2 = json.dumps({"manual": True, "method": "local_southern", "ladder_scans": [100, 205, 300, 400], "ladder_sizes": [50, 100, 150, 200]})
+    h_m1 = ar.sample_config_hash(pid, DEMO_PANEL_NAME, "Standard_500(-250)_Orange", "Microsatellite Default", sizing_json=man_sz1)
+    h_m2 = ar.sample_config_hash(pid, DEMO_PANEL_NAME, "Standard_500(-250)_Orange", "Microsatellite Default", sizing_json=man_sz2)
+    assert h_base != h_m1 and h_m1 != h_m2
+
+    # Export readiness filtering (exclude_stale & reviewed_only)
+    s_list = [
+        {"sample_id": 1, "file_name": "a.fsa", "sample_name": "A", "panel": "P", "status": "pass", "sq": 0.99, "reviewed": 1},
+        {"sample_id": 2, "file_name": "b.fsa", "sample_name": "B", "panel": "P", "status": "pass", "sq": 0.99, "reviewed": 0},
+    ]
+    c_list = [
+        {"sample_id": 1, "file_name": "a.fsa", "sample_name": "A", "panel": "P", "marker": "M1", "dye": "blue", "ploidy": 2, "gq": 1.0, "flags": [], "alleles": [{"allele": "110", "size": 110.0, "height": 500.0, "area": 1000.0}]},
+        {"sample_id": 1, "file_name": "a.fsa", "sample_name": "A", "panel": "P", "marker": "M2", "dye": "blue", "ploidy": 2, "gq": 0.5, "flags": ["STALE"], "alleles": [{"allele": "120", "size": 120.0, "height": 500.0, "area": 1000.0}]},
+        {"sample_id": 2, "file_name": "b.fsa", "sample_name": "B", "panel": "P", "marker": "M1", "dye": "blue", "ploidy": 2, "gq": 1.0, "flags": [], "alleles": [{"allele": "112", "size": 112.0, "height": 500.0, "area": 1000.0}]},
+    ]
+    _, l_all = build_long_genotype_rows(c_list, exclude_stale=False)
+    _, l_clean = build_long_genotype_rows(c_list, exclude_stale=True)
+    assert len(l_all) == 3 and len(l_clean) == 2
+    _, w_rev = build_wide_genotype_rows(s_list, c_list, exclude_stale=True, reviewed_only=True)
+    assert len(w_rev) == 1 and w_rev[0][1] == "A"
+
+
+def test_v040_benchmark_stats_utils_and_blind_annotator(tmp_path):
+    """Clustered bootstrap CIs, McNemar's test, global folds, and blind ladder annotator behave cleanly."""
+    from benchmarks.annotate_ladders_blind import detect_unlabeled_candidates, evaluate_human_annotations
+    from benchmarks.stats_utils import (
+        cluster_bootstrap_ci,
+        global_individual_folds,
+        mcnemar_test,
+        paired_cluster_bootstrap_diff_ci,
+    )
+
+    # Global individual folds are deterministic and balanced
+    ids = [f"P{i:03d}" for i in range(50)]
+    f1 = global_individual_folds(ids, k=5, seed=42)
+    f2 = global_individual_folds(reversed(ids), k=5, seed=42)
+    assert f1 == f2
+    assert set(f1.values()) == {0, 1, 2, 3, 4}
+    assert all(sum(1 for v in f1.values() if v == fk) == 10 for fk in range(5))
+
+    # Cluster bootstrap CI & paired diff CI
+    cl_a = {f"I{i}": (9, 10) for i in range(30)}
+    cl_b = {f"I{i}": (7, 10) for i in range(30)}
+    lo, hi = cluster_bootstrap_ci(cl_a, n_boot=500, seed=42)
+    assert lo == pytest.approx(90.0) and hi == pytest.approx(90.0)
+    dpt, dlo, dhi = paired_cluster_bootstrap_diff_ci(cl_a, cl_b, n_boot=500, seed=42)
+    assert dpt == pytest.approx(20.0) and dlo == pytest.approx(20.0) and dhi == pytest.approx(20.0)
+
+    # McNemar's test (both exact small-n and chi2 large-n branches)
+    mc_small = mcnemar_test([1] * 10 + [0] * 10, [0] * 10 + [0] * 10)
+    assert mc_small["method"] == "exact_binomial" and mc_small["p_value"] < 0.005
+    mc_large = mcnemar_test([1] * 40 + [0] * 10, [0] * 40 + [1] * 10)
+    assert mc_large["method"] == "chi2_continuity_corrected" and mc_large["p_value"] < 0.001
+
+    # Blind ladder annotator: unlabeled SciPy peak detection & strict blind=True enforcement
+    sig = np.zeros(1000, dtype=float)
+    for center in (200, 400, 600, 800):
+        sig += 500.0 * np.exp(-0.5 * ((np.arange(1000) - center) / 3.0) ** 2)
+    _, cand_scans, cand_heights = detect_unlabeled_candidates(sig, min_height=30.0)
+    assert len(cand_scans) == 4 and len(cand_heights) == 4
+    assert all(abs(sc - exp) <= 1.0 for sc, exp in zip(cand_scans, (200, 400, 600, 800)))
+
+    # Non-blind JSON must be rejected by evaluate_human_annotations
+    bad_gt = tmp_path / "non_blind.json"
+    bad_gt.write_text(json.dumps({"blind": False, "traces": []}), encoding="utf-8")
+    with pytest.raises(ValueError, match="blind"):
+        evaluate_human_annotations(bad_gt, data_root=tmp_path)
+

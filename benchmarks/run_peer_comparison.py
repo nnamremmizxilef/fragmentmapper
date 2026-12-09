@@ -1,33 +1,31 @@
 #!/usr/bin/env python3
 """Fair head-to-head peer comparison: FragmentMapper vs. Fragman (R) & Fraggler (Python, sizing-only).
 
-Evaluates open-source capillary-electrophoresis tools strictly within each tool's documented
-scope on identical publicly archived .fsa traces, identical size-standard definitions,
-identical RFU thresholds, and identical leak-free 5-fold cross-validation folds:
+Executes the frozen v0.4.0 protocol (benchmarks/PROTOCOL.md) on identical publicly archived
+.fsa traces, identical size-standard definitions, harmonized calibration criteria, and an
+identical global individual-grouped 5-fold cross-validation split:
 
-  1. Multi-dataset automated size-standard calibration under BOTH native pass thresholds
-     AND a unified objective criterion (monotonic curve + >= 6 peaks + median interior
-     LOO |Δbp| <= 1.0 bp), matched-subset interior LOO precision, and wall-clock throughput
-     across n = 512 stratified traces spanning 6 datasets (5 independent research groups).
-     On Florida Turtle datasets, Fraggler is ALSO tested with its native ROX500 ladder
-     (including the 250 nt fragment) so omitting 250 nt never handicaps Fraggler.
-  1B. Independent 50-trace stratified ladder peak-identity ground-truth validation
-     (sensitivity, precision, non-ladder specificity, F1, exact full-ladder recovery, and
-     failed-injection rejection on ``benchmarks/annotated_ladders_50.json``) across all 3 tools.
-  2. Diploid microsatellite genotyping (FragmentMapper vs. Fragman ONLY; Fraggler is
-     explicitly excluded because it is a general fragment-sizing toolkit without SSR
-     stutter modeling):
-       - Banayo et al. (2023) Philippine Pigs: 196 pigs x 20 ISAG-FAO SSRs under strictly
-         leak-free 5-fold CV (each tool builds its own allele catalogue, search window, and
-         empirical bins solely from the 4 training folds; 120 RFU).
-       - SW Florida Loggerhead Sea Turtles 2016: 37 individuals x 7 tetranucleotide SSRs
-         (developmental evaluation; nominal + unsupervised mobility shift; 150 RFU).
+  1. Multi-dataset automated size-standard calibration (n = 512 stratified traces across
+     6 datasets from 5 independent research groups) evaluated under harmonized criteria
+     (>= 6 assigned ladder peaks, monotonic 200-pt fitted calibration curve, and >= 6-peak
+     median interior LOO |Δbp| <= 1.0 bp) at BOTH documented tool defaults (FM 50 RFU,
+     Fragman 100 RFU, Fraggler 200 RFU) AND a matched-RFU sensitivity sweep (50, 100, 200 RFU).
+     On both loggerhead turtle datasets, Fraggler is also evaluated with its built-in ROX500.
+  2. Fair diploid microsatellite genotyping (FragmentMapper vs. Fragman ONLY; Fraggler is
+     explicitly excluded because it is a general fragment-sizing toolkit without SSR stutter
+     modeling; developmental turtles are excluded from head-to-head peer benchmarking):
+       - Banayo et al. (2023) Philippine Pigs (196 pigs x 20 ISAG-FAO SSRs), global
+         individual-grouped 5-fold CV where BOTH tools learn empirical training bins strictly
+         from their own native allele callers (FragmentMapper call_marker vs. Fragman
+         score.markers with its native stutter rules — zero custom peak-picking helpers):
+           (a) Matched settings (120 RFU, +/-0.65 bp bins & matching tolerance), and
+           (b) Documented defaults (FragmentMapper 50 RFU + apply_project_1bp_rescue +
+               auto_bins width rule vs. Fragman init.thresh=200, ladd.init.thresh=200, window=0.50).
+       - Inference uses whole-pig clustered bootstrap 95% CIs (B = 2,000, seed = 42),
+         paired individual-cluster bootstrap diff CIs, and two-sided paired McNemar's tests.
 
-Note on STRyper (Peccoud, 2025): STRyper is a native macOS Swift GUI application without
-a scriptable CLI batch runner and is therefore documented in the architectural comparison
-and pre-submission operator study roadmap rather than automated headless batch benchmarks.
-
-Prerequisites (isolated, git-ignored environments pinned in benchmarks/requirements_bench.txt):
+Prerequisites (installable specs in benchmarks/requirements_bench.txt,
+benchmarks/requirements_fraggler.txt, and benchmarks/install_r_deps.R):
   - FragmentMapper: .venv/bin/python
   - Fragman 1.1.0:  Rscript with .r_bench_lib
   - Fraggler 3.0.3: .venv_bench/bin/python
@@ -39,6 +37,7 @@ Outputs:
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -53,28 +52,40 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-
-from fragmentmapper import __version__
-from fragmentmapper.core.abif import AbifFile
-from fragmentmapper.core.analysis import AnalysisMethod, analyse_traces, call_marker, estimate_marker_offset
-from fragmentmapper.core.panels import Bin, Marker, Panel
-from fragmentmapper.core.sizing import BUILTIN_SIZE_STANDARDS, Calibrator, size_sample
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from benchmarks.run_validation import (
     DATA_ROOT,
-    GT50_PATH,
     RESULTS_DIR,
     _diploid_match,
     _iter_traces,
     _pct,
     _robust_linear_fit,
     _wilson_ci,
-    evaluate_gt50_predictions,
 )
+from benchmarks.stats_utils import (
+    cluster_bootstrap_ci,
+    git_and_protocol_provenance,
+    global_individual_folds,
+    mcnemar_test,
+    paired_cluster_bootstrap_diff_ci,
+)
+from fragmentmapper import __version__
+from fragmentmapper.core.abif import AbifFile
+from fragmentmapper.core.analysis import (
+    AnalysisMethod,
+    SampleAnalysis,
+    analyse_traces,
+    apply_project_1bp_rescue,
+    call_marker,
+)
+from fragmentmapper.core.panels import Bin, Marker, Panel
+from fragmentmapper.core.sizing import BUILTIN_SIZE_STANDARDS, Calibrator, size_sample
 
 DOCS_IMG_DIR = ROOT / "docs" / "images"
 DYE_TO_CH = {"blue": 1, "green": 2, "yellow": 3, "red": 4, "orange": 5}
+RFU_SWEEP = [50, 100, 200]
 
 
 def _stratified_sample(paths: List[Path], k: int) -> List[Path]:
@@ -100,15 +111,15 @@ def _fm_loo_single(scans: np.ndarray, sizes: np.ndarray) -> List[float]:
     return errs
 
 
-def build_shared_manifest() -> Tuple[dict, dict, dict, dict]:
+def build_shared_manifest() -> Tuple[dict, dict]:
     """Construct the exact shared manifest used by FragmentMapper, Fragman, and Fraggler."""
     study_specs = [
-        ("banayo2023_pigs", "Pigs SSR (400HD-R)", 4, 4, "Standard_400HD_Red", 100),
-        ("florida_turtles_2013_2015", "Turtles 13–15 (500-O)", 5, 5, "Standard_500(-250)_Orange", 100),
-        ("florida_turtles_2016_repeats", "Turtles 2016 (500-O)", 5, 5, "Standard_500(-250)_Orange", 100),
-        ("plukenetia_aflp", "Plukenetia 310 (600-O)", 5, 5, "Standard_600_Orange", 100),
-        ("poelchau2012_trees_aflp", "B. simaruba AFLP (500-R)", 4, 4, "Standard_500_23frag_Red", 100),
-        ("kuesters2025_pooledpeaks", "pooledpeaks (600-O)", 5, 5, "Standard_600_Orange", 12),
+        ("banayo2023_pigs", "Banayo et al. 2023 (400HD-R)", 4, 4, "Standard_400HD_Red", 100),
+        ("florida_turtles_2013_2015", "Lasala et al. 2018 (500-O)", 5, 5, "Standard_500(-250)_Orange", 100),
+        ("florida_turtles_2016_repeats", "Lasala et al. 2020 (500-O)", 5, 5, "Standard_500(-250)_Orange", 100),
+        ("plukenetia_aflp", "Vašek et al. 2017 (310, 600-O)", 5, 5, "Standard_600_Orange", 100),
+        ("poelchau2012_trees_aflp", "Poelchau & Hamrick 2012 (500-R)", 4, 4, "Standard_500_23frag_Red", 100),
+        ("kuesters2025_pooledpeaks", "Kuesters et al. 2025 (600-O)", 5, 5, "Standard_600_Orange", 12),
     ]
     calib_studies = []
     for slug, label, n_ch, l_ch, std_name, k in study_specs:
@@ -125,73 +136,7 @@ def build_shared_manifest() -> Tuple[dict, dict, dict, dict]:
             }
         )
 
-    # 1B. Independent 50-trace ladder peak-identity ground truth grouped by dataset
-    gt50_data = json.loads(GT50_PATH.read_text(encoding="utf-8"))
-    by_study: Dict[str, List[dict]] = defaultdict(list)
-    for tr in gt50_data["traces"]:
-        by_study[tr["study"]].append(tr)
-    gt50_groups = []
-    for study, tr_list in sorted(by_study.items()):
-        first = tr_list[0]
-        std_name = first["size_standard"]
-        gt50_groups.append(
-            {
-                "study": study,
-                "std_name": std_name,
-                "n_channels": int(first["n_channels"]),
-                "ladder_channel": int(first["ladder_channel_1based"]),
-                "ladder_sizes": [float(x) for x in BUILTIN_SIZE_STANDARDS[std_name]],
-                "ids": [t["id"] for t in tr_list],
-                "files": [str((DATA_ROOT / t["rel_path"]).resolve()) for t in tr_list],
-            }
-        )
-
-    # 2. Florida Turtles 2016 (37 individuals x 7 tetranucleotide SSRs = 259 genotypes; developmental)
-    t_base = DATA_ROOT / "florida_turtles_2016_repeats" / "extracted"
-    t_gt: Dict[str, List[Tuple[str, str]]] = {}
-    for tf in sorted(t_base.rglob("llz526*.txt")):
-        for ln in tf.read_text(errors="replace").splitlines():
-            parts = ln.split()
-            if len(parts) == 15:
-                t_gt[parts[0]] = [(parts[1 + 2 * i], parts[2 + 2 * i]) for i in range(7)]
-    t_specs = [
-        ("Cc_M1", "blue", 162.0, 224.0),
-        ("Cc_M2", "blue", 238.0, 306.0),
-        ("Cc_M3", "blue", 316.0, 382.0),
-        ("Cc_M4", "green", 198.0, 258.0),
-        ("Cc_M5", "green", 260.0, 290.0),
-        ("Cc_M6", "yellow", 194.0, 291.0),
-        ("Cc_M7", "yellow", 291.5, 348.0),
-    ]
-    all_t_fsas = {p.stem.upper(): p for p in _iter_traces(t_base, ".fsa")}
-    t_sids, t_files = [], []
-    for sid in sorted(t_gt.keys()):
-        fp = all_t_fsas.get(sid.upper()) or all_t_fsas.get(f"LLZ526_{sid}".upper())
-        if fp is not None:
-            t_sids.append(sid)
-            t_files.append(str(fp.resolve()))
-    t_markers_spec = []
-    for i, (mname, dye, lo, hi) in enumerate(t_specs):
-        als = sorted({int(a) for row in t_gt.values() for a in row[i] if a.isdigit() and int(a) > 0})
-        t_markers_spec.append(
-            {
-                "name": mname,
-                "dye": dye,
-                "channel": DYE_TO_CH[dye],
-                "min_bp": lo,
-                "max_bp": hi,
-                "bins": [float(a) for a in als],
-                "bin_names": [str(a) for a in als],
-            }
-        )
-    turtles_job = {
-        "sample_ids": t_sids,
-        "files": t_files,
-        "ladder_sizes": [float(x) for x in BUILTIN_SIZE_STANDARDS["Standard_500(-250)_Orange"]],
-        "markers": t_markers_spec,
-    }
-
-    # 3. Banayo et al. (2023) Philippine Pigs (196 pigs x 20 SSRs, identical leak-free 5-fold CV split)
+    # Banayo et al. (2023) Philippine Pigs: global individual-grouped 5-fold CV (seed=42)
     ds_dir = DATA_ROOT / "banayo2023_pigs"
     fsa_root = ds_dir / "extracted" / "Microsatellite raw data .fsa Banayo 2023"
     gt_lines = (ds_dir / "DRYAD_DATASET_A.txt").read_text(encoding="utf-8", errors="replace").splitlines()
@@ -219,6 +164,8 @@ def build_shared_manifest() -> Tuple[dict, dict, dict, dict]:
                 row_gt[m] = (a1, a2)
         if row_gt:
             p_truth[ind] = row_gt
+
+    global_fold_of = global_individual_folds(p_truth.keys(), k=5, seed=42)
 
     groups: Dict[str, List[Tuple[str, str]]] = {
         "G1": [("S0155", "blue"), ("S0026", "green"), ("S0005", "yellow")],
@@ -254,7 +201,7 @@ def build_shared_manifest() -> Tuple[dict, dict, dict, dict]:
                 "panel": g,
                 "pig_ids": inds_sorted,
                 "files": [str(ind_to_path[ind].resolve()) for ind in inds_sorted],
-                "folds": [idx_i % 5 for idx_i in range(len(inds_sorted))],
+                "folds": [int(global_fold_of[ind]) for ind in inds_sorted],
                 "markers_meta": markers_meta,
             }
         )
@@ -265,161 +212,28 @@ def build_shared_manifest() -> Tuple[dict, dict, dict, dict]:
         "panel_groups": panel_groups,
     }
     manifest = {
+        "rfu_sweep_thresholds": RFU_SWEEP,
         "calib_studies": calib_studies,
-        "gt50_groups": gt50_groups,
-        "turtles_job": turtles_job,
         "pigs_job": pigs_job,
     }
-    return manifest, t_gt, p_truth, gt50_data
+    return manifest, p_truth
 
 
-def run_fragmentmapper_head_to_head(manifest: dict) -> dict:
-    """Run FragmentMapper on the exact same manifest and timing boundary as Fragman and Fraggler."""
-    print("\n--- Running FragmentMapper on shared peer-comparison manifest ---")
-    calib_out = {}
-    all_loo: List[float] = []
-    for st in manifest["calib_studies"]:
-        slug = st["slug"]
-        files = st["files"]
-        l_ch0 = int(st["ladder_channel"]) - 1
-        l_sz = np.asarray(st["ladder_sizes"], dtype=float)
-        t0 = time.perf_counter()
-        n_parsed = 0
-        n_pass75 = 0
-        n_pass_unified = 0
-        st_loo: List[float] = []
-        loo_by_idx: Dict[str, float] = {}
-        for idx_f, fp in enumerate(files):
-            try:
-                af = AbifFile(fp)
-                tr = af.traces()
-                n_parsed += 1
-                ch = min(l_ch0, tr.shape[0] - 1)
-                sr = size_sample(tr, ch, l_sz, method="local_southern", min_height=50.0)
-                if sr.ok and sr.monotonic and len(sr.ladder_scans) >= 6:
-                    errs = _fm_loo_single(sr.ladder_scans, sr.ladder_sizes)
-                    med_e = float(np.median(errs)) if errs else None
-                    if med_e is not None and med_e <= 1.0:
-                        n_pass_unified += 1
-                    if sr.sq >= 0.75:
-                        n_pass75 += 1
-                        if med_e is not None:
-                            st_loo.append(med_e)
-                            all_loo.append(med_e)
-                            loo_by_idx[str(idx_f)] = round(med_e, 5)
-            except Exception:
-                pass
-        dt = time.perf_counter() - t0
-        calib_out[slug] = {
-            "n_files": len(files),
-            "n_parsed": n_parsed,
-            "n_pass": n_pass75,
-            "n_pass_unified": n_pass_unified,
-            "loo_median_bp": round(float(np.median(st_loo)), 4) if st_loo else None,
-            "loo_p95_bp": round(float(np.percentile(st_loo, 95)), 4) if st_loo else None,
-            "loo_by_idx": loo_by_idx,
-            "wall_sec": round(dt, 2),
-            "traces_per_sec": round(len(files) / max(dt, 1e-6), 1),
-        }
-        print(
-            f"  [FragmentMapper calib] {slug:28s} | n={len(files):3d} | SQ>=0.75={n_pass75:3d} | "
-            f"unified={n_pass_unified:3d} | LOO={calib_out[slug]['loo_median_bp']} bp | {calib_out[slug]['traces_per_sec']:5.1f}/s"
-        )
+def _run_fm_pigs_cv(
+    pj: dict,
+    meth: AnalysisMethod,
+    bin_hw: Optional[float],
+    use_1bp_rescue: bool,
+    label_str: str,
+) -> dict:
+    """Run FragmentMapper on the shared global 5-fold CV manifest.
 
-    # 1B. Independent 50-trace ladder peak-identity check
-    gt50_out: Dict[str, dict] = {}
-    for grp in manifest["gt50_groups"]:
-        l_ch0 = int(grp["ladder_channel"]) - 1
-        l_sz = np.asarray(grp["ladder_sizes"], dtype=float)
-        for tid, fp in zip(grp["ids"], grp["files"]):
-            af = AbifFile(fp)
-            tr = af.traces()
-            ch = min(l_ch0, tr.shape[0] - 1)
-            sr = size_sample(tr, ch, l_sz, method="local_southern", min_height=50.0)
-            if sr.ok and sr.sq >= 0.75:
-                gt50_out[tid] = {
-                    "scans": [float(x) for x in sr.ladder_scans],
-                    "sizes": [float(x) for x in sr.ladder_sizes],
-                }
-            else:
-                gt50_out[tid] = {"scans": [], "sizes": []}
-
-    # 2. Turtles (37 x 7; developmental)
-    tj = manifest["turtles_job"]
-    l_sz_t = np.asarray(tj["ladder_sizes"], dtype=float)
-    t_markers = [
-        Marker(
-            mk["name"],
-            mk["dye"],
-            float(mk["min_bp"]),
-            float(mk["max_bp"]),
-            repeat=4,
-            bins=[Bin(bn, float(bc), 1.0, 1.0) for bn, bc in zip(mk["bin_names"], mk["bins"])],
-        )
-        for mk in tj["markers"]
-    ]
-    t_panel = Panel("Loggerhead_7Plex", "TurtleSSR", markers=t_markers)
-    meth_t = AnalysisMethod(
-        name="Turtle_Tetranucleotide",
-        calling_mode="enhanced",
-        crosstalk_mode="enhanced",
-        baseline_method="peak_preserving",
-        min_height={d: 150.0 for d in ("blue", "green", "yellow", "red", "orange", "purple")},
-        min_het_ratio=0.25,
-        ploidy=2,
-        plus_a_filter=True,
-        short_allele_dominance=True,
-        project_1bp_rescue=False,
-    )
-    t0_t = time.perf_counter()
-    t_analyses = {}
-    t1_calls: Dict[str, Dict[str, List[str]]] = {}
-    for sid, fp in zip(tj["sample_ids"], tj["files"]):
-        af = AbifFile(fp)
-        ana = analyse_traces(af.traces(), 4, l_sz_t, meth_t, panel=t_panel, offscale=af.offscale_scans())
-        t_analyses[sid] = ana
-        t1_calls[sid] = {mk.name: [a.allele for a in ana.calls[mk.name].alleles] for mk in t_markers}
-
-    offsets = {}
-    for mk in t_markers:
-        obs = [
-            float(al.size)
-            for ana in t_analyses.values()
-            if ana.sizing.ok and mk.name in ana.calls
-            for al in ana.calls[mk.name].alleles
-        ]
-        a_off, b_off, _ = estimate_marker_offset(obs, mk)
-        offsets[mk.name] = (a_off, b_off)
-
-    t2_calls: Dict[str, Dict[str, List[str]]] = {}
-    t2_gqs: Dict[str, Dict[str, float]] = {}
-    for sid, ana in t_analyses.items():
-        t2_calls[sid] = {}
-        t2_gqs[sid] = {}
-        for mk in t_markers:
-            mc = call_marker(ana, mk, meth_t, offset=offsets[mk.name])
-            t2_calls[sid][mk.name] = [a.allele for a in mc.alleles]
-            t2_gqs[sid][mk.name] = float(mc.gq)
-    dt_t = time.perf_counter() - t0_t
-    print(f"  [FragmentMapper turtles] scored {len(t_analyses)} samples in {dt_t:.2f}s")
-
-    # 3. Banayo Pigs: strictly leak-free self-calibrated 5-fold CV (identical protocol to Fragman)
-    pj = manifest["pigs_job"]
+    If ``bin_hw`` is None, uses FragmentMapper's own ``auto_bins`` half-width rule:
+    ``clip(max(0.40, 2.0 * SD_train), 0.40, 0.85)`` (default 0.55 bp when n < 2).
+    """
     l_sz_p = np.asarray(pj["ladder_sizes"], dtype=float)
     truth_map = pj["truth"]
-    meth_p = AnalysisMethod(
-        name="Microsatellite_Enhanced",
-        calling_mode="enhanced",
-        crosstalk_mode="enhanced",
-        baseline_method="peak_preserving",
-        min_height={d: 120.0 for d in ("blue", "green", "yellow", "red", "orange", "purple")},
-        min_het_ratio=0.25,
-        ploidy=2,
-        plus_a_filter=True,
-        short_allele_dominance=True,
-        project_1bp_rescue=False,
-    )
-    t0_p = time.perf_counter()
+    t0 = time.perf_counter()
     cv_calls: Dict[str, List[str]] = {}
     cv_gqs: Dict[str, float] = {}
     novel_pair_keys = set()
@@ -427,13 +241,13 @@ def run_fragmentmapper_head_to_head(manifest: dict) -> dict:
     n_p_cal_ok = 0
 
     for grp in pj["panel_groups"]:
-        ana_by_pig = {}
-        fold_of = {}
+        ana_by_pig: Dict[str, SampleAnalysis] = {}
+        fold_of: Dict[str, int] = {}
         for fp, pid, fk in zip(grp["files"], grp["pig_ids"], grp["folds"]):
             n_p_traces += 1
             fold_of[pid] = int(fk)
             af = AbifFile(fp)
-            ana = analyse_traces(af.traces(), 3, l_sz_p, meth_p, panel=None, offscale=af.offscale_scans())
+            ana = analyse_traces(af.traces(), 3, l_sz_p, meth, panel=None, offscale=af.offscale_scans())
             if ana.sizing.ok and ana.sizing.sq >= 0.75:
                 n_p_cal_ok += 1
             ana_by_pig[pid] = ana
@@ -441,10 +255,11 @@ def run_fragmentmapper_head_to_head(manifest: dict) -> dict:
         for fk in range(5):
             train_pigs = [pid for pid, pf in fold_of.items() if pf != fk]
             test_pigs = [pid for pid, pf in fold_of.items() if pf == fk]
+
+            cal_markers: List[Marker] = []
             for mk_meta in grp["markers_meta"]:
                 mname = mk_meta["name"]
                 dye = mk_meta["dye"]
-                # Strictly leak-free: build allele catalogue AND window strictly from train_pigs!
                 train_als_set = set()
                 for pid in train_pigs:
                     tp_raw = truth_map.get(pid, {}).get(mname)
@@ -471,118 +286,224 @@ def run_fragmentmapper_head_to_head(manifest: dict) -> dict:
                     if not tp_raw:
                         continue
                     t_a, t_b = sorted([int(tp_raw[0]), int(tp_raw[1])])
-                    mc_raw = call_marker(ana_by_pig[pid], tr_nom_mk, meth_p)
+                    mc_raw = call_marker(ana_by_pig[pid], tr_nom_mk, meth)
                     csz = sorted([float(a.size) for a in mc_raw.alleles])
                     if t_a == t_b and len(csz) == 1:
                         obs_for_al[t_a].append(csz[0])
                     elif t_a != t_b and len(csz) == 2:
                         obs_for_al[t_a].append(csz[0])
                         obs_for_al[t_b].append(csz[1])
-                xs, ys, med_map = [], [], {}
+
+                xs, ys, med_map, sd_map = [], [], {}, {}
                 for ai, vals in obs_for_al.items():
                     if vals:
                         mv = float(np.median(vals))
                         if abs(mv - ai) <= 7.0:
                             med_map[ai] = mv
+                            sd_map[ai] = float(np.std(vals, ddof=1)) if len(vals) >= 2 else 0.25
                             xs.append(float(ai))
                             ys.append(mv)
                 slope, intercept = _robust_linear_fit(xs, ys)
-                cal_bins = [
-                    Bin(str(a), med_map[a] if a in med_map else float(intercept + slope * a), 0.65, 0.65)
-                    for a in train_als
-                ]
-                cal_mk = Marker(mname, dye, lo_tr, hi_tr, repeat=2, bins=cal_bins)
+                cal_bins = []
+                for a in train_als:
+                    ctr = med_map[a] if a in med_map else float(intercept + slope * a)
+                    if bin_hw is None:
+                        hw = float(np.clip(max(0.40, 2.0 * sd_map[a]), 0.40, 0.85)) if a in sd_map else 0.55
+                    else:
+                        hw = float(bin_hw)
+                    cal_bins.append(Bin(str(a), ctr, hw, hw))
+                cal_markers.append(Marker(mname, dye, lo_tr, hi_tr, repeat=2, bins=cal_bins))
+
                 for pid in test_pigs:
                     tp_raw = truth_map.get(pid, {}).get(mname)
-                    k_id = f"{pid}||{mname}"
                     if tp_raw and (int(tp_raw[0]) not in train_als_set or int(tp_raw[1]) not in train_als_set):
-                        novel_pair_keys.add(k_id)
-                    mc = call_marker(ana_by_pig[pid], cal_mk, meth_p)
+                        novel_pair_keys.add(f"{pid}||{mname}")
+
+            cal_panel = Panel(f"CV_{grp['panel']}_f{fk}", "PigSSR", markers=cal_markers)
+            fold_test_anas: Dict[str, SampleAnalysis] = {}
+            rescue_records = []
+            for idx_s, pid in enumerate(test_pigs):
+                ana_copy = copy.copy(ana_by_pig[pid])
+                ana_copy.calls = {}
+                for cmk in cal_markers:
+                    ana_copy.calls[cmk.name] = call_marker(ana_copy, cmk, meth)
+                fold_test_anas[pid] = ana_copy
+                if use_1bp_rescue:
+                    rescue_records.append((idx_s, cal_panel.name, meth.name, ana_copy, set()))
+
+            if use_1bp_rescue and len(rescue_records) >= 3:
+                apply_project_1bp_rescue(
+                    rescue_records,
+                    {cal_panel.name: cal_panel},
+                    {meth.name: meth},
+                )
+
+            for pid, ana_copy in fold_test_anas.items():
+                for cmk in cal_markers:
+                    mc = ana_copy.calls[cmk.name]
+                    k_id = f"{pid}||{cmk.name}"
                     cv_calls[k_id] = [a.allele for a in mc.alleles]
                     cv_gqs[k_id] = float(mc.gq)
 
-    dt_p = time.perf_counter() - t0_p
-    print(f"  [FragmentMapper pigs] TOTAL {n_p_traces} traces in {dt_p:.2f}s ({n_p_traces / max(dt_p, 1e-6):.1f} traces/s)")
+    dt = time.perf_counter() - t0
+    print(
+        f"  [FragmentMapper pigs {label_str}] TOTAL {n_p_traces} traces in {dt:.2f}s "
+        f"({n_p_traces / max(dt, 1e-6):.1f} traces/s)"
+    )
+    return {
+        "n_traces": n_p_traces,
+        "n_calibrated": n_p_cal_ok,
+        "wall_sec": round(dt, 2),
+        "traces_per_sec": round(n_p_traces / max(dt, 1e-6), 1),
+        "cv_calls": cv_calls,
+        "cv_gqs": cv_gqs,
+        "novel_pair_keys": sorted(novel_pair_keys),
+    }
+
+
+def run_fragmentmapper_head_to_head(manifest: dict) -> dict:
+    """Run FragmentMapper on the exact same manifest and timing boundary as Fragman and Fraggler."""
+    print("\n--- Running FragmentMapper on shared peer-comparison manifest ---")
+    rfu_thresholds = [int(x) for x in manifest.get("rfu_sweep_thresholds", RFU_SWEEP)]
+    rfu_sweep_out: Dict[str, Dict[str, dict]] = {str(t): {} for t in rfu_thresholds}
+    calib_out = {}
+    all_loo: List[float] = []
+
+    for st in manifest["calib_studies"]:
+        slug = st["slug"]
+        files = st["files"]
+        l_ch0 = int(st["ladder_channel"]) - 1
+        l_sz = np.asarray(st["ladder_sizes"], dtype=float)
+
+        # Documented default min_height = 50 RFU (timed for throughput)
+        t0 = time.perf_counter()
+        n_parsed = 0
+        n_pass75 = 0
+        n_pass_unified = 0
+        st_loo: List[float] = []
+        loo_by_idx: Dict[str, float] = {}
+        loaded_traces: List[Optional[np.ndarray]] = []
+        for idx_f, fp in enumerate(files):
+            try:
+                af = AbifFile(fp)
+                tr = af.traces()
+                loaded_traces.append(tr)
+                n_parsed += 1
+                ch = min(l_ch0, tr.shape[0] - 1)
+                sr = size_sample(tr, ch, l_sz, method="local_southern", min_height=50.0)
+                if sr.ok and sr.monotonic and len(sr.ladder_scans) >= 6:
+                    errs = _fm_loo_single(sr.ladder_scans, sr.ladder_sizes)
+                    med_e = float(np.median(errs)) if errs else None
+                    if med_e is not None and med_e <= 1.0:
+                        n_pass_unified += 1
+                    if sr.sq >= 0.75:
+                        n_pass75 += 1
+                        if med_e is not None:
+                            st_loo.append(med_e)
+                            all_loo.append(med_e)
+                            loo_by_idx[str(idx_f)] = round(med_e, 5)
+            except Exception:
+                loaded_traces.append(None)
+        dt = time.perf_counter() - t0
+
+        rfu_sweep_out["50"][slug] = {
+            "n_files": len(files),
+            "n_pass_unified": n_pass_unified,
+            "n_pass_native": n_pass75,
+        }
+
+        # Matched-RFU sensitivity sweep (100, 200 RFU)
+        for thr in rfu_thresholds:
+            if thr == 50:
+                continue
+            nt_nat = 0
+            nt_uni = 0
+            for tr in loaded_traces:
+                if tr is None:
+                    continue
+                ch = min(l_ch0, tr.shape[0] - 1)
+                sr = size_sample(tr, ch, l_sz, method="local_southern", min_height=float(thr))
+                if sr.ok and sr.monotonic and len(sr.ladder_scans) >= 6:
+                    errs = _fm_loo_single(sr.ladder_scans, sr.ladder_sizes)
+                    if errs and float(np.median(errs)) <= 1.0:
+                        nt_uni += 1
+                    if sr.sq >= 0.75:
+                        nt_nat += 1
+            rfu_sweep_out[str(thr)][slug] = {
+                "n_files": len(files),
+                "n_pass_unified": nt_uni,
+                "n_pass_native": nt_nat,
+            }
+
+        calib_out[slug] = {
+            "n_files": len(files),
+            "n_parsed": n_parsed,
+            "n_pass": n_pass75,
+            "n_pass_unified": n_pass_unified,
+            "loo_median_bp": round(float(np.median(st_loo)), 4) if st_loo else None,
+            "loo_p95_bp": round(float(np.percentile(st_loo, 95)), 4) if st_loo else None,
+            "loo_by_idx": loo_by_idx,
+            "wall_sec": round(dt, 2),
+            "traces_per_sec": round(len(files) / max(dt, 1e-6), 1),
+        }
+        print(
+            f"  [FragmentMapper calib] {slug:28s} | n={len(files):3d} | unified@50={n_pass_unified:3d} "
+            f"(@100={rfu_sweep_out['100'][slug]['n_pass_unified']:3d}, @200={rfu_sweep_out['200'][slug]['n_pass_unified']:3d}) | "
+            f"LOO={calib_out[slug]['loo_median_bp']} bp | {calib_out[slug]['traces_per_sec']:5.1f}/s"
+        )
+
+    pj = manifest["pigs_job"]
+    meth_matched = AnalysisMethod(
+        name="Microsatellite_Matched_120RFU",
+        calling_mode="enhanced",
+        crosstalk_mode="enhanced",
+        baseline_method="peak_preserving",
+        min_height={d: 120.0 for d in ("blue", "green", "yellow", "red", "orange", "purple")},
+        min_het_ratio=0.25,
+        ploidy=2,
+        plus_a_filter=True,
+        short_allele_dominance=True,
+        project_1bp_rescue=False,
+    )
+    meth_default = AnalysisMethod()  # Shipped Microsatellite Default (50 RFU, peak_preserving, 1-bp rescue ON)
+
+    pigs_matched = _run_fm_pigs_cv(pj, meth_matched, bin_hw=0.65, use_1bp_rescue=False, label_str="matched_120RFU")
+    pigs_default = _run_fm_pigs_cv(pj, meth_default, bin_hw=None, use_1bp_rescue=True, label_str="shipped_default_50RFU_1bp")
 
     return {
         "tool": "FragmentMapper",
         "version": __version__,
         "calib_studies": calib_out,
+        "calib_rfu_sweep": rfu_sweep_out,
         "calib_loo_overall": {
             "n_traces": len(all_loo),
             "median_bp": round(float(np.median(all_loo)), 4) if all_loo else None,
             "iqr_bp": round(float(np.percentile(all_loo, 75) - np.percentile(all_loo, 25)), 4) if all_loo else None,
             "p95_bp": round(float(np.percentile(all_loo, 95)), 4) if all_loo else None,
         },
-        "gt50_ladders": gt50_out,
-        "turtles": {
-            "n_samples": len(t_analyses),
-            "wall_sec": round(dt_t, 2),
-            "tier1_calls": t1_calls,
-            "tier2_shifted_calls": t2_calls,
-            "tier2_gqs": t2_gqs,
-        },
-        "pigs": {
-            "n_traces": n_p_traces,
-            "n_calibrated": n_p_cal_ok,
-            "wall_sec": round(dt_p, 2),
-            "traces_per_sec": round(n_p_traces / max(dt_p, 1e-6), 1),
-            "cv_calls": cv_calls,
-            "cv_gqs": cv_gqs,
-            "novel_pair_keys": sorted(novel_pair_keys),
-        },
+        "pigs_matched": pigs_matched,
+        "pigs_default": pigs_default,
     }
 
 
-def _eval_turtles(calls_map: Dict[str, Dict[str, List[str]]], t_gt: dict, marker_names: List[str], gqs_map=None) -> dict:
-    tot_gt = ok_gt = tot_al = ok_al = offbin_n = 0
-    pass_gt = pass_ok = pass_al = pass_al_ok = 0
-    for sid, row in t_gt.items():
-        for i, mname in enumerate(marker_names):
-            tp = row[i]
-            if tp[0] == "0" or tp[1] == "0":
-                continue
-            called = calls_map.get(sid, {}).get(mname, [])
-            if isinstance(called, str):
-                called = [called]
-            ex, h, _, has_ob = _diploid_match(called, tp)
-            tot_gt += 1
-            ok_gt += int(ex)
-            tot_al += 2
-            ok_al += h
-            offbin_n += int(has_ob)
-            if gqs_map is not None and gqs_map.get(sid, {}).get(mname, 0.0) >= 0.75:
-                pass_gt += 1
-                pass_ok += int(ex)
-                pass_al += 2
-                pass_al_ok += h
-    out = {
-        "n_genotypes": tot_gt,
-        "genotype_concordance_pct": _pct(ok_gt, tot_gt),
-        "genotype_ci95": list(_wilson_ci(ok_gt, tot_gt)),
-        "allele_concordance_pct": _pct(ok_al, tot_al),
-        "allele_ci95": list(_wilson_ci(ok_al, tot_al)),
-        "offbin_pct": _pct(offbin_n, tot_gt),
-    }
-    if gqs_map is not None:
-        out["pass_gate_n"] = pass_gt
-        out["pass_gate_pct"] = _pct(pass_gt, tot_gt)
-        out["pass_gate_genotype_concordance_pct"] = _pct(pass_ok, pass_gt)
-        out["pass_gate_genotype_ci95"] = list(_wilson_ci(pass_ok, pass_gt))
-        out["pass_gate_allele_concordance_pct"] = _pct(pass_al_ok, pass_al)
-    return out
-
-
-def _eval_pigs(
+def _eval_pigs_clustered(
     cv_calls: Dict[str, List[str]],
     p_truth: dict,
     expected_pairs: List[Tuple[str, str]],
     novel_keys: set,
-    gqs_map=None,
-) -> dict:
+    gqs_map: Optional[Dict[str, float]] = None,
+) -> Tuple[dict, Dict[Tuple[str, str], int]]:
+    """Evaluate Banayo pigs CV calls with whole-pig clustered bootstrap 95% CIs."""
     tot_gt = ok_gt = tot_al = ok_al = offbin_n = 0
     in_cat_gt = in_cat_ok = 0
     pass_gt = pass_ok = pass_al = pass_al_ok = 0
+    flag_gt = flag_ok = 0
+
+    gt_by_ind: Dict[str, List[int]] = defaultdict(list)
+    al_by_ind: Dict[str, List[int]] = defaultdict(list)
+    pass_by_ind: Dict[str, List[int]] = defaultdict(list)
+    hits_map: Dict[Tuple[str, str], int] = {}
+
     for pid, mname in expected_pairs:
         tp = p_truth[pid][mname]
         k_id = f"{pid}||{mname}"
@@ -590,44 +511,103 @@ def _eval_pigs(
         if isinstance(called, str):
             called = [called]
         ex, h, _, has_ob = _diploid_match(called, tp)
+        ex_i = int(ex)
+        hits_map[(pid, mname)] = ex_i
         tot_gt += 1
-        ok_gt += int(ex)
+        ok_gt += ex_i
         tot_al += 2
         ok_al += h
         offbin_n += int(has_ob)
+        gt_by_ind[pid].append(ex_i)
+        al_by_ind[pid].extend([1] * h + [0] * (2 - h))
         if k_id not in novel_keys:
             in_cat_gt += 1
-            in_cat_ok += int(ex)
-        if gqs_map is not None and gqs_map.get(k_id, 0.0) >= 0.75:
-            pass_gt += 1
-            pass_ok += int(ex)
-            pass_al += 2
-            pass_al_ok += h
+            in_cat_ok += ex_i
+        if gqs_map is not None:
+            if gqs_map.get(k_id, 0.0) >= 0.75:
+                pass_gt += 1
+                pass_ok += ex_i
+                pass_al += 2
+                pass_al_ok += h
+                pass_by_ind[pid].append(ex_i)
+            else:
+                flag_gt += 1
+                flag_ok += ex_i
+
+    gt_cl = {k: (sum(v), len(v)) for k, v in gt_by_ind.items()}
+    al_cl = {k: (sum(v), len(v)) for k, v in al_by_ind.items()}
     out = {
+        "n_individuals": len(gt_by_ind),
         "n_genotypes": tot_gt,
         "genotype_concordance_pct": _pct(ok_gt, tot_gt),
-        "genotype_ci95": list(_wilson_ci(ok_gt, tot_gt)),
+        "genotype_ci95": list(cluster_bootstrap_ci(gt_cl)),
         "allele_concordance_pct": _pct(ok_al, tot_al),
-        "allele_ci95": list(_wilson_ci(ok_al, tot_al)),
+        "allele_ci95": list(cluster_bootstrap_ci(al_cl)),
         "offbin_pct": _pct(offbin_n, tot_gt),
         "novel_allele_n": len(novel_keys),
         "in_catalogue_n": in_cat_gt,
         "in_catalogue_genotype_concordance_pct": _pct(in_cat_ok, in_cat_gt),
     }
     if gqs_map is not None:
+        pass_cl = {k: (sum(v), len(v)) for k, v in pass_by_ind.items()}
         out["pass_gate_n"] = pass_gt
         out["pass_gate_pct"] = _pct(pass_gt, tot_gt)
+        out["flagged_n"] = flag_gt
+        out["flagged_pct"] = _pct(flag_gt, tot_gt)
         out["pass_gate_genotype_concordance_pct"] = _pct(pass_ok, pass_gt)
-        out["pass_gate_genotype_ci95"] = list(_wilson_ci(pass_ok, pass_gt))
+        out["pass_gate_genotype_ci95"] = list(cluster_bootstrap_ci(pass_cl))
         out["pass_gate_allele_concordance_pct"] = _pct(pass_al_ok, pass_al)
-        out["pass_gate_allele_ci95"] = list(_wilson_ci(pass_al_ok, pass_al))
-    return out
+        out["flagged_genotype_concordance_pct"] = _pct(flag_ok, flag_gt)
+    return out, hits_map
+
+
+def _paired_tool_comparison(
+    fm_hits: Dict[Tuple[str, str], int],
+    fman_hits: Dict[Tuple[str, str], int],
+    expected_pairs: List[Tuple[str, str]],
+) -> dict:
+    a_only = b_only = both_ok = both_bad = 0
+    hits_a_seq: List[int] = []
+    hits_b_seq: List[int] = []
+    cl_a: Dict[str, List[int]] = defaultdict(list)
+    cl_b: Dict[str, List[int]] = defaultdict(list)
+    for pid, mname in expected_pairs:
+        ha = fm_hits[(pid, mname)]
+        hb = fman_hits[(pid, mname)]
+        hits_a_seq.append(ha)
+        hits_b_seq.append(hb)
+        cl_a[pid].append(ha)
+        cl_b[pid].append(hb)
+        if ha == 1 and hb == 1:
+            both_ok += 1
+        elif ha == 1 and hb == 0:
+            a_only += 1
+        elif ha == 0 and hb == 1:
+            b_only += 1
+        else:
+            both_bad += 1
+    tot = len(expected_pairs)
+    diff_pt, diff_lo, diff_hi = paired_cluster_bootstrap_diff_ci(
+        {k: (sum(v), len(v)) for k, v in cl_a.items()},
+        {k: (sum(v), len(v)) for k, v in cl_b.items()},
+    )
+    mc = mcnemar_test(hits_a_seq, hits_b_seq)
+    return {
+        "n_paired": tot,
+        "fm_only": a_only,
+        "fragman_only": b_only,
+        "both_correct": both_ok,
+        "both_wrong": both_bad,
+        "diff_pct": diff_pt,
+        "diff_ci95_cluster_bootstrap": [diff_lo, diff_hi],
+        **mc,
+    }
 
 
 def _compute_matched_loo(fm_res: dict, fman_res: dict, fgl_res: dict, slugs: List[str]) -> dict:
     """Compute matched-subset interior LOO medians across commonly calibrated traces."""
-    fm_vs_fman = ([], [])
-    all_three = ([], [], [])
+    fm_vs_fman: Tuple[List[float], List[float]] = ([], [])
+    all_three: Tuple[List[float], List[float], List[float]] = ([], [], [])
     for slug in slugs:
         m_fm = fm_res["calib_studies"][slug].get("loo_by_idx", {})
         m_fman = fman_res["calib_studies"][slug].get("loo_by_idx", {})
@@ -665,7 +645,7 @@ def _compute_matched_loo(fm_res: dict, fman_res: dict, fgl_res: dict, slugs: Lis
 
 
 def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
-    """Render crisp 2x2 light-background publication peer-comparison figure (300 DPI, Okabe-Ito)."""
+    """Render caption-ready 2x2 light-background peer-comparison figure (300 DPI, Okabe-Ito, no baked-in title)."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
@@ -674,7 +654,7 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
     app = QApplication.instance() or QApplication([])
     _ = app
 
-    W, H = 1960, 1260
+    W, H = 1960, 1220
     img = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
     img.fill(QColor("#FFFFFF"))
     p = QPainter(img)
@@ -688,10 +668,9 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
     TXT_DIM = QColor("#64748B")
     GRID_COL = QColor("#E2E8F0")
 
-    COL_FM = QColor("#009E73")       # Okabe-Ito bluish green (FragmentMapper All)
-    COL_FM_PASS = QColor("#56B4E9")  # Okabe-Ito sky blue (FragmentMapper GQ>=0.75)
-    COL_FRAGMAN = QColor("#0072B2")  # Okabe-Ito blue (Fragman R)
-    COL_FRAGGLER = QColor("#E69F00") # Okabe-Ito orange (Fraggler Python, sizing-only)
+    COL_FM = QColor("#009E73")        # Okabe-Ito bluish green
+    COL_FRAGMAN = QColor("#0072B2")   # Okabe-Ito blue
+    COL_FRAGGLER = QColor("#E69F00")  # Okabe-Ito orange
 
     fam = "Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans"
 
@@ -701,39 +680,23 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
         f.setBold(bold)
         return f
 
-    # Title banner
-    p.setFont(_font(20.5, bold=True))
-    p.setPen(TXT_HI)
-    p.drawText(
-        QRectF(48, 20, W - 96, 36),
-        Qt.AlignLeft | Qt.AlignVCenter,
-        f"FragmentMapper v{summary['version']} vs. Fragman (R) & Fraggler (Python, Sizing Only)",
-    )
-    p.setFont(_font(11.2))
-    p.setPen(TXT_MID)
-    p.drawText(
-        QRectF(48, 56, W - 790, 24),
-        Qt.AlignLeft | Qt.AlignVCenter,
-        "Unified calibration criteria, 50-trace ladder identity, and fair leak-free 5-fold CV SSR genotyping",
-    )
-
-    # Top-right legend
+    # Compact legend strip at top — NO baked-in figure title or subtitle (caption-ready)
     leg_items = [
         (COL_FM, f"FragmentMapper v{summary['version']}"),
         (COL_FRAGMAN, f"Fragman {summary['tools']['fragman']['version']} (R)"),
-        (COL_FRAGGLER, f"Fraggler {summary['tools']['fraggler']['version']} (Sizing)"),
+        (COL_FRAGGLER, f"Fraggler {summary['tools']['fraggler']['version']} (Sizing only)"),
     ]
-    lx = W - 700
+    lx = 36
     for col, lbl in leg_items:
-        p.fillRect(QRectF(lx, 60, 13, 13), col)
-        p.setFont(_font(10.2, bold=True))
+        p.fillRect(QRectF(lx, 20, 14, 14), col)
+        p.setFont(_font(10.5, bold=True))
         p.setPen(TXT_HI)
-        p.drawText(QRectF(lx + 19, 56, 210, 22), Qt.AlignLeft | Qt.AlignVCenter, lbl)
-        lx += 222
+        p.drawText(QRectF(lx + 20, 16, 226, 22), Qt.AlignLeft | Qt.AlignVCenter, lbl)
+        lx += 242
 
-    pad_x, pad_top, gap = 48, 98, 28
+    pad_x, pad_top, gap = 36, 52, 26
     cw = (W - 2 * pad_x - gap) / 2.0
-    ch = (H - pad_top - 42 - gap) / 2.0
+    ch = (H - pad_top - 32 - gap) / 2.0
     cards = [
         QRectF(pad_x, pad_top, cw, ch),
         QRectF(pad_x + cw + gap, pad_top, cw, ch),
@@ -742,31 +705,30 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
     ]
     for r in cards:
         path = QPainterPath()
-        path.addRoundedRect(r, 10, 10)
+        path.addRoundedRect(r, 8, 8)
         p.fillPath(path, BG_CARD)
         p.setPen(QPen(BDR_CARD, 1.3))
         p.drawPath(path)
 
-    def _card_hdr(r: QRectF, title: str, sub: str):
-        p.setFont(_font(13.2, bold=True))
+    def _card_hdr(r: QRectF, tag: str, label: str):
+        p.setFont(_font(14.5, bold=True))
         p.setPen(TXT_HI)
-        p.drawText(QRectF(r.left() + 20, r.top() + 14, r.width() - 40, 24), Qt.AlignLeft, title)
-        p.setFont(_font(9.8))
-        p.setPen(TXT_MID)
-        p.drawText(QRectF(r.left() + 20, r.top() + 38, r.width() - 40, 20), Qt.AlignLeft, sub)
+        p.drawText(QRectF(r.left() + 18, r.top() + 12, 26, 26), Qt.AlignLeft | Qt.AlignVCenter, tag)
+        p.setFont(_font(12.2, bold=True))
+        p.drawText(QRectF(r.left() + 44, r.top() + 12, r.width() - 62, 26), Qt.AlignLeft | Qt.AlignVCenter, label)
 
-    # ---------------- Panel A: Unified Objective Calibration Pass Rate across 6 Datasets (n=512)
+    # ---------------- Panel A: Harmonized Unified Calibration Pass Rate (Documented Defaults)
     rA = cards[0]
     tot_c = summary["multi_study_calibration"]["totals"]
     _card_hdr(
         rA,
-        "A. Unified Objective Calibration Pass Rate (n = 512 Traces)",
-        f"Monotonic + ≥6 peaks + median LOO ≤1.0 bp: FM {tot_c['fragmentmapper_unified_pct']:.1f}% · "
-        f"Fragman {tot_c['fragman_unified_pct']:.1f}% · Fraggler {tot_c['fraggler_unified_pct']:.1f}%",
+        "A",
+        f"Harmonized Calibration Pass (n = {tot_c['n_files']}, Documented Defaults: "
+        f"FM {tot_c['fragmentmapper_unified_pct']:.1f}% · Fragman {tot_c['fragman_unified_pct']:.1f}% · Fraggler {tot_c['fraggler_unified_pct']:.1f}%)",
     )
     st_rows = summary["multi_study_calibration"]["per_study"]
-    gx0, gx1 = rA.left() + 204, rA.right() - 62
-    gy0, gy1 = rA.top() + 74, rA.bottom() - 36
+    gx0, gx1 = rA.left() + 236, rA.right() - 56
+    gy0, gy1 = rA.top() + 54, rA.bottom() - 34
     for pct in (0, 25, 50, 75, 100):
         xx = gx0 + (gx1 - gx0) * (pct / 100.0)
         p.setPen(QPen(GRID_COL, 1.0, Qt.DashLine))
@@ -778,10 +740,10 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
     row_h = (gy1 - gy0) / len(st_rows)
     for idx, sr in enumerate(st_rows):
         yc = gy0 + idx * row_h + row_h * 0.5
-        p.setFont(_font(9.8, bold=True))
+        p.setFont(_font(9.2, bold=True))
         p.setPen(TXT_HI)
-        p.drawText(QRectF(rA.left() + 14, yc - 14, 182, 28), Qt.AlignRight | Qt.AlignVCenter, sr["label"])
-        bh = min(13.0, row_h * 0.24)
+        p.drawText(QRectF(rA.left() + 10, yc - 14, 218, 28), Qt.AlignRight | Qt.AlignVCenter, sr["label"])
+        bh = min(14.0, row_h * 0.25)
         vals = [
             (sr["fragmentmapper_unified_pct"], COL_FM),
             (sr["fragman_unified_pct"], COL_FRAGMAN),
@@ -793,106 +755,92 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
             p.fillRect(QRectF(gx0, by, bw, bh), col)
             p.setFont(_font(8.3, bold=(k == 0)))
             p.setPen(TXT_HI if k == 0 else TXT_MID)
-            p.drawText(QRectF(gx0 + bw + 5, by - 2, 52, bh + 4), Qt.AlignLeft | Qt.AlignVCenter, f"{val:.0f}%")
+            p.drawText(QRectF(gx0 + bw + 5, by - 2, 50, bh + 4), Qt.AlignLeft | Qt.AlignVCenter, f"{val:.0f}%")
 
-    # ---------------- Panel B: Fair Diploid SSR Concordance (FragmentMapper vs Fragman ONLY, with 95% Wilson CIs)
+    # ---------------- Panel B: Symmetric All-Call Diploid SSR Genotyping (Banayo Pigs ONLY, Clustered 95% CI)
     rB = cards[1]
-    pigs_m = summary["banayo_pigs_5fold_cv"]
-    turt_m = summary["florida_turtles_developmental"]
+    pm = summary["banayo_pigs_5fold_cv"]["matched_120rfu"]
+    pd = summary["banayo_pigs_5fold_cv"]["documented_defaults"]
     _card_hdr(
         rB,
-        "B. Fair Diploid SSR Concordance (FragmentMapper vs. Fragman)",
-        f"Pigs: leak-free 5-fold CV (n={pigs_m['fragmentmapper']['n_genotypes']:,}) · "
-        f"Turtles: developmental (n={turt_m['fragmentmapper_offset']['n_genotypes']}) · Fraggler sizing-only (excluded)",
+        "B",
+        f"Banayo et al. 2023 Pigs 5-Fold CV (n = {pm['fragmentmapper']['n_genotypes']:,}, All Calls, Cluster 95% CI)",
     )
     b_groups = [
         (
-            "Pigs 20-SSR\nExact GT",
-            (pigs_m["fragmentmapper"]["genotype_concordance_pct"], pigs_m["fragmentmapper"]["genotype_ci95"]),
-            (pigs_m["fragmentmapper"]["pass_gate_genotype_concordance_pct"], pigs_m["fragmentmapper"]["pass_gate_genotype_ci95"]),
-            (pigs_m["fragman"]["genotype_concordance_pct"], pigs_m["fragman"]["genotype_ci95"]),
+            "Matched 120 RFU\nExact GT",
+            (pm["fragmentmapper"]["genotype_concordance_pct"], pm["fragmentmapper"]["genotype_ci95"]),
+            (pm["fragman"]["genotype_concordance_pct"], pm["fragman"]["genotype_ci95"]),
         ),
         (
-            "Pigs 20-SSR\nAlleles",
-            (pigs_m["fragmentmapper"]["allele_concordance_pct"], pigs_m["fragmentmapper"]["allele_ci95"]),
-            (pigs_m["fragmentmapper"]["pass_gate_allele_concordance_pct"], pigs_m["fragmentmapper"]["pass_gate_allele_ci95"]),
-            (pigs_m["fragman"]["allele_concordance_pct"], pigs_m["fragman"]["allele_ci95"]),
+            "Matched 120 RFU\nAlleles",
+            (pm["fragmentmapper"]["allele_concordance_pct"], pm["fragmentmapper"]["allele_ci95"]),
+            (pm["fragman"]["allele_concordance_pct"], pm["fragman"]["allele_ci95"]),
         ),
         (
-            "Turtles 7-SSR\nExact GT (Dev.)",
-            (turt_m["fragmentmapper_offset"]["genotype_concordance_pct"], turt_m["fragmentmapper_offset"]["genotype_ci95"]),
-            (turt_m["fragmentmapper_offset"]["pass_gate_genotype_concordance_pct"], turt_m["fragmentmapper_offset"]["pass_gate_genotype_ci95"]),
-            (turt_m["fragman_shifted"]["genotype_concordance_pct"], turt_m["fragman_shifted"]["genotype_ci95"]),
+            "Doc. Defaults\nExact GT",
+            (pd["fragmentmapper"]["genotype_concordance_pct"], pd["fragmentmapper"]["genotype_ci95"]),
+            (pd["fragman"]["genotype_concordance_pct"], pd["fragman"]["genotype_ci95"]),
         ),
         (
-            "Turtles 7-SSR\nAlleles (Dev.)",
-            (turt_m["fragmentmapper_offset"]["allele_concordance_pct"], turt_m["fragmentmapper_offset"]["allele_ci95"]),
-            (turt_m["fragmentmapper_offset"]["pass_gate_allele_concordance_pct"], None),
-            (turt_m["fragman_shifted"]["allele_concordance_pct"], turt_m["fragman_shifted"]["allele_ci95"]),
+            "Doc. Defaults\nAlleles",
+            (pd["fragmentmapper"]["allele_concordance_pct"], pd["fragmentmapper"]["allele_ci95"]),
+            (pd["fragman"]["allele_concordance_pct"], pd["fragman"]["allele_ci95"]),
         ),
     ]
-    bx0, bx1 = rB.left() + 66, rB.right() - 28
-    by0, by1 = rB.top() + 86, rB.bottom() - 56
+    bx0, bx1 = rB.left() + 62, rB.right() - 26
+    by0, by1 = rB.top() + 68, rB.bottom() - 58
     for pct in (0, 25, 50, 75, 100):
         yy = by1 - (by1 - by0) * (pct / 100.0)
         p.setPen(QPen(GRID_COL, 1.0, Qt.DashLine))
         p.drawLine(QPointF(bx0, yy), QPointF(bx1, yy))
         p.setFont(_font(9.0))
         p.setPen(TXT_DIM)
-        p.drawText(QRectF(rB.left() + 12, yy - 9, 48, 18), Qt.AlignRight | Qt.AlignVCenter, f"{pct}%")
-
-    # Sub-legend for GQ>=0.75 sky-blue bar
-    p.fillRect(QRectF(rB.right() - 266, rB.top() + 62, 11, 11), COL_FM_PASS)
-    p.setFont(_font(8.8))
-    p.setPen(TXT_MID)
-    p.drawText(QRectF(rB.right() - 250, rB.top() + 58, 236, 18), Qt.AlignLeft | Qt.AlignVCenter, "FragmentMapper (GQ ≥ 0.75) · ±95% CI")
+        p.drawText(QRectF(rB.left() + 10, yy - 9, 46, 18), Qt.AlignRight | Qt.AlignVCenter, f"{pct}%")
 
     gw = (bx1 - bx0) / len(b_groups)
-    for gi, (lbl, v_fm, v_fmp, v_fman) in enumerate(b_groups):
+    for gi, (lbl, v_fm, v_fman) in enumerate(b_groups):
         xc = bx0 + gi * gw + gw * 0.5
-        bar_w = min(40.0, gw * 0.22)
+        bar_w = min(56.0, gw * 0.30)
         bars = [
             (v_fm[0], v_fm[1], COL_FM, True),
-            (v_fmp[0], v_fmp[1], COL_FM_PASS, True),
             (v_fman[0], v_fman[1], COL_FRAGMAN, False),
         ]
-        tot_bw = len(bars) * bar_w + (len(bars) - 1) * 7.0
+        tot_bw = len(bars) * bar_w + 10.0
         sx = xc - tot_bw * 0.5
         for bi, (val, ci, col, bold_v) in enumerate(bars):
             bh = (by1 - by0) * (max(0.0, min(100.0, val)) / 100.0)
-            rx = sx + bi * (bar_w + 7.0)
+            rx = sx + bi * (bar_w + 10.0)
             p.fillRect(QRectF(rx, by1 - bh, bar_w, max(1.5, bh) if val > 0 else 0.0), col)
-            # 95% Wilson CI whisker
             top_y_lbl = by1 - bh - 18
             if ci is not None and ci[1] > ci[0]:
                 ylo = by1 - (by1 - by0) * (ci[0] / 100.0)
                 yhi = by1 - (by1 - by0) * (ci[1] / 100.0)
                 xm = rx + bar_w * 0.5
-                p.setPen(QPen(TXT_HI, 1.3))
+                p.setPen(QPen(TXT_HI, 1.4))
                 p.drawLine(QPointF(xm, ylo), QPointF(xm, yhi))
-                p.drawLine(QPointF(xm - 4, ylo), QPointF(xm + 4, ylo))
-                p.drawLine(QPointF(xm - 4, yhi), QPointF(xm + 4, yhi))
-                top_y_lbl = min(top_y_lbl, yhi - 16)
-            p.setFont(_font(8.2, bold=bold_v))
+                p.drawLine(QPointF(xm - 5, ylo), QPointF(xm + 5, ylo))
+                p.drawLine(QPointF(xm - 5, yhi), QPointF(xm + 5, yhi))
+                top_y_lbl = min(top_y_lbl, yhi - 18)
+            p.setFont(_font(8.8, bold=bold_v))
             p.setPen(TXT_HI if bold_v else TXT_MID)
-            p.drawText(QRectF(rx - 6, top_y_lbl, bar_w + 12, 16), Qt.AlignCenter, f"{val:.1f}%")
-        p.setFont(_font(9.2, bold=True))
+            p.drawText(QRectF(rx - 8, top_y_lbl, bar_w + 16, 16), Qt.AlignCenter, f"{val:.1f}%")
+        p.setFont(_font(9.5, bold=True))
         p.setPen(TXT_HI)
-        p.drawText(QRectF(xc - gw * 0.48, by1 + 6, gw * 0.96, 38), Qt.AlignCenter, lbl)
+        p.drawText(QRectF(xc - gw * 0.48, by1 + 8, gw * 0.96, 38), Qt.AlignCenter, lbl)
 
-    # ---------------- Panel C: Per-Dataset Interior LOO Sizing Error + 50-Trace Ladder Identity Callout
+    # ---------------- Panel C: Per-Dataset Interior LOO Sizing Error + Matched-RFU Sweep Callout
     rC = cards[2]
     m_loo = summary["multi_study_calibration"]["matched_loo"]["matched_fm_vs_fragman"]
     m_fm = m_loo["fragmentmapper"]["median_bp"] if m_loo["fragmentmapper"] else 0.0
     m_fman = m_loo["fragman"]["median_bp"] if m_loo["fragman"] else 0.0
-    gt50_m = summary["independent_ladder_50"]
     _card_hdr(
         rC,
-        "C. Per-Dataset Interior LOO Sizing Error (|Δbp|, Lower Is Better)",
-        f"Matched common traces (n={m_loo['n_common_traces']}): FM {m_fm:.3f} bp vs Fragman {m_fman:.3f} bp (axis capped at 1.50 bp)",
+        "C",
+        f"Interior LOO Error (|Δbp|, Matched n = {m_loo['n_common_traces']}: FM {m_fm:.3f} vs Fragman {m_fman:.3f} bp)",
     )
-    cx0, cx1 = rC.left() + 204, rC.right() - 86
-    cy0, cy1 = rC.top() + 74, rC.bottom() - 68
+    cx0, cx1 = rC.left() + 236, rC.right() - 82
+    cy0, cy1 = rC.top() + 54, rC.bottom() - 72
     x_cap = 1.50
     for k in range(5):
         v = x_cap * k / 4.0
@@ -906,10 +854,10 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
     crh = (cy1 - cy0) / len(st_rows)
     for idx, sr in enumerate(st_rows):
         yc = cy0 + idx * crh + crh * 0.5
-        p.setFont(_font(9.4, bold=True))
+        p.setFont(_font(9.1, bold=True))
         p.setPen(TXT_HI)
-        p.drawText(QRectF(rC.left() + 14, yc - 14, 182, 28), Qt.AlignRight | Qt.AlignVCenter, sr["label"])
-        bh = min(12.0, crh * 0.24)
+        p.drawText(QRectF(rC.left() + 10, yc - 14, 218, 28), Qt.AlignRight | Qt.AlignVCenter, sr["label"])
+        bh = min(12.5, crh * 0.25)
         entries = [
             (sr["fragmentmapper_loo_bp"], COL_FM, True),
             (sr["fragman_loo_bp"], COL_FRAGMAN, False),
@@ -920,7 +868,7 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
             if val is None:
                 p.setFont(_font(8.0))
                 p.setPen(TXT_DIM)
-                p.drawText(QRectF(cx0 + 4, by - 2, 72, bh + 4), Qt.AlignLeft | Qt.AlignVCenter, "n/a (0 fit)")
+                p.drawText(QRectF(cx0 + 4, by - 2, 74, bh + 4), Qt.AlignLeft | Qt.AlignVCenter, "n/a (0 fit)")
                 continue
             clipped = val > x_cap
             bw = max(3.0, (cx1 - cx0) * (min(val, x_cap) / x_cap))
@@ -928,22 +876,22 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
             p.setFont(_font(8.2, bold=is_fm))
             p.setPen(TXT_HI if is_fm else TXT_MID)
             lbl_v = f"{val:.1f} bp ▶" if clipped else f"{val:.3f} bp"
-            p.drawText(QRectF(cx0 + bw + 5, by - 2, 80, bh + 4), Qt.AlignLeft | Qt.AlignVCenter, lbl_v)
+            p.drawText(QRectF(cx0 + bw + 5, by - 2, 76, bh + 4), Qt.AlignLeft | Qt.AlignVCenter, lbl_v)
 
-    # Bottom callout in Panel C: 50-trace independent ladder peak-identity ground truth across all 3 tools
-    box_gt = QRectF(rC.left() + 20, rC.bottom() - 38, rC.width() - 40, 28)
+    sw = summary["multi_study_calibration"]["rfu_sweep_totals"]
+    box_sw = QRectF(rC.left() + 18, rC.bottom() - 40, rC.width() - 36, 28)
     p.setPen(QPen(BDR_CARD, 1.0))
     p.setBrush(QColor("#F8FAFC"))
-    p.drawRoundedRect(box_gt, 5, 5)
+    p.drawRoundedRect(box_sw, 5, 5)
     p.setPen(TXT_HI)
-    p.setFont(_font(9.2, bold=True))
+    p.setFont(_font(8.8, bold=True))
     p.drawText(
-        box_gt.adjusted(10, 0, -10, 0),
+        box_sw.adjusted(10, 0, -10, 0),
         Qt.AlignLeft | Qt.AlignVCenter,
-        f"50-Trace Ladder Peak-Identity F1 (1,043 GT peaks):  "
-        f"FragmentMapper {gt50_m['fragmentmapper']['exact_f1_pct']:.1f}%  ·  "
-        f"Fragman {gt50_m['fragman']['exact_f1_pct']:.1f}%  ·  "
-        f"Fraggler {gt50_m['fraggler']['exact_f1_pct']:.1f}%",
+        f"Matched-RFU Unified Pass (50 / 100 / 200 RFU):  "
+        f"FM {sw['50']['fm_pct']:.1f}% / {sw['100']['fm_pct']:.1f}% / {sw['200']['fm_pct']:.1f}%  ·  "
+        f"Fragman {sw['50']['fragman_pct']:.1f}% / {sw['100']['fragman_pct']:.1f}% / {sw['200']['fragman_pct']:.1f}%  ·  "
+        f"Fraggler {sw['50']['fraggler_pct']:.1f}% / {sw['100']['fraggler_pct']:.1f}% / {sw['200']['fraggler_pct']:.1f}%",
     )
 
     # ---------------- Panel D: Wall-Clock Throughput (Traces / Sec, Higher Is Better)
@@ -951,8 +899,8 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
     spd = summary["throughput_comparison"]
     _card_hdr(
         rD,
-        "D. Wall-Clock Processing Speed (Traces / Sec, Higher Is Better)",
-        f"Same workstation: 512-trace calibration (3 tools) & {spd['pigs_cohort']['n_traces']:,}-trace Pigs 20-SSR cohort (FM vs. Fragman)",
+        "D",
+        f"Wall-Clock Throughput (Traces / Sec, Same Workstation; n = 512 & n = {spd['pigs_cohort']['n_traces']:,})",
     )
     d_rows = [
         ("6-Dataset Calibration\n(FragmentMapper)", spd["calib_512"]["fragmentmapper_tps"], COL_FM, True),
@@ -962,7 +910,7 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
         ("Banayo 20-SSR Cohort\n(Fragman, R)", spd["pigs_cohort"]["fragman_tps"], COL_FRAGMAN, False),
     ]
     dx0, dx1 = rD.left() + 195, rD.right() - 88
-    dy0, dy1 = rD.top() + 80, rD.bottom() - 36
+    dy0, dy1 = rD.top() + 58, rD.bottom() - 34
     max_tps = max(x[1] for x in d_rows)
     x_ceil = max(20.0, float(np.ceil(max_tps / 20.0) * 20.0))
     for k in range(5):
@@ -983,7 +931,7 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
         p.setFont(_font(9.5, bold=is_fm))
         p.setPen(TXT_HI if is_fm else TXT_MID)
         p.drawText(QRectF(rD.left() + 14, yc - 18, 172, 36), Qt.AlignRight | Qt.AlignVCenter, lbl)
-        bh = min(26.0, drh * 0.52)
+        bh = min(28.0, drh * 0.52)
         bw = max(3.0, (dx1 - dx0) * (tps / x_ceil))
         p.fillRect(QRectF(dx0, yc - bh * 0.5, bw, bh), col)
         p.setFont(_font(9.8, bold=is_fm))
@@ -991,22 +939,22 @@ def render_peer_comparison_figure(summary: dict, out_png: Path) -> None:
         p.drawText(QRectF(dx0 + bw + 8, yc - 12, 76, 24), Qt.AlignLeft | Qt.AlignVCenter, f"{tps:.1f} /s")
 
     p.end()
-    img.setDotsPerMeterX(11811)  # 300 DPI PNG pHYs metadata (set after painting so Qt font metrics stay 96-DPI pixel-exact)
+    img.setDotsPerMeterX(11811)
     img.setDotsPerMeterY(11811)
     out_png.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(out_png), "PNG")
-    print(f"\n==> Saved publication-style light-background peer-comparison figure: {out_png}")
+    print(f"\n==> Saved caption-ready light-background peer-comparison figure: {out_png}")
 
 
 def write_peer_markdown(summary: dict, out_md: Path) -> None:
+    prov = summary.get("provenance", {})
     fm_v = summary["version"]
     fman_v = summary["tools"]["fragman"]["version"]
     fgl_v = summary["tools"]["fraggler"]["version"]
     cal = summary["multi_study_calibration"]
     mloo = cal["matched_loo"]
-    gt50 = summary["independent_ladder_50"]
-    pigs = summary["banayo_pigs_5fold_cv"]
-    turt = summary["florida_turtles_developmental"]
+    pm = summary["banayo_pigs_5fold_cv"]["matched_120rfu"]
+    pd = summary["banayo_pigs_5fold_cv"]["documented_defaults"]
     spd = summary["throughput_comparison"]
 
     def _fbp(v, prec: int = 3) -> str:
@@ -1015,19 +963,30 @@ def write_peer_markdown(summary: dict, out_md: Path) -> None:
     def _ci(pair) -> str:
         return f"({pair[0]:.2f}–{pair[1]:.2f}%)"
 
+    def _fmt_p(pv: float) -> str:
+        return "< 0.0001" if pv < 1e-4 else f"{pv:.4f}"
+
     lines = [
         f"# FragmentMapper v{fm_v} — Fair Head-to-Head Peer Comparison (Fragman & Fraggler-Sizing)",
         "",
-        f"Reproducible comparison of **FragmentMapper v{fm_v}** against **Fragman {fman_v}** (R/CRAN; Covarrubias-Pazaran et al., 2016) and **Fraggler {fgl_v}** (Python/PyPI; Rosenbaum & Larsson, 2024) using pinned environments (`benchmarks/requirements_bench.txt`) on identical publicly archived `.fsa` traces, identical size standards, identical RFU thresholds, and identical leak-free 5-fold CV splits (training-fold-only allele catalogues and marker search windows).",
+        f"Executed under frozen protocol [`benchmarks/PROTOCOL.md`](../PROTOCOL.md) "
+        f"(Git commit `{prov.get('git_commit', 'unknown')[:12]}`, dirty=`{prov.get('git_dirty')}`, "
+        f"protocol SHA-256 `{str(prov.get('protocol_sha256', ''))[:16]}`). "
+        f"Compares **FragmentMapper v{fm_v}** against **Fragman {fman_v}** (R/CRAN; Covarrubias-Pazaran et al., 2016) "
+        f"and **Fraggler {fgl_v}** (Python/PyPI; Rosenbaum & Larsson, 2024) on identical publicly archived `.fsa` traces, "
+        f"identical size-standard definitions, harmonized calibration criteria, and an identical global individual-grouped 5-fold CV split.",
         "",
         "> **Scope & Fairness Policy:**",
-        f"> - **`Fragman {fman_v}`** is run with its complete documented R workflow (`storing.inds` + `ladder.info.attach(method=\"iter2\", ladd.init.thresh=100)` + `score.markers(ploidy=2, shift=0.8)`).",
-        f"> - **`Fraggler {fgl_v}`** is designed as a general fragment/paralogue-ratio sizing toolkit without a diploid microsatellite stutter-calling engine. It is therefore evaluated **strictly on native size-standard calibration, LOO precision, and 50-trace ladder peak identity** (and explicitly **excluded** from diploid SSR genotyping). The explicit known size-standard channel is supplied to `Fraggler` because its stock auto-channel detector selected the true ladder channel on {summary['tools']['fraggler']['auto_channel_detection']['pct_correct']}% of traces. On both Florida Loggerhead Turtle datasets, `Fraggler` is also evaluated using its built-in `ROX500` ladder (including the `250 nt` fragment).",
-        "> - **`STRyper` (Peccoud, 2025):** Native macOS Swift GUI application without a headless CLI batch runner; compared architecturally in the documentation and scheduled for the interactive multi-operator evaluation study.",
+        f"> - **Harmonized calibration criteria across all three tools:** `≥ 6` assigned ladder peaks, strictly monotonic **fitted calibration curve** evaluated on 200 dense scan grid points, and median interior LOO `|Δbp| ≤ 1.0 bp` across `k ≥ 6` peaks using each tool's own calibration model.",
+        f"> - **Threshold transparency:** Table 1A compares each tool at its **documented default ladder threshold** (`FragmentMapper 50 RFU`, `Fragman 100 RFU`, `Fraggler 200 RFU`), while Table 1B sweeps **identical matched RFU thresholds** (`50`, `100`, `200 RFU`) across all three tools.",
+        f"> - **`Fragman {fman_v}` genotyping fairness:** Both tools learn empirical training bins strictly from their own native callers (`FragmentMapper::call_marker` vs. `Fragman::score.markers` with its full native stutter logic — zero custom peak-picking helpers) under both **matched settings (`120 RFU / ±0.65 bp`)** and **documented defaults**.",
+        f"> - **`Fraggler {fgl_v}` scope:** Evaluated strictly on native size-standard calibration and sizing (excluded from diploid SSR genotyping). The known ladder channel is supplied explicitly because its stock auto-channel detector selected the true ladder channel on {summary['tools']['fraggler']['auto_channel_detection']['pct_correct']}% of traces. On both loggerhead turtle datasets, `Fraggler` is also evaluated with its built-in `ROX500` ladder.",
+        "> - **Excluded from head-to-head genotyping:** The Lasala et al. (2020) loggerhead turtle family cohort (bins derived from `llz526*.txt` of the same 37 animals) and algorithm-seeded ladder annotations are excluded from peer benchmarking.",
+        "> - **`STRyper` (Peccoud, 2025):** Native macOS Swift GUI application without a scriptable headless CLI batch runner; compared architecturally in the documentation and planned for interactive multi-operator evaluation.",
         "",
-        "## 1. Multi-Dataset Calibration (`n = 512` Stratified Traces, Unified & Native Criteria)",
+        "## 1A. Multi-Dataset Calibration (`n = 512` Stratified Traces, Documented Tool Defaults)",
         "",
-        "**Unified objective pass criterion:** strictly monotonic scan-to-size fit, `≥ 6` assigned ladder peaks, and median interior LOO `|Δbp| ≤ 1.0 bp` (computed with each tool's own calibration model).",
+        "Documented tool defaults: FragmentMapper `50 RFU`, Fragman `100 RFU`, Fraggler `200 RFU`.",
         "",
         "| External Dataset (Size Standard) | Traces | FM Unified (Native `SQ≥0.75`) | Fragman Unified (Native `r≥0.99`) | Fraggler Unified (Native Fit) | FM LOO `|Δbp|` | Fragman LOO `|Δbp|` | Fraggler LOO `|Δbp|` |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -1058,53 +1017,54 @@ def write_peer_markdown(summary: dict, out_md: Path) -> None:
 
     lines += [
         "",
+        "## 1B. Matched-RFU Threshold Sensitivity Sweep (`50`, `100`, `200` RFU — Harmonized Unified Pass)",
+        "",
+        "| Matched Ladder RFU Threshold | FragmentMapper Unified Pass | Fragman Unified Pass | Fraggler Unified Pass |",
+        "|---:|---:|---:|---:|",
+    ]
+    for thr in RFU_SWEEP:
+        row_s = cal["rfu_sweep_totals"][str(thr)]
+        lines.append(
+            f"| `{thr} RFU` | **{row_s['fm_n']} / {tot['n_files']} ({row_s['fm_pct']:.1f}%)** "
+            f"| {row_s['fragman_n']} / {tot['n_files']} ({row_s['fragman_pct']:.1f}%) "
+            f"| {row_s['fraggler_n']} / {tot['n_files']} ({row_s['fraggler_pct']:.1f}%) |"
+        )
+
+    lines += [
+        "",
         "**Matched-Subset Interior LOO Precision (commonly calibrated traces):**",
-        f"- **FragmentMapper vs. Fragman (`n = {m2['n_common_traces']}` commonly calibrated traces):** FragmentMapper (`local_southern`) **{_fbp(m2['fragmentmapper']['median_bp'], 4)}** median (P95 `{_fbp(m2['fragmentmapper']['p95_bp'], 2)}`) vs. Fragman (`5th-order poly`) **{_fbp(m2['fragman']['median_bp'], 4)}** median (P95 `{_fbp(m2['fragman']['p95_bp'], 2)}`).",
-        f"- **All Three Tools (`n = {m3['n_common_traces']}` commonly calibrated traces):** FragmentMapper **{_fbp(m3['fragmentmapper']['median_bp'], 4)}** (P95 `{_fbp(m3['fragmentmapper']['p95_bp'], 2)}`) vs. Fragman **{_fbp(m3['fragman']['median_bp'], 4)}** (P95 `{_fbp(m3['fragman']['p95_bp'], 2)}`) vs. Fraggler **{_fbp(m3['fraggler']['median_bp'], 4)}** (P95 `{_fbp(m3['fraggler']['p95_bp'], 2)}`).",
-        f"- **Modern 5-dye (`DATA5`) SeqStudio compatibility:** On `pooledpeaks`, `Fragman {fman_v}` parses the 2012 Model 3730 files (`6/6`) but fails on all `6/6` 2022 **SeqStudio (`MODL 3200`)** files because `Fragman::storing.inds(channels=5)` hardcodes `DATA.105` instead of `DATA5`; FragmentMapper parses and calibrates all `12/12` (`100%`).",
-        f"- **Non-uniform ladder gaps & `250 nt` sensitivity check:** On both Florida Loggerhead Turtle datasets, `Fraggler {fgl_v}` calibrates `1–2%` with `Standard_500(-250)_Orange` AND similarly low rates even when given its own built-in `ROX500` (including the `250 nt` fragment), because its contiguous spacing check rejects the anomalous `250 nt` migration / `200→300 nt` gap.",
-        "",
-        "## 1B. Independent 50-Trace Ladder Peak-Identity Ground Truth (`benchmarks/annotated_ladders_50.json`)",
-        "",
-        "Evaluated across `49` valid ladders (`1,043` verified physical ladder peaks, `2,312` non-ladder candidate peaks) plus `1` authentic failed/noise-only capillary injection (`poelchau2012_trees_aflp__04`):",
-        "",
-        "| Tool | Exact Peak-Identity Sensitivity (95% CI) | Precision | Exact F1 | Non-Ladder Specificity | Full-Ladder Exact Traces | Failed Injection Rejected |",
-        "|---|---:|---:|---:|---:|---:|---:|",
-        f"| **FragmentMapper v{fm_v}** | **{gt50['fragmentmapper']['exact_sensitivity_pct']:.2f}%** {_ci(gt50['fragmentmapper']['exact_sensitivity_ci95'])} | **{gt50['fragmentmapper']['exact_precision_pct']:.2f}%** | **{gt50['fragmentmapper']['exact_f1_pct']:.2f}%** | **{gt50['fragmentmapper']['non_ladder_specificity_pct']:.2f}%** | **{gt50['fragmentmapper']['n_valid_full_exact_traces']}/{gt50['fragmentmapper']['n_valid_traces']}** | **{gt50['fragmentmapper']['n_failed_injection_rejected']}/{gt50['fragmentmapper']['n_failed_injection_traces']}** |",
-        f"| **Fragman {fman_v} (R, `corr ≥ 0.99`)** | {gt50['fragman']['exact_sensitivity_pct']:.2f}% {_ci(gt50['fragman']['exact_sensitivity_ci95'])} | {gt50['fragman']['exact_precision_pct']:.2f}% | {gt50['fragman']['exact_f1_pct']:.2f}% | {gt50['fragman']['non_ladder_specificity_pct']:.2f}% | {gt50['fragman']['n_valid_full_exact_traces']}/{gt50['fragman']['n_valid_traces']} | {gt50['fragman']['n_failed_injection_rejected']}/{gt50['fragman']['n_failed_injection_traces']} |",
-        f"| **Fraggler {fgl_v} (Python)** | {gt50['fraggler']['exact_sensitivity_pct']:.2f}% {_ci(gt50['fraggler']['exact_sensitivity_ci95'])} | {gt50['fraggler']['exact_precision_pct']:.2f}% | {gt50['fraggler']['exact_f1_pct']:.2f}% | {gt50['fraggler']['non_ladder_specificity_pct']:.2f}% | {gt50['fraggler']['n_valid_full_exact_traces']}/{gt50['fraggler']['n_valid_traces']} | {gt50['fraggler']['n_failed_injection_rejected']}/{gt50['fraggler']['n_failed_injection_traces']} |",
+        f"- **FragmentMapper vs. Fragman (`n = {m2['n_common_traces']}` commonly calibrated traces):** FragmentMapper (`local_southern`) **{_fbp(m2['fragmentmapper']['median_bp'], 4)}** median (P95 `{_fbp(m2['fragmentmapper']['p95_bp'], 2)}`) vs. Fragman (`deg ≤ 5 poly`) **{_fbp(m2['fragman']['median_bp'], 4)}** median (P95 `{_fbp(m2['fragman']['p95_bp'], 2)}`).",
+        f"- **All Three Tools (`n = {m3['n_common_traces']}` commonly calibrated traces):** FragmentMapper **{_fbp(m3['fragmentmapper']['median_bp'], 4)}** vs. Fragman **{_fbp(m3['fragman']['median_bp'], 4)}** vs. Fraggler **{_fbp(m3['fraggler']['median_bp'], 4)}**.",
+        f"- **Modern 5-dye (`DATA5`) SeqStudio compatibility:** On Kuesters et al. (2025) `pooledpeaks`, `Fragman {fman_v}` parses the 2012 Model 3730 files (`6/6`) but fails on all `6/6` 2022 **SeqStudio (`MODL 3200`)** files because `Fragman::storing.inds(channels=5)` reads `DATA.105` rather than `DATA5`; FragmentMapper calibrates all `12/12` (`100%`).",
         "",
         "## 2. Fair Diploid Microsatellite Genotyping (FragmentMapper vs. Fragman)",
         "",
-        "### 2A. Banayo et al. (2023) Philippine Pigs — 196 Pigs × 20 Dinucleotide SSRs (Leak-Free 5-Fold CV, `120 RFU`)",
+        f"Evaluated on **Banayo et al. (2023) Philippine Pigs** (`196 pigs × 20 ISAG–FAO SSRs`, `n = {pm['fragmentmapper']['n_genotypes']:,}` expected genotypes) using one global individual-grouped 5-fold split (`seed = 42`). Both tools build training allele catalogues, `±8 bp` marker windows, and empirical kit bin centres strictly from the 4 training folds using **each tool's own allele caller** (`novel_allele_n = {pm['fragmentmapper']['novel_allele_n']}` held-out test genotypes carry rare alleles unseen in training; off-bin `?` calls and failed calibrations remain in the denominator and count as discordant). All 95% CIs are **whole-pig clustered bootstrap intervals (`B = 2,000`)**.",
         "",
-        "Both tools build their allele catalogues, search windows, and empirical kit bin centres strictly from the 4 training folds (`novel_allele_n = "
-        f"{pigs['fragmentmapper']['novel_allele_n']}` held-out test genotypes carry rare alleles absent from training). Off-bin `?` calls are strictly scored discordant.",
+        "### 2A. Symmetric All-Call Head-to-Head Comparison",
         "",
-        "| Tool & Scoring Protocol | Held-Out Calls | Allele Concordance (95% CI) | Exact Diploid GT Concordance (95% CI) | Cohort Runtime | Throughput |",
+        "| Protocol & Tool | Held-Out Calls | Allele Concordance (Cluster 95% CI) | Exact Diploid GT Concordance (Cluster 95% CI) | Paired Δ GT (Cluster 95% CI) | McNemar *p* |",
         "|---|---:|---:|---:|---:|---:|",
-        f"| **FragmentMapper v{fm_v} (All held-out calls)** | {pigs['fragmentmapper']['n_genotypes']:,} | **{pigs['fragmentmapper']['allele_concordance_pct']:.2f}%** {_ci(pigs['fragmentmapper']['allele_ci95'])} | **{pigs['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(pigs['fragmentmapper']['genotype_ci95'])} | **{spd['pigs_cohort']['fragmentmapper_sec']:.1f} s** | **{spd['pigs_cohort']['fragmentmapper_tps']:.1f} traces/s** |",
-        f"| **FragmentMapper v{fm_v} (`GQ ≥ 0.75` Pass Gate, {pigs['fragmentmapper']['pass_gate_pct']:.1f}% of calls)** | {pigs['fragmentmapper']['pass_gate_n']:,} | **{pigs['fragmentmapper']['pass_gate_allele_concordance_pct']:.2f}%** {_ci(pigs['fragmentmapper']['pass_gate_allele_ci95'])} | **{pigs['fragmentmapper']['pass_gate_genotype_concordance_pct']:.2f}%** {_ci(pigs['fragmentmapper']['pass_gate_genotype_ci95'])} | *(same run)* | *(built-in QC)* |",
-        f"| **Fragman {fman_v} (R, `score.markers`, leak-free 5-fold CV)** | {pigs['fragman']['n_genotypes']:,} | {pigs['fragman']['allele_concordance_pct']:.2f}% {_ci(pigs['fragman']['allele_ci95'])} | {pigs['fragman']['genotype_concordance_pct']:.2f}% {_ci(pigs['fragman']['genotype_ci95'])} | {spd['pigs_cohort']['fragman_sec']:.1f} s | {spd['pigs_cohort']['fragman_tps']:.1f} traces/s |",
+        f"| **Matched (`120 RFU`, `±0.65 bp`) — FragmentMapper v{fm_v}** | {pm['fragmentmapper']['n_genotypes']:,} | **{pm['fragmentmapper']['allele_concordance_pct']:.2f}%** {_ci(pm['fragmentmapper']['allele_ci95'])} | **{pm['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(pm['fragmentmapper']['genotype_ci95'])} | **{pm['paired_comparison']['diff_pct']:+.2f}%** ({pm['paired_comparison']['diff_ci95_cluster_bootstrap'][0]:+.2f} to {pm['paired_comparison']['diff_ci95_cluster_bootstrap'][1]:+.2f}%) | `{_fmt_p(pm['paired_comparison']['p_value'])}` |",
+        f"| **Matched (`120 RFU`, `±0.65 bp`, `ladd=100`) — Fragman {fman_v}** | {pm['fragman']['n_genotypes']:,} | {pm['fragman']['allele_concordance_pct']:.2f}% {_ci(pm['fragman']['allele_ci95'])} | {pm['fragman']['genotype_concordance_pct']:.2f}% {_ci(pm['fragman']['genotype_ci95'])} | *(reference)* | — |",
+        f"| **Doc. Default (`50 RFU + 1-bp rescue`, `auto_bins`) — FragmentMapper v{fm_v}** | {pd['fragmentmapper']['n_genotypes']:,} | **{pd['fragmentmapper']['allele_concordance_pct']:.2f}%** {_ci(pd['fragmentmapper']['allele_ci95'])} | **{pd['fragmentmapper']['genotype_concordance_pct']:.2f}%** {_ci(pd['fragmentmapper']['genotype_ci95'])} | **{pd['paired_comparison']['diff_pct']:+.2f}%** ({pd['paired_comparison']['diff_ci95_cluster_bootstrap'][0]:+.2f} to {pd['paired_comparison']['diff_ci95_cluster_bootstrap'][1]:+.2f}%) | `{_fmt_p(pd['paired_comparison']['p_value'])}` |",
+        f"| **Doc. Default (`200 RFU`, `±0.50 bp`, `ladd=200`) — Fragman {fman_v}** | {pd['fragman']['n_genotypes']:,} | {pd['fragman']['allele_concordance_pct']:.2f}% {_ci(pd['fragman']['allele_ci95'])} | {pd['fragman']['genotype_concordance_pct']:.2f}% {_ci(pd['fragman']['genotype_ci95'])} | *(reference)* | — |",
         "",
-        "### 2B. SW Florida Loggerhead Sea Turtles 2016 — 37 Individuals × 7 Tetranucleotide SSRs (Developmental Evaluation, `150 RFU`)",
+        "### 2B. FragmentMapper Built-In Quality-Gate Triage (Not Shown in Symmetric Bar Chart)",
         "",
-        "> **Developmental Evaluation Note:** Nominal allele lists were derived from published locus summaries and algorithm parameters were refined during development prior to freezing `v0.3.0`.",
+        "Because `Fragman` does not output a per-genotype quality score (`GQ`), FragmentMapper's `GQ ≥ 0.75` review filter is reported separately alongside its exact flagged fraction:",
         "",
-        "| Tool & Protocol | Locus Calls | Allele Concordance (95% CI) | Exact Diploid GT Concordance (95% CI) | Runtime |",
-        "|---|---:|---:|---:|---:|",
-        f"| **FragmentMapper v{fm_v} — Tier 1 (Nominal Bins)** | {turt['fragmentmapper_nominal']['n_genotypes']} | {turt['fragmentmapper_nominal']['allele_concordance_pct']:.2f}% | {turt['fragmentmapper_nominal']['genotype_concordance_pct']:.2f}% {_ci(turt['fragmentmapper_nominal']['genotype_ci95'])} | {turt['wall_sec']['fragmentmapper']:.2f} s |",
-        f"| **FragmentMapper v{fm_v} — Tier 2 (`Run Mobility Offset`, all calls)** | {turt['fragmentmapper_offset']['n_genotypes']} | **{turt['fragmentmapper_offset']['allele_concordance_pct']:.2f}%** {_ci(turt['fragmentmapper_offset']['allele_ci95'])} | **{turt['fragmentmapper_offset']['genotype_concordance_pct']:.2f}%** {_ci(turt['fragmentmapper_offset']['genotype_ci95'])} | *(included)* |",
-        f"| **FragmentMapper v{fm_v} — Tier 2 (`GQ ≥ 0.75` Pass Gate, {turt['fragmentmapper_offset']['pass_gate_pct']:.1f}%)** | {turt['fragmentmapper_offset']['pass_gate_n']} | **{turt['fragmentmapper_offset']['pass_gate_allele_concordance_pct']:.2f}%** | **{turt['fragmentmapper_offset']['pass_gate_genotype_concordance_pct']:.2f}%** {_ci(turt['fragmentmapper_offset']['pass_gate_genotype_ci95'])} | *(built-in QC)* |",
-        f"| **Fragman {fman_v} (R) — Tier 1 (Nominal Bins)** | {turt['fragman_nominal']['n_genotypes']} | {turt['fragman_nominal']['allele_concordance_pct']:.2f}% | {turt['fragman_nominal']['genotype_concordance_pct']:.2f}% {_ci(turt['fragman_nominal']['genotype_ci95'])} | {turt['wall_sec']['fragman']:.2f} s |",
-        f"| **Fragman {fman_v} (R) — Tier 2 (Unsupervised Per-Marker Median Shift)** | {turt['fragman_shifted']['n_genotypes']} | {turt['fragman_shifted']['allele_concordance_pct']:.2f}% {_ci(turt['fragman_shifted']['allele_ci95'])} | {turt['fragman_shifted']['genotype_concordance_pct']:.2f}% {_ci(turt['fragman_shifted']['genotype_ci95'])} | *(included)* |",
+        "| FragmentMapper Preset | Retained (`GQ ≥ 0.75`) | Flagged for Review (`GQ < 0.75`) | Pass-Gate Exact GT (Cluster 95% CI) | Pass-Gate Alleles | Flagged Exact GT |",
+        "|---|---:|---:|---:|---:|---:|",
+        f"| Matched (`120 RFU`, `±0.65 bp`) | {pm['fragmentmapper']['pass_gate_n']:,} ({pm['fragmentmapper']['pass_gate_pct']:.1f}%) | {pm['fragmentmapper']['flagged_n']:,} ({pm['fragmentmapper']['flagged_pct']:.1f}%) | **{pm['fragmentmapper']['pass_gate_genotype_concordance_pct']:.2f}%** {_ci(pm['fragmentmapper']['pass_gate_genotype_ci95'])} | {pm['fragmentmapper']['pass_gate_allele_concordance_pct']:.2f}% | {pm['fragmentmapper']['flagged_genotype_concordance_pct']:.2f}% |",
+        f"| Shipped Default (`50 RFU + 1-bp rescue`, `auto_bins`) | {pd['fragmentmapper']['pass_gate_n']:,} ({pd['fragmentmapper']['pass_gate_pct']:.1f}%) | {pd['fragmentmapper']['flagged_n']:,} ({pd['fragmentmapper']['flagged_pct']:.1f}%) | **{pd['fragmentmapper']['pass_gate_genotype_concordance_pct']:.2f}%** {_ci(pd['fragmentmapper']['pass_gate_genotype_ci95'])} | {pd['fragmentmapper']['pass_gate_allele_concordance_pct']:.2f}% | {pd['fragmentmapper']['flagged_genotype_concordance_pct']:.2f}% |",
         "",
         "## 3. Wall-Clock Throughput Summary (Same Workstation)",
         "",
         "| Benchmark Workload | FragmentMapper | Fragman (R) | Fraggler (Python) | FragmentMapper Speedup |",
         "|---|---:|---:|---:|---:|",
-        f"| 6-Dataset Calibration (`n = 512` traces) | **{spd['calib_512']['fragmentmapper_tps']:.1f} traces/s** ({spd['calib_512']['fragmentmapper_sec']:.1f} s) | {spd['calib_512']['fragman_tps']:.1f} traces/s ({spd['calib_512']['fragman_sec']:.1f} s) | {spd['calib_512']['fraggler_tps']:.1f} traces/s ({spd['calib_512']['fraggler_sec']:.1f} s) | **{spd['calib_512']['fragmentmapper_tps'] / max(spd['calib_512']['fragman_tps'], 0.1):.1f}×** vs Fragman, **{spd['calib_512']['fragmentmapper_tps'] / max(spd['calib_512']['fraggler_tps'], 0.1):.1f}×** vs Fraggler |",
-        f"| Banayo 20-SSR Cohort (`n = {spd['pigs_cohort']['n_traces']:,}` traces, 5-fold CV) | **{spd['pigs_cohort']['fragmentmapper_tps']:.1f} traces/s** ({spd['pigs_cohort']['fragmentmapper_sec']:.1f} s) | {spd['pigs_cohort']['fragman_tps']:.1f} traces/s ({spd['pigs_cohort']['fragman_sec']:.1f} s) | *(excluded — sizing only)* | **{spd['pigs_cohort']['fragmentmapper_tps'] / max(spd['pigs_cohort']['fragman_tps'], 0.1):.1f}×** vs Fragman |",
+        f"| 6-Dataset Calibration (`n = 512` traces, defaults) | **{spd['calib_512']['fragmentmapper_tps']:.1f} traces/s** ({spd['calib_512']['fragmentmapper_sec']:.1f} s) | {spd['calib_512']['fragman_tps']:.1f} traces/s ({spd['calib_512']['fragman_sec']:.1f} s) | {spd['calib_512']['fraggler_tps']:.1f} traces/s ({spd['calib_512']['fraggler_sec']:.1f} s) | **{spd['calib_512']['fragmentmapper_tps'] / max(spd['calib_512']['fragman_tps'], 0.1):.1f}×** vs Fragman, **{spd['calib_512']['fragmentmapper_tps'] / max(spd['calib_512']['fraggler_tps'], 0.1):.1f}×** vs Fraggler |",
+        f"| Banayo 20-SSR Cohort (`n = {spd['pigs_cohort']['n_traces']:,}` traces, 5-fold CV, matched 120 RFU) | **{spd['pigs_cohort']['fragmentmapper_tps']:.1f} traces/s** ({spd['pigs_cohort']['fragmentmapper_sec']:.1f} s) | {spd['pigs_cohort']['fragman_tps']:.1f} traces/s ({spd['pigs_cohort']['fragman_sec']:.1f} s) | *(excluded — sizing only)* | **{spd['pigs_cohort']['fragmentmapper_tps'] / max(spd['pigs_cohort']['fragman_tps'], 0.1):.1f}×** vs Fragman |",
     ]
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"==> Saved peer-comparison report: {out_md}")
@@ -1112,8 +1072,9 @@ def write_peer_markdown(summary: dict, out_md: Path) -> None:
 
 def main() -> None:
     t_start = time.perf_counter()
-    print("=== Building Shared Head-to-Head Peer-Comparison Manifest ===")
-    manifest, t_gt, p_truth, gt50_data = build_shared_manifest()
+    prov = git_and_protocol_provenance(ROOT)
+    print("=== Building Shared Head-to-Head Peer-Comparison Manifest (v0.4.0 Protocol) ===")
+    manifest, p_truth = build_shared_manifest()
 
     with tempfile.TemporaryDirectory(prefix="fm_peer_") as td:
         man_path = Path(td) / "manifest.json"
@@ -1145,7 +1106,7 @@ def main() -> None:
         )
         fgl_res = json.loads(fraggler_out_path.read_text(encoding="utf-8"))
 
-    # Aggregate 6-dataset calibration (native + unified)
+    # Aggregate 6-dataset calibration (documented defaults + matched-RFU sweep)
     per_study = []
     tot_n = tot_fm = tot_fman = tot_fgl = 0
     tot_fm_u = tot_fman_u = tot_fgl_u = 0
@@ -1194,30 +1155,23 @@ def main() -> None:
             }
         )
 
+    rfu_sweep_totals = {}
+    for thr in RFU_SWEEP:
+        tk = str(thr)
+        fm_n = sum(int(fm_res["calib_rfu_sweep"][tk][sl]["n_pass_unified"]) for sl in slugs)
+        fman_n = sum(int(fman_res["calib_rfu_sweep"][tk][sl]["n_pass_unified"]) for sl in slugs)
+        fgl_n = sum(int(fgl_res["calib_rfu_sweep"][tk][sl]["n_pass_unified"]) for sl in slugs)
+        rfu_sweep_totals[tk] = {
+            "fm_n": fm_n,
+            "fm_pct": _pct(fm_n, tot_n),
+            "fragman_n": fman_n,
+            "fragman_pct": _pct(fman_n, tot_n),
+            "fraggler_n": fgl_n,
+            "fraggler_pct": _pct(fgl_n, tot_n),
+        }
+
     matched_loo = _compute_matched_loo(fm_res, fman_res, fgl_res, slugs)
 
-    # Evaluate independent 50-trace ladder peak identity across all 3 tools
-    fm_gt50_preds = {
-        tid: (d.get("scans", []), d.get("sizes", []))
-        for tid, d in fm_res["gt50_ladders"].items()
-    }
-    fman_gt50_preds = {}
-    for tid, d in fman_res["gt50_ladders"].items():
-        if isinstance(d, dict) and float(d.get("corr", 0.0)) >= 0.99:
-            fman_gt50_preds[tid] = (d.get("scans", []), d.get("sizes", []))
-        else:
-            fman_gt50_preds[tid] = ([], [])
-    fgl_gt50_preds = {
-        tid: (d.get("scans", []), d.get("sizes", []))
-        for tid, d in fgl_res["gt50_ladders"].items()
-    }
-    gt50_summary = {
-        "fragmentmapper": evaluate_gt50_predictions(gt50_data, fm_gt50_preds),
-        "fragman": evaluate_gt50_predictions(gt50_data, fman_gt50_preds),
-        "fraggler": evaluate_gt50_predictions(gt50_data, fgl_gt50_preds),
-    }
-
-    t_marker_names = [mk["name"] for mk in manifest["turtles_job"]["markers"]]
     expected_pig_pairs: List[Tuple[str, str]] = []
     for grp in manifest["pigs_job"]["panel_groups"]:
         mnames = [mk["name"] for mk in grp["markers_meta"]]
@@ -1225,10 +1179,28 @@ def main() -> None:
             for mname in mnames:
                 if mname in p_truth.get(pid, {}):
                     expected_pig_pairs.append((pid, mname))
-    novel_keys = set(fm_res["pigs"]["novel_pair_keys"])
+    novel_keys = set(fm_res["pigs_matched"]["novel_pair_keys"])
+
+    fm_m_eval, fm_m_hits = _eval_pigs_clustered(
+        fm_res["pigs_matched"]["cv_calls"], p_truth, expected_pig_pairs, novel_keys, gqs_map=fm_res["pigs_matched"]["cv_gqs"]
+    )
+    fman_m_eval, fman_m_hits = _eval_pigs_clustered(
+        fman_res["pigs_matched"]["cv_calls"], p_truth, expected_pig_pairs, novel_keys
+    )
+    paired_m = _paired_tool_comparison(fm_m_hits, fman_m_hits, expected_pig_pairs)
+
+    fm_d_eval, fm_d_hits = _eval_pigs_clustered(
+        fm_res["pigs_default"]["cv_calls"], p_truth, expected_pig_pairs, novel_keys, gqs_map=fm_res["pigs_default"]["cv_gqs"]
+    )
+    fman_d_eval, fman_d_hits = _eval_pigs_clustered(
+        fman_res["pigs_default"]["cv_calls"], p_truth, expected_pig_pairs, novel_keys
+    )
+    paired_d = _paired_tool_comparison(fm_d_hits, fman_d_hits, expected_pig_pairs)
 
     summary = {
         "version": __version__,
+        "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "provenance": prov,
         "tools": {
             "fragmentmapper": {"name": "FragmentMapper", "version": __version__},
             "fragman": {"name": "Fragman", "version": fman_res["version"], "r_version": fman_res["r_version"]},
@@ -1236,12 +1208,12 @@ def main() -> None:
                 "name": "Fraggler",
                 "version": fgl_res["version"],
                 "python_version": fgl_res["python_version"],
-                "scope": fgl_res["scope"],
+                "scope_note": fgl_res["scope_note"],
                 "auto_channel_detection": fgl_res["auto_channel_detection"],
             },
             "stryper_note": (
                 "STRyper (Peccoud, 2025) is a native macOS Swift GUI application without a scriptable "
-                "headless CLI batch runner; compared architecturally and scheduled for interactive operator evaluation."
+                "headless CLI batch runner; compared architecturally and planned for interactive operator evaluation."
             ),
         },
         "multi_study_calibration": {
@@ -1252,14 +1224,23 @@ def main() -> None:
                 "fragmentmapper_pass_pct": _pct(tot_fm, tot_n),
                 "fragmentmapper_unified": tot_fm_u,
                 "fragmentmapper_unified_pct": _pct(tot_fm_u, tot_n),
+                "fragmentmapper_unified_ci95": list(_wilson_ci(tot_fm_u, tot_n)),
                 "fragman_pass": tot_fman,
                 "fragman_pass_pct": _pct(tot_fman, tot_n),
                 "fragman_unified": tot_fman_u,
                 "fragman_unified_pct": _pct(tot_fman_u, tot_n),
+                "fragman_unified_ci95": list(_wilson_ci(tot_fman_u, tot_n)),
                 "fraggler_pass": tot_fgl,
                 "fraggler_pass_pct": _pct(tot_fgl, tot_n),
                 "fraggler_unified": tot_fgl_u,
                 "fraggler_unified_pct": _pct(tot_fgl_u, tot_n),
+                "fraggler_unified_ci95": list(_wilson_ci(tot_fgl_u, tot_n)),
+            },
+            "rfu_sweep_totals": rfu_sweep_totals,
+            "rfu_sweep_by_tool": {
+                "fragmentmapper": fm_res["calib_rfu_sweep"],
+                "fragman": fman_res["calib_rfu_sweep"],
+                "fraggler": fgl_res["calib_rfu_sweep"],
             },
             "loo_overall": {
                 "fragmentmapper": fm_res["calib_loo_overall"],
@@ -1268,30 +1249,18 @@ def main() -> None:
             },
             "matched_loo": matched_loo,
         },
-        "independent_ladder_50": gt50_summary,
         "banayo_pigs_5fold_cv": {
-            "fragmentmapper": _eval_pigs(
-                fm_res["pigs"]["cv_calls"], p_truth, expected_pig_pairs, novel_keys, gqs_map=fm_res["pigs"]["cv_gqs"]
-            ),
-            "fragman": _eval_pigs(fman_res["pigs"]["cv_calls"], p_truth, expected_pig_pairs, novel_keys),
-            "fraggler_excluded_reason": "Fraggler is a general fragment-sizing toolkit without SSR stutter/genotyping engine.",
-        },
-        "florida_turtles_developmental": {
-            "evaluation_type": "developmental",
-            "fragmentmapper_nominal": _eval_turtles(fm_res["turtles"]["tier1_calls"], t_gt, t_marker_names),
-            "fragmentmapper_offset": _eval_turtles(
-                fm_res["turtles"]["tier2_shifted_calls"],
-                t_gt,
-                t_marker_names,
-                gqs_map=fm_res["turtles"]["tier2_gqs"],
-            ),
-            "fragman_nominal": _eval_turtles(fman_res["turtles"]["tier1_calls"], t_gt, t_marker_names),
-            "fragman_shifted": _eval_turtles(fman_res["turtles"]["tier2_shifted_calls"], t_gt, t_marker_names),
-            "fraggler_excluded_reason": "Fraggler is a general fragment-sizing toolkit without SSR stutter/genotyping engine.",
-            "wall_sec": {
-                "fragmentmapper": fm_res["turtles"]["wall_sec"],
-                "fragman": fman_res["turtles"]["wall_sec"],
+            "matched_120rfu": {
+                "fragmentmapper": fm_m_eval,
+                "fragman": fman_m_eval,
+                "paired_comparison": paired_m,
             },
+            "documented_defaults": {
+                "fragmentmapper": fm_d_eval,
+                "fragman": fman_d_eval,
+                "paired_comparison": paired_d,
+            },
+            "fraggler_excluded_reason": "Fraggler is a general fragment-sizing toolkit without an SSR stutter/genotyping engine.",
         },
         "throughput_comparison": {
             "calib_512": {
@@ -1304,11 +1273,11 @@ def main() -> None:
                 "fraggler_tps": round(tot_n / max(sec_fgl, 1e-6), 1),
             },
             "pigs_cohort": {
-                "n_traces": fm_res["pigs"]["n_traces"],
-                "fragmentmapper_sec": fm_res["pigs"]["wall_sec"],
-                "fragmentmapper_tps": fm_res["pigs"]["traces_per_sec"],
-                "fragman_sec": fman_res["pigs"]["wall_sec"],
-                "fragman_tps": fman_res["pigs"]["traces_per_sec"],
+                "n_traces": fm_res["pigs_matched"]["n_traces"],
+                "fragmentmapper_sec": fm_res["pigs_matched"]["wall_sec"],
+                "fragmentmapper_tps": fm_res["pigs_matched"]["traces_per_sec"],
+                "fragman_sec": fman_res["pigs_matched"]["wall_sec"],
+                "fragman_tps": fman_res["pigs_matched"]["traces_per_sec"],
             },
         },
         "total_runtime_sec": round(time.perf_counter() - t_start, 2),
@@ -1323,35 +1292,26 @@ def main() -> None:
     write_peer_markdown(summary, md_p)
     render_peer_comparison_figure(summary, png_p)
 
-    print("\n=== HEAD-TO-HEAD SUMMARY ===")
+    print("\n=== HEAD-TO-HEAD SUMMARY (v0.4.0 PROTOCOL) ===")
     print(
-        f"  Unified Calibration (n={tot_n}): FM={summary['multi_study_calibration']['totals']['fragmentmapper_unified_pct']}% | "
+        f"  Unified Calibration (defaults, n={tot_n}): FM={summary['multi_study_calibration']['totals']['fragmentmapper_unified_pct']}% | "
         f"Fragman={summary['multi_study_calibration']['totals']['fragman_unified_pct']}% | "
         f"Fraggler={summary['multi_study_calibration']['totals']['fraggler_unified_pct']}%"
     )
+    for thr in RFU_SWEEP:
+        sw = rfu_sweep_totals[str(thr)]
+        print(f"    Matched {thr:3d} RFU: FM={sw['fm_pct']}% | Fragman={sw['fragman_pct']}% | Fraggler={sw['fraggler_pct']}%")
     print(
-        f"  50-Trace Ladder Peak-Identity F1: FM={gt50_summary['fragmentmapper']['exact_f1_pct']}% | "
-        f"Fragman={gt50_summary['fragman']['exact_f1_pct']}% | "
-        f"Fraggler={gt50_summary['fraggler']['exact_f1_pct']}%"
+        f"  Banayo Pigs Matched 120 RFU (n={fm_m_eval['n_genotypes']}): "
+        f"FM={fm_m_eval['genotype_concordance_pct']}% {fm_m_eval['genotype_ci95']} vs "
+        f"Fragman={fman_m_eval['genotype_concordance_pct']}% {fman_m_eval['genotype_ci95']} "
+        f"(Δ={paired_m['diff_pct']:+.2f}%, McNemar p={paired_m['p_value']})"
     )
     print(
-        f"  Matched LOO (FM vs Fragman, n={matched_loo['matched_fm_vs_fragman']['n_common_traces']}): "
-        f"FM={matched_loo['matched_fm_vs_fragman']['fragmentmapper']['median_bp']} bp vs "
-        f"Fragman={matched_loo['matched_fm_vs_fragman']['fragman']['median_bp']} bp"
-    )
-    print(
-        f"  Banayo Pigs (n={summary['banayo_pigs_5fold_cv']['fragmentmapper']['n_genotypes']}, leak-free 5-fold CV): "
-        f"FM={summary['banayo_pigs_5fold_cv']['fragmentmapper']['genotype_concordance_pct']}% GT "
-        f"({summary['banayo_pigs_5fold_cv']['fragmentmapper']['pass_gate_genotype_concordance_pct']}% GQ>=0.75) | "
-        f"Fragman={summary['banayo_pigs_5fold_cv']['fragman']['genotype_concordance_pct']}% GT "
-        f"({summary['banayo_pigs_5fold_cv']['fragman']['allele_concordance_pct']}% al)"
-    )
-    print(
-        f"  Turtles (n={summary['florida_turtles_developmental']['fragmentmapper_offset']['n_genotypes']}, dev.): "
-        f"FM={summary['florida_turtles_developmental']['fragmentmapper_offset']['genotype_concordance_pct']}% GT "
-        f"({summary['florida_turtles_developmental']['fragmentmapper_offset']['pass_gate_genotype_concordance_pct']}% GQ>=0.75) | "
-        f"Fragman nom={summary['florida_turtles_developmental']['fragman_nominal']['genotype_concordance_pct']}% / "
-        f"shifted={summary['florida_turtles_developmental']['fragman_shifted']['genotype_concordance_pct']}% GT"
+        f"  Banayo Pigs Doc. Defaults (n={fm_d_eval['n_genotypes']}): "
+        f"FM={fm_d_eval['genotype_concordance_pct']}% {fm_d_eval['genotype_ci95']} vs "
+        f"Fragman={fman_d_eval['genotype_concordance_pct']}% {fman_d_eval['genotype_ci95']} "
+        f"(Δ={paired_d['diff_pct']:+.2f}%, McNemar p={paired_d['p_value']})"
     )
     print(f"==> Head-to-head comparison completed in {summary['total_runtime_sec']}s")
 

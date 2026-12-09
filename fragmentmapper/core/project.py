@@ -69,21 +69,30 @@ class ProjectAnalyser:
         )
         if persist:
             status = quality_class(res.sizing.sq, method.sq_pass, method.sq_low)
-            cfg_hash = self.ar.sample_config_hash(pid, panel_name, std_name, method.name)
+            sizing_str = json.dumps(res.sizing.to_dict())
+            cfg_hash = self.ar.sample_config_hash(
+                pid,
+                panel_name,
+                std_name,
+                method.name,
+                sample_type=row["sample_type"] or "Sample",
+                sizing_json=sizing_str,
+            )
             self.ar.update_project_sample(
                 pid,
                 sid,
-                sizing_json=json.dumps(res.sizing.to_dict()),
+                sizing_json=sizing_str,
                 status=status,
                 config_hash=cfg_hash,
             )
             if panel is not None:
+                eff_ploidy = 1 if method.calling_mode == "aflp" else max(1, int(method.ploidy))
                 self.ar.save_calls(
                     pid,
                     sid,
                     panel.name,
                     res.calls,
-                    ploidy=method.ploidy,
+                    ploidy=eff_ploidy,
                     config_hash=cfg_hash,
                 )
         return res
@@ -118,9 +127,17 @@ class ProjectAnalyser:
                     meth_obj = self._methods.get(r["method"] or "") or next(iter(self._methods.values()))
                     mname = meth_obj.name
                     sid_i = int(r["sample_id"])
+                    eff_ploidy = 1 if meth_obj.calling_mode == "aflp" else max(1, int(meth_obj.ploidy))
                     cfg_by_sid[sid_i] = (
-                        meth_obj.ploidy,
-                        self.ar.sample_config_hash(pid, pname, std_name, mname),
+                        eff_ploidy,
+                        self.ar.sample_config_hash(
+                            pid,
+                            pname,
+                            std_name,
+                            mname,
+                            sample_type=r["sample_type"] or "Sample",
+                            sizing_json=json.dumps(res.sizing.to_dict()),
+                        ),
                     )
                     records.append((sid_i, pname, mname, res, edited_by_sid.get(sid_i, set())))
                 else:

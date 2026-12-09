@@ -246,9 +246,10 @@ class AbifFile:
         n = min(len(a) for a in arrs)
         mat = np.vstack([a[:n] for a in arrs])
 
-        # Apply embedded inverse multicomponent matrix MTRX(4) for un-deconvolved legacy CCD files.
-        # In the ABIF format, MTRX(4) stores the scaled (x1000) inverse spectral-overlap matrix
-        # (positive diagonal > 1, negative off-diagonals), so M @ bc directly removes bleed-through.
+        # Apply embedded multicomponent matrix MTRX(4) for un-deconvolved legacy CCD files.
+        # Standard ABIF MTRX(4) stores the scaled (x1000) inverse spectral-overlap matrix
+        # (positive diagonal, negative off-diagonals). Verify matrix orientation & conditioning
+        # before applying so a forward (positive off-diagonal) or singular matrix is handled safely.
         if apply_matrix and resolved_kind == "raw" and ("MTRX", 4) in self.entries:
             mtrx_raw = self.get("MTRX", 4)
             n_ch = mat.shape[0]
@@ -257,11 +258,32 @@ class AbifFile:
                 and mtrx_raw.size == n_ch * n_ch
                 and all(float(np.median(mat[c])) > 100.0 for c in range(n_ch))
             ):
-                from .peaks import baseline_correct
-
-                bc = np.vstack([baseline_correct(mat[c], window=101) for c in range(n_ch)]).astype(np.float64)
                 M = mtrx_raw.astype(np.float64).reshape(n_ch, n_ch) / 1000.0
-                mat = np.maximum(0.0, M @ bc).astype(np.float32)
+                if np.all(np.isfinite(M)) and np.all(np.diag(M) > 0):
+                    off_mask = ~np.eye(n_ch, dtype=bool)
+                    off = M[off_mask]
+                    n_neg = int(np.sum(off < -1e-6))
+                    n_pos = int(np.sum(off > 1e-6))
+                    M_inv: Optional[np.ndarray] = None
+                    if n_neg >= n_pos:
+                        # Already an inverse spectral deconvolution matrix (standard ABIF MTRX(4))
+                        M_inv = M
+                    else:
+                        # Forward spectral-overlap matrix (positive off-diagonals): invert if well-conditioned
+                        try:
+                            if float(np.linalg.cond(M)) < 1e4:
+                                cand = np.linalg.inv(M)
+                                if np.all(np.isfinite(cand)) and np.all(np.diag(cand) > 0):
+                                    M_inv = cand
+                        except np.linalg.LinAlgError:
+                            M_inv = None
+                    if M_inv is not None:
+                        from .peaks import baseline_correct
+
+                        bc = np.vstack([baseline_correct(mat[c], window=101) for c in range(n_ch)]).astype(np.float64)
+                        deconv = np.maximum(0.0, M_inv @ bc)
+                        if np.all(np.isfinite(deconv)):
+                            mat = deconv.astype(np.float32)
         return mat
 
     def offscale_scans(self) -> np.ndarray:

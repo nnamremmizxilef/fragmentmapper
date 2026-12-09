@@ -20,8 +20,15 @@ def build_long_genotype_rows(
     rows: Iterable[dict],
     n_alleles: int = 2,
     missing: str = "",
+    *,
+    exclude_stale: bool = False,
 ) -> Tuple[List[str], List[List[str]]]:
-    """Build Long-format genotype headers and string rows (1 row per Sample x Marker)."""
+    """Build Long-format genotype headers and string rows (1 row per Sample x Marker).
+
+    Homozygote duplication (A/A) is governed by the call's biological ``ploidy``
+    (defaulting to *n_alleles* only when legacy input omits ``ploidy``), never by
+    the display column count alone.
+    """
     head = ["Sample File", "Sample Name", "Panel", "Marker", "Dye"]
     head += [f"Allele {i}" for i in range(1, n_alleles + 1)]
     head += [f"Size {i}" for i in range(1, n_alleles + 1)]
@@ -30,9 +37,14 @@ def build_long_genotype_rows(
     head += ["GQ", "Flags", "Edited", "Comments"]
     out: List[List[str]] = []
     for r in rows:
+        fl = _call_flags(r)
+        if exclude_stale and "STALE" in fl:
+            continue
         al = list(r.get("alleles", []))
         names = [a["allele"] for a in al]
-        if len(names) == 1 and n_alleles == 2:
+        raw_ploidy = r.get("ploidy")
+        eff_ploidy = max(1, int(raw_ploidy)) if raw_ploidy is not None else int(n_alleles)
+        if len(names) == 1 and eff_ploidy == 2:
             al = al * 2
             names = names * 2
 
@@ -55,7 +67,7 @@ def build_long_genotype_rows(
             + _col("area", lambda x: f"{x:.0f}")
             + [
                 f"{float(r.get('gq', 0)):.2f}",
-                " ".join(r.get("flags", [])),
+                " ".join(fl),
                 "yes" if r.get("edited") else "",
                 str(r.get("comment", "")),
             ]
@@ -68,14 +80,20 @@ def build_wide_genotype_rows(
     call_rows: Iterable[dict],
     n_alleles: int = 2,
     missing: str = "",
+    *,
+    exclude_stale: bool = False,
+    reviewed_only: bool = False,
 ) -> Tuple[List[str], List[List[str]]]:
     """Build Wide-matrix genotype headers and rows (1 row per Sample, Marker_1..n columns)."""
-    sids = [int(r["sample_id"]) for r in sample_rows]
+    eff_samples = [r for r in sample_rows if (not reviewed_only or bool(int(r.get("reviewed") or 0)))]
+    sids = [int(r["sample_id"]) for r in eff_samples]
     calls_by_sid: Dict[int, Dict[str, dict]] = {sid: {} for sid in sids}
     markers_order: List[str] = []
     for c in call_rows:
         sid = int(c["sample_id"])
         if sid not in calls_by_sid:
+            continue
+        if exclude_stale and "STALE" in _call_flags(c):
             continue
         m = str(c["marker"])
         calls_by_sid[sid][m] = c
@@ -88,7 +106,7 @@ def build_wide_genotype_rows(
             head.append(f"{m}_{k}")
 
     out: List[List[str]] = []
-    for r in sample_rows:
+    for r in eff_samples:
         sid = int(r["sample_id"])
         sq_v = r.get("sq")
         sq_txt = f"{float(sq_v):.2f}" if sq_v is not None else ""
@@ -102,7 +120,9 @@ def build_wide_genotype_rows(
         for m in markers_order:
             d = calls_by_sid[sid].get(m)
             als = [a["allele"] for a in d.get("alleles", [])] if d else []
-            if len(als) == 1 and n_alleles == 2:
+            raw_ploidy = d.get("ploidy") if d else None
+            eff_ploidy = max(1, int(raw_ploidy)) if raw_ploidy is not None else int(n_alleles)
+            if len(als) == 1 and eff_ploidy == 2:
                 als = als * 2
             vals = als[:n_alleles] + [missing] * (n_alleles - len(als[:n_alleles]))
             row.extend(vals)
@@ -112,7 +132,7 @@ def build_wide_genotype_rows(
 
 def _sample_sizing_valid(sample_row: dict) -> bool:
     status = str(sample_row.get("status") or "").strip().lower()
-    if status.startswith("error") or status in ("", "new", "fail"):
+    if status not in ("pass", "check"):
         return False
     sjson = sample_row.get("sizing_json")
     if sjson:
@@ -132,20 +152,35 @@ def _call_flags(call_dict: dict) -> List[str]:
     return [str(f) for f in fl if f]
 
 
+def _panel_marker_bins(panel_obj: object) -> Tuple[set, Dict[str, set]]:
+    """Return ``(marker_names, {marker_name: {bin_name, ...}})`` for a panel object."""
+    markers = set()
+    bins_by_marker: Dict[str, set] = {}
+    for mk in getattr(panel_obj, "markers", []):
+        markers.add(mk.name)
+        bins_by_marker[mk.name] = {b.name for b in getattr(mk, "bins", [])}
+    return markers, bins_by_marker
+
+
 def build_binary_aflp_rows(
     sample_rows: Sequence[dict],
     call_rows: Iterable[dict],
     panels_db: Optional[Dict[str, object]] = None,
     missing: str = "NA",
+    *,
+    exclude_stale: bool = False,
+    reviewed_only: bool = False,
 ) -> Tuple[List[str], List[List[str]]]:
     """Build Binary 0/1 AFLP presence-absence headers and rows (1 row per Sample x Bin).
 
-    Unanalysed samples, failed-sizing samples (``status`` not ``pass``/``check``,
-    invalid calibration, or ``SQ`` flag on the marker call), and markers absent
-    from a sample's assigned panel emit *missing* (``"NA"`` by default) rather
-    than false-absence ``"0"``.
+    Unanalysed samples, failed/low-SQ sizing samples (``status`` not ``pass``/``check``,
+    invalid calibration, or ``SQ`` flag on the marker call), stale calls (when
+    *exclude_stale* is True), and markers or specific allele bins absent from a
+    sample's assigned panel emit *missing* (``"NA"`` by default) rather than
+    false-absence ``"0"``.
     """
-    sids = [int(r["sample_id"]) for r in sample_rows]
+    eff_samples = [r for r in sample_rows if (not reviewed_only or bool(int(r.get("reviewed") or 0)))]
+    sids = [int(r["sample_id"]) for r in eff_samples]
     calls_by_sid: Dict[int, Dict[str, dict]] = {sid: {} for sid in sids}
     markers_order: List[str] = []
     for c in call_rows:
@@ -160,7 +195,7 @@ def build_binary_aflp_rows(
     bin_cols: List[Tuple[str, str]] = []
     seen = set()
     if panels_db:
-        for r in sample_rows:
+        for r in eff_samples:
             p = panels_db.get(r.get("panel") or "")
             if not p:
                 continue
@@ -188,7 +223,7 @@ def build_binary_aflp_rows(
 
     head = ["Sample File", "Sample Name", "Panel", "Status", "SQ"] + [f"{m}_{al}" for m, al in bin_cols]
     out: List[List[str]] = []
-    for r in sample_rows:
+    for r in eff_samples:
         sid = int(r["sample_id"])
         sq_v = r.get("sq")
         sq_txt = f"{float(sq_v):.2f}" if sq_v is not None else ""
@@ -201,21 +236,31 @@ def build_binary_aflp_rows(
         ]
         sample_ok = _sample_sizing_valid(r)
         sample_panel_markers: Optional[set] = None
+        sample_panel_bins: Optional[Dict[str, set]] = None
         if panels_db:
             p_obj = panels_db.get(r.get("panel") or "")
             if p_obj is not None:
-                sample_panel_markers = {mk.name for mk in getattr(p_obj, "markers", [])}
+                sample_panel_markers, sample_panel_bins = _panel_marker_bins(p_obj)
             elif r.get("panel"):
-                sample_panel_markers = set()
+                sample_panel_markers, sample_panel_bins = set(), {}
         for m, al_name in bin_cols:
             if not sample_ok:
                 row.append(missing)
                 continue
-            if sample_panel_markers is not None and m not in sample_panel_markers:
+            if sample_panel_markers is not None:
+                if m not in sample_panel_markers:
+                    row.append(missing)
+                    continue
+                mk_bins = sample_panel_bins.get(m, set()) if sample_panel_bins is not None else set()
+                if mk_bins and al_name not in mk_bins:
+                    row.append(missing)
+                    continue
+            d = calls_by_sid[sid].get(m)
+            if d is None:
                 row.append(missing)
                 continue
-            d = calls_by_sid[sid].get(m)
-            if d is None or "SQ" in _call_flags(d):
+            fl = _call_flags(d)
+            if "SQ" in fl or (exclude_stale and "STALE" in fl):
                 row.append(missing)
                 continue
             called = {a.get("allele") for a in d.get("alleles", [])}

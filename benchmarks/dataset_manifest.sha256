@@ -1,12 +1,12 @@
-# FragmentMapper v0.3.0 External Validation Dataset Manifest (SHA-256)
+# FragmentMapper v0.4.0 External Validation Dataset Manifest (SHA-256)
 # Immutable sources:
-#   banayo2023_pigs:             Zenodo 8411768  (DOI 10.5061/dryad.b8gtht7gg)
-#   florida_turtles_2013_2015:   Zenodo 4931876  (DOI 10.5061/dryad.q2kf0)
-#   florida_turtles_2016_repeats:Zenodo 4025140  (DOI 10.5061/dryad.t38b3k2)
-#   plukenetia_aflp:             Zenodo 4955902  (DOI 10.5061/dryad.j702j)
-#   poelchau2012_trees_aflp:     Zenodo 4968164  (DOI 10.5061/dryad.jr421)
-#   kuesters2025_pooledpeaks:    GitHub kmkuesters/pooledpeaks @ 21a777add1b4d4286d3c43a182590ff0765e6a42 (DOI 10.21105/joss.07853)
-#   ncbi_osiris_hid:             GitHub ncbi/osiris @ 362c0ec02f07efde3f38bdbb2bc3dc87b4108e1a
+#   banayo2023_pigs:             Banayo et al. (2023) — Zenodo 8411768  (DOI 10.5061/dryad.b8gtht7gg)
+#   florida_turtles_2013_2015:   Lasala et al. (2018) — Zenodo 4931876  (DOI 10.5061/dryad.q2kf0)
+#   florida_turtles_2016_repeats:Lasala et al. (2020) — Zenodo 4025140  (DOI 10.5061/dryad.t38b3k2)
+#   plukenetia_aflp:             Vašek et al. (2017) — Zenodo 4955902  (DOI 10.5061/dryad.j702j)
+#   poelchau2012_trees_aflp:     Poelchau & Hamrick (2012) — Zenodo 4968164  (DOI 10.5061/dryad.jr421)
+#   kuesters2025_pooledpeaks:    Kuesters et al. (2025) — GitHub kmkuesters/pooledpeaks @ 21a777add1b4d4286d3c43a182590ff0765e6a42 (DOI 10.21105/joss.07853)
+#   ncbi_osiris_hid:             NCBI OSIRIS — GitHub ncbi/osiris @ 362c0ec02f07efde3f38bdbb2bc3dc87b4108e1a
 #
 9d295166de65baef4ab4f94cda6bad868c92507112273c99dbeb055618dada0b  banayo2023_pigs/DRYAD_DATASET_A.txt
 8ae384e3d140d87562225da5d5c39571c878a437c5381830f90f02d1d300947e  banayo2023_pigs/Microsatellite_raw_data_.fsa_Banayo_2023.zip

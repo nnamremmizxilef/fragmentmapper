@@ -8,9 +8,9 @@ requiring authentication tokens.
 
 Datasets fetched (7 independent open-access studies / sources):
   1. Banayo et al. (2023) — Philippine Pigs diploid SSRs (Zenodo 8411768 / DOI 10.5061/dryad.b8gtht7gg)
-  2. SW Florida Loggerhead Turtles 2013-2015 diploid SSRs (Zenodo 4931876 / DOI 10.5061/dryad.q2kf0)
-  3. Loggerhead Turtles 2016 Repeat Nests diploid SSRs (Zenodo 4025140 / DOI 10.5061/dryad.t38b3k2)
-  4. Plukenetia volubilis AFLP Genotyping Error Study (Zenodo 4955902 / DOI 10.5061/dryad.j702j)
+  2. Lasala et al. (2018) — SW Florida Loggerhead Turtles 2013-2015 diploid SSRs (Zenodo 4931876 / DOI 10.5061/dryad.q2kf0)
+  3. Lasala et al. (2020) — Loggerhead Turtles 2016 Repeat Nests diploid SSRs (Zenodo 4025140 / DOI 10.5061/dryad.t38b3k2)
+  4. Vašek et al. (2017) — Plukenetia volubilis AFLP Genotyping Error Study (Zenodo 4955902 / DOI 10.5061/dryad.j702j)
   5. Poelchau & Hamrick (2012) — Central American Trees AFLP (Zenodo 4968164 / DOI 10.5061/dryad.jr421)
   6. Kuesters et al. (2025) — pooledpeaks multi-allele Schistosoma .fsa traces (DOI 10.21105/joss.07853)
   7. NCBI OSIRIS Public-Domain 6-Dye .hid CE Validation Traces (GitHub ncbi/osiris)
@@ -18,20 +18,23 @@ Datasets fetched (7 independent open-access studies / sources):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import ssl
+import sys
 import tarfile
 import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = ROOT / "validation_data"
-UA = "FragmentMapper-Validation/0.3.0"
+MANIFEST_PATH = ROOT / "benchmarks" / "dataset_manifest.sha256"
+UA = "FragmentMapper-Validation/0.4.0"
 POOLEDPEAKS_COMMIT = "21a777add1b4d4286d3c43a182590ff0765e6a42"
 OSIRIS_COMMIT = "362c0ec02f07efde3f38bdbb2bc3dc87b4108e1a"
 
@@ -165,13 +168,72 @@ def fetch_osiris_hid() -> Path:
     return ds_dir
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(131072), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_manifest_checksums(manifest_path: Path = MANIFEST_PATH) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not manifest_path.exists():
+        return out
+    for raw in manifest_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2 and len(parts[0]) == 64:
+            out[parts[1].strip()] = parts[0].lower()
+    return out
+
+
+def verify_dataset_checksums(
+    data_root: Path = DATA_ROOT,
+    manifest_path: Path = MANIFEST_PATH,
+    *,
+    only_slugs: Optional[Iterable[str]] = None,
+) -> tuple[int, List[str]]:
+    """Verify downloaded validation files against ``dataset_manifest.sha256``."""
+    expected = load_manifest_checksums(manifest_path)
+    slug_set = set(only_slugs) if only_slugs else None
+    verified = 0
+    errors: List[str] = []
+    for rel, exp_sha in sorted(expected.items()):
+        slug = rel.split("/", 1)[0]
+        if slug_set is not None and slug not in slug_set:
+            continue
+        fp = data_root / rel
+        if not fp.exists():
+            errors.append(f"MISSING: {rel}")
+            continue
+        actual = _file_sha256(fp)
+        if actual != exp_sha:
+            errors.append(f"SHA-256 MISMATCH: {rel} (expected {exp_sha[:12]}..., got {actual[:12]}...)")
+        else:
+            verified += 1
+    return verified, errors
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Download open-access external .fsa/.hid validation datasets.")
+    ap = argparse.ArgumentParser(description="Download and verify open-access external .fsa/.hid validation datasets.")
     ap.add_argument(
         "--only",
         nargs="*",
         default=None,
         help="Optional subset: pigs, turtles13, turtles16, plukenetia_aflp, trees_aflp, pooledpeaks, osiris_hid",
+    )
+    ap.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Only verify local files in validation_data/ against benchmarks/dataset_manifest.sha256",
+    )
+    ap.add_argument(
+        "--skip-verify",
+        action="store_true",
+        help="Skip automatic SHA-256 verification after downloading",
     )
     args = ap.parse_args()
     sel = set(args.only) if args.only else {
@@ -183,29 +245,49 @@ def main() -> None:
         "pooledpeaks",
         "osiris_hid",
     }
+    slug_map = {
+        "pigs": "banayo2023_pigs",
+        "turtles13": "florida_turtles_2013_2015",
+        "turtles16": "florida_turtles_2016_repeats",
+        "plukenetia_aflp": "plukenetia_aflp",
+        "trees_aflp": "poelchau2012_trees_aflp",
+        "pooledpeaks": "kuesters2025_pooledpeaks",
+        "osiris_hid": "ncbi_osiris_hid",
+    }
+    target_slugs = [slug_map[k] for k in sel if k in slug_map]
 
-    DATA_ROOT.mkdir(parents=True, exist_ok=True)
-    if "pigs" in sel:
-        fetch_zenodo_record("banayo2023_pigs", 8411768)
-    if "turtles13" in sel:
-        fetch_zenodo_record("florida_turtles_2013_2015", 4931876)
-    if "turtles16" in sel:
-        fetch_zenodo_record("florida_turtles_2016_repeats", 4025140)
-    if "plukenetia_aflp" in sel:
-        fetch_zenodo_record("plukenetia_aflp", 4955902)
-    if "trees_aflp" in sel:
-        fetch_zenodo_record(
-            "poelchau2012_trees_aflp",
-            4968164,
-            include_only=["b.simaruba.tar.gz", "aflp_profiles_by_species_genalex.xlsx"],
-        )
-    if "pooledpeaks" in sel:
-        fetch_pooledpeaks()
-    if "osiris_hid" in sel:
-        fetch_osiris_hid()
+    if not args.verify_only:
+        DATA_ROOT.mkdir(parents=True, exist_ok=True)
+        if "pigs" in sel:
+            fetch_zenodo_record("banayo2023_pigs", 8411768)
+        if "turtles13" in sel:
+            fetch_zenodo_record("florida_turtles_2013_2015", 4931876)
+        if "turtles16" in sel:
+            fetch_zenodo_record("florida_turtles_2016_repeats", 4025140)
+        if "plukenetia_aflp" in sel:
+            fetch_zenodo_record("plukenetia_aflp", 4955902)
+        if "trees_aflp" in sel:
+            fetch_zenodo_record(
+                "poelchau2012_trees_aflp",
+                4968164,
+                include_only=["b.simaruba.tar.gz", "aflp_profiles_by_species_genalex.xlsx"],
+            )
+        if "pooledpeaks" in sel:
+            fetch_pooledpeaks()
+        if "osiris_hid" in sel:
+            fetch_osiris_hid()
 
     total_fsa, total_hid = _count_traces(DATA_ROOT)
-    print(f"\n==> Download complete: {total_fsa:,} .fsa files and {total_hid:,} .hid files in {DATA_ROOT}")
+    print(f"\n==> Inventory: {total_fsa:,} .fsa files and {total_hid:,} .hid files in {DATA_ROOT}")
+
+    if not args.skip_verify:
+        n_ok, errs = verify_dataset_checksums(DATA_ROOT, MANIFEST_PATH, only_slugs=target_slugs)
+        if errs:
+            print(f"ERROR: Dataset SHA-256 verification failed ({n_ok} ok, {len(errs)} error(s)):", file=sys.stderr)
+            for e in errs:
+                print(f"  - {e}", file=sys.stderr)
+            sys.exit(1)
+        print(f"==> SHA-256 checksum verification PASSED for all {n_ok} manifest file(s).")
 
 
 if __name__ == "__main__":

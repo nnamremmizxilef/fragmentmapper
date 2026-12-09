@@ -1,0 +1,9 @@
+# FragmentMapper v0.4.0 — Fraggler Peer-Benchmark Python Environment (Python 3.12)
+# Install into an isolated venv:
+#   python3.12 -m venv .venv_bench && .venv_bench/bin/pip install -r benchmarks/requirements_fraggler.txt
+fraggler==3.0.3
+numpy==1.26.4
+scipy==1.13.1
+scikit-learn==1.5.0
+biopython==1.83
+pandas==2.2.2

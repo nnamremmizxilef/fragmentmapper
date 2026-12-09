@@ -21,6 +21,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .. import __version__
 from .abif import ABIFError, AbifFile
 from .analysis import FLAG_WEIGHTS, AnalysisMethod, MarkerCall, builtin_methods
 from .panels import Panel, validate_dye
@@ -982,18 +983,41 @@ class Archive:
                 (*sets.values(), pid, sid),
             )
 
+    @staticmethod
+    def _manual_sizing_signature(sizing_json: Optional[str]) -> Optional[dict]:
+        """Return a canonical signature of manual ladder assignments when ``manual`` is True."""
+        if not sizing_json:
+            return None
+        try:
+            sd = json.loads(sizing_json) if isinstance(sizing_json, str) else dict(sizing_json)
+            if not sd.get("manual"):
+                return None
+            return {
+                "manual": True,
+                "method": str(sd.get("method") or ""),
+                "ladder_scans": [round(float(x), 3) for x in sd.get("ladder_scans", [])],
+                "ladder_sizes": [round(float(x), 3) for x in sd.get("ladder_sizes", [])],
+            }
+        except Exception:
+            return None
+
     def sample_config_hash(
         self,
         pid: int,
         panel_name: str = "",
         std_name: str = "",
         method_name: str = "",
+        sample_type: str = "Sample",
+        sizing_json: Optional[str] = None,
     ) -> str:
-        """Stable hash of the active analysis configuration (panel, bins, standard, method, offsets)."""
+        """Stable hash of the active analysis configuration (software version, sample type, panel/bins,
+        size standard, method, marker offsets, and manual ladder assignments)."""
         p_row = self.con.execute("SELECT json FROM panels WHERE name=?", (panel_name,)).fetchone()
         s_row = self.con.execute("SELECT dye, sizes FROM size_standards WHERE name=?", (std_name,)).fetchone()
         m_row = self.con.execute("SELECT json FROM methods WHERE name=?", (method_name,)).fetchone()
         payload = {
+            "software_version": __version__,
+            "sample_type": str(sample_type or "Sample"),
             "panel": panel_name,
             "panel_json": p_row["json"] if p_row else "",
             "std": std_name,
@@ -1002,6 +1026,7 @@ class Archive:
             "method": method_name,
             "method_json": m_row["json"] if m_row else "",
             "offsets": sorted(self.project_marker_offsets(pid).items()),
+            "manual_sizing": self._manual_sizing_signature(sizing_json),
         }
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()[:16]
@@ -1022,13 +1047,19 @@ class Archive:
 
     def _current_sample_config_hash(self, pid: int, sid: int) -> str:
         r = self.con.execute(
-            "SELECT panel, size_standard, method FROM project_samples WHERE project_id=? AND sample_id=?",
+            "SELECT panel, size_standard, method, sample_type, sizing_json "
+            "FROM project_samples WHERE project_id=? AND sample_id=?",
             (pid, sid),
         ).fetchone()
         if not r:
             return ""
         return self.sample_config_hash(
-            pid, r["panel"] or "", r["size_standard"] or "", r["method"] or ""
+            pid,
+            r["panel"] or "",
+            r["size_standard"] or "",
+            r["method"] or "",
+            sample_type=r["sample_type"] or "Sample",
+            sizing_json=r["sizing_json"],
         )
 
     def sizing(self, pid: int, sid: int) -> Optional[SizingResult]:
@@ -1161,6 +1192,7 @@ class Archive:
         ploidy: int = 2,
         config_hash: str = "",
     ):
+        c.ploidy = max(1, int(ploidy))
         self.con.execute(
             "INSERT OR REPLACE INTO calls "
             "(project_id, sample_id, marker, panel, dye, alleles, gq, flags, edited, comment, call_json, config_hash) "
@@ -1171,7 +1203,7 @@ class Archive:
                 c.marker,
                 panel,
                 c.dye,
-                "/".join(c.allele_names(ploidy=ploidy)),
+                "/".join(c.allele_names(ploidy=c.ploidy)),
                 c.gq,
                 " ".join(c.flags),
                 int(c.edited),

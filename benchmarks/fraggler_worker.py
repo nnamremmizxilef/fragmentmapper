@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Fair, reproducible head-to-head size-standard calibration worker for Fraggler (Python/PyPI).
 
-Evaluates Fraggler (Rosenbaum & Larsson, 2024) strictly within its intended scope:
-native size-standard ladder matching, B-spline sizing calibration, interior LOO precision,
-and independent 50-trace ladder peak-identity accuracy. Fraggler is intentionally NOT
-evaluated on diploid microsatellite genotyping (it has no built-in SSR stutter/genotyping engine).
-
-On the two Florida Loggerhead Turtle datasets (Standard_500(-250)_Orange), Fraggler is ALSO
-evaluated with its own native ROX500 ladder (14 fragments [75..500] including 250 nt) so
-Fraggler is never handicapped by omitting the 250 nt peak.
+Follows benchmarks/PROTOCOL.md (v0.4.0):
+  - Evaluates Fraggler (Rosenbaum & Larsson, 2024) strictly within its intended scope:
+    native size-standard ladder matching, B-spline sizing calibration, curve monotonicity,
+    and interior LOO precision (excluded from diploid SSR genotyping).
+  - Evaluates both Fraggler's documented default (min_size_standard_height=200) and a
+    matched-RFU sensitivity sweep (50, 100, 200 RFU), plus native ROX500 on both turtle cohorts.
 
 Usage: .venv_bench/bin/python benchmarks/fraggler_worker.py <manifest.json> <output.json>
 """
@@ -44,6 +42,32 @@ def _fraggler_version() -> str:
         return "3.x"
 
 
+def _fit_fraggler_spline(scans: np.ndarray, sizes: np.ndarray):
+    model = make_pipeline(
+        SplineTransformer(degree=2, n_knots=3, extrapolation="continue"),
+        LinearRegression(fit_intercept=True),
+    )
+    model.fit(scans.reshape(-1, 1), sizes)
+    return model
+
+
+def _is_fraggler_curve_monotonic(scans: np.ndarray, sizes: np.ndarray) -> bool:
+    n = len(scans)
+    if n < 6 or len(sizes) != n:
+        return False
+    if np.any(~np.isfinite(scans)) or np.any(~np.isfinite(sizes)):
+        return False
+    if np.any(np.diff(scans) <= 0) or np.any(np.diff(sizes) <= 0):
+        return False
+    try:
+        model = _fit_fraggler_spline(scans, sizes)
+        grid = np.linspace(float(scans[0]), float(scans[-1]), 200).reshape(-1, 1)
+        pred = model.predict(grid)
+        return bool(np.all(np.isfinite(pred)) and np.all(np.diff(pred) > 0))
+    except Exception:
+        return False
+
+
 def _compute_fraggler_loo(scans: np.ndarray, sizes: np.ndarray) -> List[float]:
     """Compute interior leave-one-out |Δbp| using Fraggler's own quadratic B-spline regression model."""
     n = len(scans)
@@ -53,14 +77,10 @@ def _compute_fraggler_loo(scans: np.ndarray, sizes: np.ndarray) -> List[float]:
         return []
     errs: List[float] = []
     for i in range(1, n - 1):
-        x_tr = np.delete(scans, i).reshape(-1, 1)
+        x_tr = np.delete(scans, i)
         y_tr = np.delete(sizes, i)
         try:
-            model = make_pipeline(
-                SplineTransformer(degree=2, n_knots=3, extrapolation="continue"),
-                LinearRegression(fit_intercept=True),
-            )
-            model.fit(x_tr, y_tr)
+            model = _fit_fraggler_spline(x_tr, y_tr)
             pred = float(model.predict(np.array([[scans[i]]]))[0])
             if np.isfinite(pred):
                 errs.append(min(abs(pred - float(sizes[i])), 50.0))
@@ -116,7 +136,9 @@ def main() -> None:
     manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     out_path = Path(sys.argv[2])
 
-    # 1. Multi-study calibration (native sizing only)
+    rfu_thresholds = [int(x) for x in manifest.get("rfu_sweep_thresholds", [50, 100, 200])]
+    rfu_sweep_out: Dict[str, Dict[str, dict]] = {str(t): {} for t in rfu_thresholds}
+
     calib_out: Dict[str, dict] = {}
     all_loo: List[float] = []
     auto_ch_total = 0
@@ -130,6 +152,7 @@ def main() -> None:
         lkey = f"BENCH_{slug}"
         fg.LADDERS[lkey] = {"sizes": l_sz}
 
+        # Documented default min_h = 200 RFU
         t0 = time.perf_counter()
         n_pass = 0
         n_pass_unified = 0
@@ -145,17 +168,45 @@ def main() -> None:
             if res is not None:
                 n_pass += 1
                 sc_arr = np.asarray(res.best_size_standard, dtype=float)
-                errs = _compute_fraggler_loo(sc_arr, l_sz)
+                mono = _is_fraggler_curve_monotonic(sc_arr, l_sz)
+                errs = _compute_fraggler_loo(sc_arr, l_sz) if mono else []
                 if errs:
                     med_e = float(np.median(errs))
                     st_loo.append(med_e)
                     all_loo.append(med_e)
                     loo_by_idx[str(idx_f)] = round(med_e, 5)
-                    if med_e <= 1.0:
+                    if mono and med_e <= 1.0:
                         n_pass_unified += 1
         dt = time.perf_counter() - t0
 
-        # Sensitivity check: on Standard_500(-250)_Orange studies, also test Fraggler's native ROX500 (incl. 250 nt)
+        rfu_sweep_out["200"][slug] = {
+            "n_files": len(files),
+            "n_pass_unified": n_pass_unified,
+            "n_pass_native": n_pass,
+        }
+
+        # Matched-RFU sensitivity sweep (50, 100 RFU)
+        for thr in rfu_thresholds:
+            if thr == 200:
+                continue
+            nt_pass = 0
+            nt_uni = 0
+            for fp in files:
+                res, _ = _fit_one_fraggler(fp, lkey, l_ch, min_h=thr, min_dist=20, explicit_channel=True)
+                if res is not None:
+                    nt_pass += 1
+                    sc_arr = np.asarray(res.best_size_standard, dtype=float)
+                    if _is_fraggler_curve_monotonic(sc_arr, l_sz):
+                        errs = _compute_fraggler_loo(sc_arr, l_sz)
+                        if errs and float(np.median(errs)) <= 1.0:
+                            nt_uni += 1
+            rfu_sweep_out[str(thr)][slug] = {
+                "n_files": len(files),
+                "n_pass_unified": nt_uni,
+                "n_pass_native": nt_pass,
+            }
+
+        # Native ROX500 sensitivity check on Standard_500(-250)_Orange studies
         native_500_pass = None
         if st.get("std_name") == "Standard_500(-250)_Orange":
             n500 = 0
@@ -170,55 +221,40 @@ def main() -> None:
             "n_pass": n_pass,
             "n_pass_unified": n_pass_unified,
             "n_pass_native_rox500": native_500_pass,
-            "n_auto_channel_correct": n_auto_ok,
+            "n_auto_channel_ok": n_auto_ok,
             "loo_median_bp": round(float(np.median(st_loo)), 4) if st_loo else None,
             "loo_p95_bp": round(float(np.percentile(st_loo, 95)), 4) if st_loo else None,
             "loo_by_idx": loo_by_idx,
             "wall_sec": round(dt, 2),
             "traces_per_sec": round(len(files) / max(dt, 1e-6), 1),
         }
-        extra = f" | native_ROX500={native_500_pass:3d}" if native_500_pass is not None else ""
         print(
-            f"  [Fraggler calib] {slug:28s} | n={len(files):3d} | pass={n_pass:3d} | unified={n_pass_unified:3d}"
-            f"{extra} | auto_ch_ok={n_auto_ok:3d} | LOO={calib_out[slug]['loo_median_bp']} bp | {calib_out[slug]['traces_per_sec']:5.1f}/s"
+            f"  [Fraggler calib] {slug:28s} | n={len(files):3d} | unified@200={n_pass_unified:3d} "
+            f"(@50={rfu_sweep_out['50'][slug]['n_pass_unified']:3d}, @100={rfu_sweep_out['100'][slug]['n_pass_unified']:3d}) | "
+            f"LOO={calib_out[slug]['loo_median_bp']} bp | {calib_out[slug]['traces_per_sec']:5.1f}/s"
         )
-
-    # 2. Independent 50-trace ground-truth ladder identity check
-    gt50_out: Dict[str, dict] = {}
-    for grp in manifest.get("gt50_groups", []):
-        l_ch = int(grp["ladder_channel"])
-        l_sz = np.asarray(grp["ladder_sizes"], dtype=float)
-        lkey = f"GT50_{grp['study']}"
-        fg.LADDERS[lkey] = {"sizes": l_sz}
-        for tid, fp in zip(grp["ids"], grp["files"]):
-            res, _ = _fit_one_fraggler(fp, lkey, l_ch, min_h=200, min_dist=20, explicit_channel=True)
-            if res is not None and getattr(res, "best_size_standard", None) is not None:
-                sc = [float(x) for x in res.best_size_standard]
-                gt50_out[tid] = {"scans": sc, "sizes": [float(s) for s in l_sz[: len(sc)]]}
-            else:
-                gt50_out[tid] = {"scans": [], "sizes": []}
 
     out_obj = {
         "tool": "Fraggler",
         "version": _fraggler_version(),
         "python_version": sys.version.split()[0],
-        "scope": "Native size-standard calibration and sizing only (excluded from SSR genotyping)",
+        "scope_note": "Evaluated strictly on native size-standard calibration and sizing; excluded from diploid SSR genotyping.",
         "auto_channel_detection": {
-            "n_tested": auto_ch_total,
+            "n_total": auto_ch_total,
             "n_correct": auto_ch_correct,
-            "pct_correct": round(100.0 * auto_ch_correct / max(auto_ch_total, 1), 2),
+            "pct_correct": round(100.0 * auto_ch_correct / max(auto_ch_total, 1), 1),
         },
         "calib_studies": calib_out,
+        "calib_rfu_sweep": rfu_sweep_out,
         "calib_loo_overall": {
             "n_traces": len(all_loo),
             "median_bp": round(float(np.median(all_loo)), 4) if all_loo else None,
             "iqr_bp": round(float(np.percentile(all_loo, 75) - np.percentile(all_loo, 25)), 4) if all_loo else None,
             "p95_bp": round(float(np.percentile(all_loo, 95)), 4) if all_loo else None,
         },
-        "gt50_ladders": gt50_out,
     }
     out_path.write_text(json.dumps(out_obj, indent=2), encoding="utf-8")
-    print(f"==> Wrote Fraggler sizing-only results to: {out_path}")
+    print(f"==> Wrote Fraggler results to: {out_path}")
 
 
 if __name__ == "__main__":
