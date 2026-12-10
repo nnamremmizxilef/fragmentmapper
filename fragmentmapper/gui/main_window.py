@@ -719,7 +719,7 @@ class MainWindow(QMainWindow):
                 a.setShortcut(QKeySequence(key))
             if ic:
                 a.setIcon(icon(ic))
-            a.triggered.connect(fn)
+            a.triggered.connect(lambda _checked=False, _fn=fn: _fn())
             menu.addAction(a)
             return a
 
@@ -980,7 +980,7 @@ class MainWindow(QMainWindow):
                 "QToolButton { padding: 1px; border: none; border-radius: 4px; background: transparent; }"
             )
             b.setToolTip(tip)
-            b.clicked.connect(slot)
+            b.clicked.connect(lambda _checked=False, _slot=slot: _slot())
             return b
 
         self.btn_proj_undo = _mini_btn("undo", "Undo Projects sidebar change (Cmd/Ctrl+Z while Projects tree is focused)", self.sidebar_undo.undo)
@@ -1077,7 +1077,7 @@ class MainWindow(QMainWindow):
         btn_new = QPushButton("+  New Project")
         btn_new.setObjectName("PrimaryButton")
         btn_new.setToolTip("Create a new empty project in the selected folder (Ctrl+N)")
-        btn_new.clicked.connect(self.new_project)
+        btn_new.clicked.connect(lambda _checked=False: self.new_project())
         dl.addWidget(btn_new)
 
         btn_imp_folder = QPushButton("Import Folder...")
@@ -1085,7 +1085,7 @@ class MainWindow(QMainWindow):
             "Import a local or network/server folder directly as a Project — "
             "or import a parent folder of plate subfolders as a Project Folder with one Project per plate"
         )
-        btn_imp_folder.clicked.connect(self.import_folder_as_projects)
+        btn_imp_folder.clicked.connect(lambda _checked=False: self.import_folder_as_projects())
         dl.addWidget(btn_imp_folder)
 
         btn_demo = QPushButton("Load Demo Project")
@@ -1555,9 +1555,9 @@ class MainWindow(QMainWindow):
         menu.addAction("Paste into Selected Cells (Ctrl+V)", self.paste_cells)
         menu.addAction("Fill Down (Ctrl+D)", self.fill_down)
         menu.addSeparator()
-        menu.addAction("Display Plots for Selected (Ctrl+L)", self.plot_selected)
-        menu.addAction("Size Match Editor for Selected (Ctrl+M)", self.size_match)
-        menu.addAction("Sample Info / Raw Data & EPT... (Ctrl+I)", self.inspect_selected_sample)
+        menu.addAction("Display Plots for Selected (Ctrl+L)", lambda _checked=False: self.plot_selected())
+        menu.addAction("Size Match Editor for Selected (Ctrl+M)", lambda _checked=False: self.size_match())
+        menu.addAction("Sample Info / Raw Data & EPT... (Ctrl+I)", lambda _checked=False: self.inspect_selected_sample())
         menu.addSeparator()
         menu.addAction("Remove Selected from Project", self.remove_samples)
         menu.exec(self.sv.viewport().mapToGlobal(pos))
@@ -3551,6 +3551,8 @@ class MainWindow(QMainWindow):
         self._open_plot(rows, g["marker"])
 
     def size_match(self, rows=None):
+        if isinstance(rows, bool):
+            rows = None
         if not self._need_project():
             return
         all_rows = list(self.sm.rows)
@@ -3709,6 +3711,8 @@ class MainWindow(QMainWindow):
         visible_dyes=None,
         panes_per_page: int = 4,
     ):
+        if isinstance(initial_tab, bool):
+            initial_tab = 2
         if not self._need_project():
             return
         if sample_rows is not None:

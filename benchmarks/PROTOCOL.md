@@ -3,7 +3,7 @@
 This protocol fixes every dataset role, cross-validation split, hyperparameter grid, harmonized calibration criterion, peer-comparison rule, and statistical test **prior to executing the v0.4.0 benchmark suite**. Every benchmark JSON output records the exact Git commit SHA and SHA-256 hash of this protocol file.
 
 > **Important Scope Notice (Developmental vs. Prospective Validation):**
-> All six publicly archived external datasets below were inspected during FragmentMapper v0.1.4–v0.3.0 development. Accordingly, cross-validation results on these cohorts measure **empirical bin-learning generalization and developmental benchmark behavior**, not an untouched prospective test of the calling algorithm. Prospective validation will be executed once on previously unseen, independently scored capillary-electrophoresis runs using the planned **`v0.5.0`** freeze release (after colleague usability feedback on `v0.4.1`) without modifying any code or parameters.
+> All six publicly archived external datasets below were inspected during FragmentMapper v0.1.4–v0.3.0 development. Accordingly, cross-validation results on these cohorts measure **empirical bin-learning generalization and developmental benchmark behavior**, not an untouched prospective test of the calling algorithm. Prospective validation will be executed once on previously unseen, independently scored capillary-electrophoresis runs using the planned **`v0.5.0`** freeze release (after colleague usability feedback on `v0.4.x`) without modifying any code or parameters.
 
 ---
 
@@ -93,10 +93,10 @@ Head-to-head charts show symmetric all-call bars only (no tool-specific filtered
 
 ## 5. Prospective External Validation Freezing Protocol (Pre-Registered for Upcoming `v0.5.0` Freeze)
 
-Sections 1–4 above (executed under protocol SHA-256 `f753c74fd276e779` on `fragmentmapper/core/` Git tree SHA `53ced30d6c0c38b0ade708cf63772ea41de4401a`, byte-identical across `v0.4.0` and GUI polish release `v0.4.1`) govern the developmental and peer-comparison benchmarks on publicly archived cohorts. This section pre-registers the **prospective external validation protocol** prior to locking **`v0.5.0`** (after colleague UX review of `v0.4.1`) and accessing any previously unseen laboratory validation dataset.
+Sections 1–4 above (executed under protocol SHA-256 `f753c74fd276e779` on `fragmentmapper/core/` Git tree SHA `53ced30d6c0c38b0ade708cf63772ea41de4401a`, byte-identical across `v0.4.0`–`v0.4.2`) govern the developmental and peer-comparison benchmarks on publicly archived cohorts. This section pre-registers the **prospective external validation protocol** prior to locking **`v0.5.0`** (after colleague UX review of `v0.4.2`) and accessing any previously unseen laboratory validation dataset.
 
 ### 5.1 Frozen Software, Algorithms & Default Parameters (Target: `v0.5.0`)
-1. **Planned frozen codebase:** Release tag `v0.5.0` (to be tagged and archived with an immutable Zenodo DOI after incorporating colleague UX feedback on `v0.4.1` and confirming green 3-OS remote CI across macOS, Windows, and Linux; `v0.4.1` is **not** the frozen validation tag). The analytical core `fragmentmapper/core/` remains locked at Git tree SHA `53ced30d6c0c38b0ade708cf63772ea41de4401a` unless explicitly re-benchmarked prior to tagging `v0.5.0`.
+1. **Planned frozen codebase:** Release tag `v0.5.0` (to be tagged and archived with an immutable Zenodo DOI after incorporating colleague UX feedback on `v0.4.2` and confirming green 3-OS remote CI across macOS, Windows, and Linux; `v0.4.2` is **not** the frozen validation tag). The analytical core `fragmentmapper/core/` remains locked at Git tree SHA `53ced30d6c0c38b0ade708cf63772ea41de4401a` unless explicitly re-benchmarked prior to tagging `v0.5.0`.
 2. **Frozen default analysis preset (`Microsatellite Default`):**
    - `sizing_method = "local_southern"`, `min_ladder_height = 50.0 RFU`, `sq_pass = 0.75`, `sq_low = 0.50`
    - `baseline_method = "peak_preserving"`, `smoothing = "light"`, `min_peak_fwhm = 2.0` scans

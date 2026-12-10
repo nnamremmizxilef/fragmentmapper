@@ -1265,3 +1265,131 @@ def test_v041_unified_sidebar_multiselect_and_accent(tmp_path, qapp, monkeypatch
     assert lib.pm.mt.rowCount() == n_mk_before - 2
 
     win.close()
+
+
+def test_v042_real_qt_signal_triggers_never_leak_bool(qapp, tmp_path, monkeypatch):
+    """Regression test: real QAction.trigger() / QToolButton.click() (which emit checked=False)
+    must open every tool cleanly without leaking bool into optional slot parameters."""
+    import sys
+    import traceback
+    from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
+    from fragmentmapper.core.archive import Archive
+    from fragmentmapper.core.mockdata import load_demo_project
+    from fragmentmapper.gui.archive_browser import ArchiveBrowser
+    from fragmentmapper.gui.export_studio import ExportStudioDialog
+    from fragmentmapper.gui.inspector import SampleInspectorDialog
+    from fragmentmapper.gui.library import LibraryManager
+    from fragmentmapper.gui.main_window import MainWindow, MultiSortDialog, ToolTabPage
+    from fragmentmapper.gui.plotwindow import PlotWindow
+    from fragmentmapper.gui.sizematch import SizeMatchEditor
+
+    slot_errors = []
+    old_hook = sys.excepthook
+
+    def _capture_hook(exc_type, exc_val, exc_tb):
+        slot_errors.append("".join(traceback.format_exception(exc_type, exc_val, exc_tb)))
+
+    sys.excepthook = _capture_hook
+    try:
+        ar = Archive(str(tmp_path / "test_signals.sqlite"))
+        pid = load_demo_project(ar)["project_id"]
+        win = MainWindow(ar)
+        win.open_project(pid)
+        win.show()
+        qapp.processEvents()
+
+        # 1. Trigger EVERY tool QAction via real Qt signal (.trigger() emits checked=False)
+        for action, cls in (
+            (win.a_size, SizeMatchEditor),
+            (win.a_plot, PlotWindow),
+            (win.a_panels, LibraryManager),
+            (win.a_archive, ArchiveBrowser),
+            (win.a_exp_tb, ExportStudioDialog),
+            (win.a_inspector, SampleInspectorDialog),
+        ):
+            action.trigger()
+            qapp.processEvents()
+            cur = win.tabs.currentWidget()
+            assert isinstance(cur, ToolTabPage) and isinstance(cur.tool_widget, cls), (
+                f"{action.text()}.trigger() failed to open {cls.__name__}"
+            )
+
+        # 2. Click actual QToolButtons on the main toolbar (Size Match, Plots, Panels, Archive, Export)
+        btn_expected = {
+            "Size Match": SizeMatchEditor,
+            "Plots": PlotWindow,
+            "Panels": LibraryManager,
+            "Archive": ArchiveBrowser,
+            "Export": ExportStudioDialog,
+        }
+        clicked_names = set()
+        for act_i in win.main_tb.actions():
+            lbl = act_i.iconText() or act_i.text()
+            if lbl in btn_expected:
+                wg = win.main_tb.widgetForAction(act_i)
+                assert wg is not None and wg.isVisible()
+                wg.click()
+                qapp.processEvents()
+                cur = win.tabs.currentWidget()
+                assert isinstance(cur, ToolTabPage) and isinstance(cur.tool_widget, btn_expected[lbl]), (
+                    f"Toolbar click on '{lbl}' failed to open {btn_expected[lbl].__name__}"
+                )
+                clicked_names.add(lbl)
+        assert clicked_names == set(btn_expected.keys())
+
+        # 3. Direct bool-guard checks (simulating Qt signal connections passing False)
+        win.size_match(False)
+        qapp.processEvents()
+        assert isinstance(win.tabs.currentWidget().tool_widget, SizeMatchEditor)
+
+        win.open_export_studio(False)
+        qapp.processEvents()
+        assert isinstance(win.tabs.currentWidget().tool_widget, ExportStudioDialog)
+
+        win.inspect_selected_sample(False)
+        qapp.processEvents()
+        assert isinstance(win.tabs.currentWidget().tool_widget, SampleInspectorDialog)
+
+        # 4. Edit -> Multi-Level Sort on Genotypes tab must sort genotype columns (not leak for_genotypes=False)
+        seen_sort_cols = []
+        orig_init = MultiSortDialog.__init__
+
+        def _spy_init(self_dlg, columns, *a, **kw):
+            seen_sort_cols.append(list(columns))
+            orig_init(self_dlg, columns, *a, **kw)
+
+        monkeypatch.setattr(MultiSortDialog, "__init__", _spy_init)
+        monkeypatch.setattr(MultiSortDialog, "exec", lambda self_dlg: QDialog.Rejected)
+        monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("", False)))
+        monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok))
+
+        win.tabs.setCurrentIndex(1)  # Genotypes tab
+        qapp.processEvents()
+        sort_action = None
+        for m in win.menuBar().actions():
+            sub = m.menu()
+            if sub:
+                for a in sub.actions():
+                    if "Multi-Level Sort" in a.text():
+                        sort_action = a
+                        break
+        assert sort_action is not None
+        sort_action.trigger()
+        qapp.processEvents()
+        assert seen_sort_cols and seen_sort_cols[-1] == list(win.gm.cols), (
+            "Edit -> Multi-Level Sort on Genotypes tab received wrong columns (bool leaked into for_genotypes!)"
+        )
+
+        # 5. Samples tab Inspect button click opens SampleInspectorDialog
+        win.tabs.setCurrentIndex(0)
+        qapp.processEvents()
+        win.btn_inspect_raw.click()
+        qapp.processEvents()
+        assert isinstance(win.tabs.currentWidget().tool_widget, SampleInspectorDialog)
+
+        win.close()
+    finally:
+        sys.excepthook = old_hook
+
+    assert not slot_errors, "Uncaught Qt slot exceptions detected:\n" + "\n".join(slot_errors)
+

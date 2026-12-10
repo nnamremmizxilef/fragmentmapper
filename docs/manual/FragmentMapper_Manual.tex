@@ -1,4 +1,4 @@
-% FragmentMapper User Manual & Scientific Reference (v0.4.1)
+% FragmentMapper User Manual & Scientific Reference (v0.4.2)
 % Compile from repository root:
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
 %   pdflatex -interaction=nonstopmode -output-directory=docs/manual docs/manual/FragmentMapper_Manual.tex
@@ -36,7 +36,7 @@
   linkcolor=FMPrimary,
   urlcolor=FMAccent,
   citecolor=FMPrimary,
-  pdftitle={FragmentMapper v0.4.1 User Manual \& Scientific Reference},
+  pdftitle={FragmentMapper v0.4.2 User Manual \& Scientific Reference},
   pdfauthor={Felix Zimmermann},
   pdfsubject={Capillary-Electrophoresis Fragment Analysis and Microsatellite Genotyping}
 }
@@ -57,7 +57,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\color{FMMuted}\leftmark}
-\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.4.1 Manual}
+\fancyhead[R]{\small\color{FMMuted}FragmentMapper v0.4.2 Manual}
 \fancyfoot[C]{\small\color{FMMuted}\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -115,7 +115,7 @@ for macOS, Windows, and Linux\par}
 \small
 \renewcommand{\arraystretch}{1.35}
 \begin{tabularx}{\linewidth}{@{}r X@{}}
-\textbf{Software Version:} & \textbf{0.4.1} \\
+\textbf{Software Version:} & \textbf{0.4.2} \\
 \textbf{Author \& License:} & Felix Zimmermann \textbullet{} MIT License (Open Source, Offline, Licence-Free) \\
 \textbf{Source \& Issues:} & \url{https://github.com/nnamremmizxilef/fragmentmapper} \\
 \textbf{Supported Inputs:} & \texttt{.fsa} / \texttt{.hid} (ABIF binary, read-only), \texttt{*\_Panels.txt}, \texttt{*\_Bins.txt} \\
@@ -143,9 +143,9 @@ or endorsed by any commercial instrument or software manufacturer.\\[4pt]
 Pre-built standalone packages for macOS, Windows, and Linux are published on \href{https://github.com/nnamremmizxilef/fragmentmapper/releases/latest}{GitHub Releases}:
 
 \begin{itemize}
-  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.4.1-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
-  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.4.1-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
-  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.4.1-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
+  \item \textbf{macOS (Apple Silicon):} Open \texttt{FragmentMapper-0.4.2-macos-arm64.dmg} and drag \ui{FragmentMapper} into \ui{Applications}. On first launch (unsigned open-source build), right-click \ui{FragmentMapper} $\rightarrow$ \ui{Open} $\rightarrow$ confirm \ui{Open} (or enable under \textit{System Settings $\rightarrow$ Privacy \& Security $\rightarrow$ Open Anyway}).
+  \item \textbf{Windows 10 / 11:} Run \texttt{FragmentMapper-0.4.2-Setup.exe} (or unpack the portable \texttt{.zip} archive). If SmartScreen prompts on first launch, click \ui{More info} $\rightarrow$ \ui{Run anyway}.
+  \item \textbf{Linux (\texttt{x86\_64}):} Extract the archive \texttt{FragmentMapper-0.4.2-Linux-x86\_64.tar.gz} and run the bundled \texttt{FragmentMapper} executable inside the extracted directory.
   \item \textbf{From Source (macOS / Windows / Linux):} Install Python 3.10+, run \texttt{pip install -r requirements.txt}, and launch via \texttt{python -m fragmentmapper} (or double-click the macOS \texttt{.command} / Windows \texttt{.bat} launcher in the repository root).
 \end{itemize}
 
@@ -527,12 +527,12 @@ Adapted from Peccoud \cite{peccoud2025} and generalized to arbitrary ploidy ($1\
   \item Supports \textbf{two-pass non-aliasing per-project linear marker mobility offsets} $y = a + b x$ (polymer scale factors $0.93 \le b \le 1.07$), fitted via robust per-bin medians without modifying master panel definitions.
 \end{itemize}
 
-\section{Validation and Performance Benchmarks (v0.4.0 / v0.4.1 Core)}
+\section{Validation and Performance Benchmarks (v0.4.0--v0.4.2 Core)}
 
-FragmentMapper's analytical core was benchmarked reproducibly under Sections 1--4 of \path{benchmarks/PROTOCOL.md} (Git commits \texttt{83443ae33635} and \texttt{78ff87c6025c}, clean working tree, Sections 1--4 protocol SHA-256 \texttt{f753c74fd276e779}; \texttt{fragmentmapper/core/} Git tree SHA \texttt{53ced30d6c0c}, byte-identical across v0.4.0 and GUI polish release v0.4.1 with zero analytical core code changes since execution) using SHA-256-verified public datasets (\texttt{dataset\_manifest.sha256}) and directly installable dependency files (\texttt{requirements\_bench.txt}, \texttt{requirements\_fraggler.txt}, and \texttt{install\_r\_deps.R} inside \texttt{benchmarks/}). The suite spans \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 datasets representing 5 independent research groups} (4 instrument models: Models 310, 3730, 3730xl, and SeqStudio\texttrademark{} \texttt{MODL 3200}; 4- and 5-dye chemistries; 4 internal size standards), plus 8 encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
+FragmentMapper's analytical core was benchmarked reproducibly under Sections 1--4 of \path{benchmarks/PROTOCOL.md} (Git commits \texttt{83443ae33635} and \texttt{78ff87c6025c}, clean working tree, Sections 1--4 protocol SHA-256 \texttt{f753c74fd276e779}; \texttt{fragmentmapper/core/} Git tree SHA \texttt{53ced30d6c0c}, byte-identical across v0.4.0--v0.4.2 with zero analytical core code changes since execution) using SHA-256-verified public datasets (\texttt{dataset\_manifest.sha256}) and directly installable dependency files (\texttt{requirements\_bench.txt}, \texttt{requirements\_fraggler.txt}, and \texttt{install\_r\_deps.R} inside \texttt{benchmarks/}). The suite spans \textbf{4,782 publicly archived \texttt{.fsa} traces} from \textbf{6 datasets representing 5 independent research groups} (4 instrument models: Models 310, 3730, 3730xl, and SeqStudio\texttrademark{} \texttt{MODL 3200}; 4- and 5-dye chemistries; 4 internal size standards), plus 8 encrypted ABIF v3.00 \texttt{.hid} robustness checks (Figure~\ref{fig:validation} and Table~\ref{tab:validation}).
 
 \begin{fmcallout}{Developmental Scope \& Upcoming v0.5.0 Pre-Validation Freeze}
-All six public datasets below were inspected during FragmentMapper v0.1.4--v0.3.0 development. Cross-validation on these cohorts therefore evaluates empirical bin-learning generalization and developmental benchmark behavior rather than an untouched prospective test of the calling algorithm. Release v0.4.1 is undergoing colleague usability review; Section~5 of \texttt{benchmarks/PROTOCOL.md} pre-registers the prospective external validation protocol for the planned \textbf{v0.5.0 freeze release} (archived on Zenodo with locked analytical core and default preset, primary/secondary endpoints, strictly bounded panel/bin calibration rules, and a no-post-hoc-retuning reporting rule) prior to accessing unseen laboratory runs. Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent blind human manual ladder labeling is supported by the standalone interactive GUI \texttt{benchmarks/annotate\_ladders\_blind.py} (not an automated script).
+All six public datasets below were inspected during FragmentMapper v0.1.4--v0.3.0 development. Cross-validation on these cohorts therefore evaluates empirical bin-learning generalization and developmental benchmark behavior rather than an untouched prospective test of the calling algorithm. Release v0.4.2 is undergoing colleague usability review; Section~5 of \texttt{benchmarks/PROTOCOL.md} pre-registers the prospective external validation protocol for the planned \textbf{v0.5.0 freeze release} (archived on Zenodo with locked analytical core and default preset, primary/secondary endpoints, strictly bounded panel/bin calibration rules, and a no-post-hoc-retuning reporting rule) prior to accessing unseen laboratory runs. Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent blind human manual ladder labeling is supported by the standalone interactive GUI \texttt{benchmarks/annotate\_ladders\_blind.py} (not an automated script).
 \end{fmcallout}
 
 \begin{figure}[htbp]

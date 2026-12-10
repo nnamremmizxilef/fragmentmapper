@@ -31,9 +31,9 @@ Download a standalone installer for your platform from [GitHub Releases](https:/
 
 | Platform | File | First-launch note |
 | :--- | :--- | :--- |
-| macOS (Apple Silicon) | `FragmentMapper-0.4.1-macos-arm64.dmg` | Drag to Applications. On first launch, right-click &rarr; Open (or allow in System Settings &rarr; Privacy & Security). |
-| Windows 10 / 11 | `FragmentMapper-0.4.1-Setup.exe` *(or Portable `.zip`)* | If SmartScreen prompts, click More info &rarr; Run anyway. |
-| Linux (`x86_64`) | `FragmentMapper-0.4.1-Linux-x86_64.tar.gz` | Extract and run `./FragmentMapper/FragmentMapper`. |
+| macOS (Apple Silicon) | `FragmentMapper-0.4.2-macos-arm64.dmg` | Drag to Applications. On first launch, right-click &rarr; Open (or allow in System Settings &rarr; Privacy & Security). |
+| Windows 10 / 11 | `FragmentMapper-0.4.2-Setup.exe` *(or Portable `.zip`)* | If SmartScreen prompts, click More info &rarr; Run anyway. |
+| Linux (`x86_64`) | `FragmentMapper-0.4.2-Linux-x86_64.tar.gz` | Extract and run `./FragmentMapper/FragmentMapper`. |
 
 Or run directly from source with Python 3.10+:
 
@@ -104,11 +104,11 @@ FragmentMapper uses vendor-neutral preset names in the GUI and CLI. Pick the pre
 | `Standard_500_23frag_Red` | Red | 23 (70–500) | 23-fragment 70–500 nt ROX™ / Red AFLP ladder |
 | `Standard_600_Orange` | Orange | 36 (20–600) | GeneScan™ 600 LIZ™ (v2.0) |
 
-## Benchmarks & Validation (`v0.4.0` / `v0.4.1` Core)
+## Benchmarks & Validation (`v0.4.0`–`v0.4.2` Core)
 
-All benchmarks follow the protocol in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md), using SHA-256-verified public datasets (`benchmarks/dataset_manifest.sha256`) and installable environment files (`benchmarks/requirements_bench.txt`, `benchmarks/requirements_fraggler.txt`, `benchmarks/install_r_deps.R`). Benchmarks ran cleanly on commits `83443ae` / `78ff87c` (`git_dirty=false`); the analytical core (`fragmentmapper/core/`, Git tree SHA `53ced30d6c0c`) is byte-identical in `v0.4.1` (a pure GUI/workflow polish release with zero changes to sizing, peak calling, or export core code).
+All benchmarks follow the protocol in [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md), using SHA-256-verified public datasets (`benchmarks/dataset_manifest.sha256`) and installable environment files (`benchmarks/requirements_bench.txt`, `benchmarks/requirements_fraggler.txt`, `benchmarks/install_r_deps.R`). Benchmarks ran cleanly on commits `83443ae` / `78ff87c` (`git_dirty=false`); the analytical core (`fragmentmapper/core/`, Git tree SHA `53ced30d6c0c`) is byte-identical across `v0.4.0`–`v0.4.2` (`v0.4.1` and `v0.4.2` are pure GUI/workflow polish & bugfix releases with zero changes to sizing, peak calling, or export core code).
 
-> **Scope & upcoming freeze note:** All six public datasets below were visible during v0.1.4–v0.3.0 development. Cross-validation on these cohorts therefore measures bin-learning generalization and developmental behavior rather than an untouched prospective test. `v0.4.1` is open for colleague usability feedback; prior to accessing unseen laboratory validation runs, the planned **`v0.5.0`** release will be frozen and archived on Zenodo under Section 5 of [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md) (primary/secondary metrics, permitted dataset-specific panel/bin inputs, and no-post-hoc-retuning rule). Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent human manual ladder labeling is supported via the interactive GUI `benchmarks/annotate_ladders_blind.py` (not an automated script — it displays raw ladder fluorescence and unlabeled peak candidates without loading any tool's predictions).
+> **Scope & upcoming freeze note:** All six public datasets below were visible during v0.1.4–v0.3.0 development. Cross-validation on these cohorts therefore measures bin-learning generalization and developmental behavior rather than an untouched prospective test. `v0.4.2` is open for colleague usability feedback; prior to accessing unseen laboratory validation runs, the planned **`v0.5.0`** release will be frozen and archived on Zenodo under Section 5 of [`benchmarks/PROTOCOL.md`](benchmarks/PROTOCOL.md) (primary/secondary metrics, permitted dataset-specific panel/bin inputs, and no-post-hoc-retuning rule). Algorithm-seeded ladder annotations from v0.3.0 were removed in v0.4.0 to eliminate incorporation bias; independent human manual ladder labeling is supported via the interactive GUI `benchmarks/annotate_ladders_blind.py` (not an automated script — it displays raw ladder fluorescence and unlabeled peak candidates without loading any tool's predictions).
 
 ![Validation benchmarks](docs/images/09_validation_benchmarks.png)
 
