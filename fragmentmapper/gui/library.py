@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStyledItemDelegate,
@@ -225,7 +226,9 @@ class PanelManager(QWidget):
         rl = QVBoxLayout(right)
         rl.setContentsMargins(10, 0, 0, 0)
         rl.setSpacing(6)
-        rl.addWidget(QLabel("<b>Markers</b> <span style='color:#6E6E73;'>(double-click any cell to edit)</span>"))
+        mk_hdr = QLabel("<b>Markers</b> <span style='color:#6E6E73;'>(double-click any cell to edit)</span>")
+        mk_hdr.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        rl.addWidget(mk_hdr)
 
         self.mt = QTableWidget(0, len(MARKER_COLS))
         self.mt.setMinimumHeight(80)
@@ -241,15 +244,15 @@ class PanelManager(QWidget):
         self.mt.itemChanged.connect(self._marker_edited)
         rl.addWidget(self.mt, 2)
 
-        mb = QHBoxLayout()
+        mb = FlowLayout(h_spacing=6, v_spacing=4)
         for text, fn in (("Add Marker", self.add_marker), ("Delete Marker(s)", self.del_marker)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             mb.addWidget(b)
-        mb.addStretch()
         rl.addLayout(mb)
 
         self.bin_label = QLabel("<b>Allele Bins</b>")
+        self.bin_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         rl.addWidget(self.bin_label)
 
         self.bt = QTableWidget(0, len(BIN_COLS))
@@ -787,16 +790,21 @@ class SizeStandardEditor(QWidget):
         super().__init__(parent)
         self.ar = archive
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(16)
+        lay.setContentsMargins(10, 10, 10, 10)
 
-        left = QVBoxLayout()
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
+
+        left_w = QWidget()
+        left = QVBoxLayout(left_w)
+        left.setContentsMargins(0, 0, 4, 0)
         self.list = QListWidget()
-        self.list.setMinimumWidth(150)
+        self.list.setMinimumWidth(145)
         self.list.setMaximumWidth(360)
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
-        lb = QHBoxLayout()
+        lb = FlowLayout(h_spacing=6, v_spacing=4)
         b_new = QPushButton("Duplicate")
         b_new.clicked.connect(self._duplicate)
         b_del = QPushButton("Delete")
@@ -804,9 +812,14 @@ class SizeStandardEditor(QWidget):
         lb.addWidget(b_new)
         lb.addWidget(b_del)
         left.addLayout(lb)
-        lay.addLayout(left, 1)
+        split.addWidget(left_w)
 
-        form = QVBoxLayout()
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_w = QWidget()
+        form = QVBoxLayout(right_w)
+        form.setContentsMargins(8, 0, 4, 0)
         f = QFormLayout()
         f.setSpacing(10)
         self.name = QLineEdit()
@@ -833,9 +846,14 @@ class SizeStandardEditor(QWidget):
             "mobility (such as the 250 nt fragment in 500-nt ladders) by saving a modified copy under a new name.</span>"
         )
         tip.setWordWrap(True)
+        tip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         form.addWidget(tip)
         form.addStretch()
-        lay.addLayout(form, 2)
+        right_scroll.setWidget(right_w)
+        split.addWidget(right_scroll)
+        split.setStretchFactor(1, 1)
+        split.setSizes([240, 560])
+        lay.addWidget(split)
         self._fill()
 
     def _fill(self, select: Optional[str] = None):
