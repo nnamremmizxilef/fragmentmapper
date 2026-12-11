@@ -262,7 +262,7 @@ Every locus call receives a \textbf{Genotype Quality} score $\mathrm{GQ} \in [0,
 \begin{itemize}
   \item \textbf{Zoom Box vs.\ Pan:} Switch between \ui{Zoom Box} (Left-drag zooms; \key{Alt+Left-Drag} pans) and \ui{Pan} (Left-drag slides horizontally; \key{Shift+Left-Drag} zooms). Scroll the mouse wheel to zoom X (\key{Shift+Wheel} scales Y around baseline 0).
   \item \textbf{Independent Zoom / Pan History ($\langle$ / $\rangle$):} Step backward and forward through up to 50 zoom/pan views using the toolbar arrows (\key{Alt+Left}/\key{Alt+Right} or \key{[}/\key{]}) without ever undoing a genotype or bin edit.
-  \item \textbf{Auto Y, Uniform Y \& Zoom To Exact Range:} Click \ui{Auto Y} (\key{Ctrl+Shift+Y}) to refit heights; tick \ui{Uniform Y} to lock an identical RFU scale across every pane on the page; or right-click $\rightarrow$ \ui{Zoom To Exact bp / RFU\dots} (\key{Ctrl+Shift+G}) to jump to exact coordinates.
+  \item \textbf{Auto Y, Uniform Y \& Zoom To Exact Range:} Click \ui{Auto Y} (\key{Ctrl+Shift+Y}) to refit heights; tick \ui{Uniform Y} to lock one shared RFU scale across \emph{all} active samples and pages (not just the current page); or right-click $\rightarrow$ \ui{Zoom To Exact bp / RFU\dots} (\key{Ctrl+Shift+G}) to jump to exact coordinates.
 \end{itemize}
 
 \section{Collapsible Peak / Sizing Table Drawer}
@@ -272,8 +272,8 @@ Click \ui{Peak Table} in the toolbar (or right-click $\rightarrow$ \ui{Toggle Pe
 \section{Direct In-Plot Editing \& Per-Project Mobility Offsets}
 
 \begin{itemize}
-  \item \textbf{Allele Curation:} Double-click any uncalled peak to add an allele call, or right-click any label to delete, rename/assign to a bin, clear to \texttt{No Call}, add a comment, or restore the automatic call.
-  \item \textbf{In-Plot Bin \& Marker Editing:} Right-click inside any marker to \ui{Add Bin Here\dots}, \ui{Edit Bin\dots}, \ui{Widen/Narrow Bin ($\pm 0.2$ bp)}, \ui{Delete Bin}, or resize marker boundaries — or toggle \ui{Edit Bins/Markers} to drag edges visually.
+  \item \textbf{Allele Curation \& Smaller-Peak Selection:} Double-click or right-click any peak on the trace—including smaller, sub-threshold, or shoulder peaks below the automatic RFU cutoff—to add it as an allele or replace an existing call. Right-clicking an existing allele label lets you delete, rename/assign to a bin, \ui{Replace with Another Peak}, \ui{Add Another Peak as Allele}, clear to \texttt{No Call}, add a comment, or restore the automatic call.
+  \item \textbf{In-Plot Bin \& Marker Editing:} Right-click inside any marker to \ui{Add Bin Here\dots} (pre-filled with your \ui{Default $\pm$bp} bin half-width), \ui{Edit Bin\dots}, \ui{Widen/Narrow Bin ($\pm 0.10$ bp)}, \ui{Delete Bin}, or resize marker boundaries — or toggle \ui{Edit Bins/Markers} to drag edges visually.
   \item \textbf{Per-Project Run Mobility Offset ($y = a + b x$):} Capillary polymers, buffers, or oven differences often shift an entire run by $\pm 0.3\text{--}1.5\text{ bp}$ relative to master panel bins. Right-click any marker $\rightarrow$ \ui{Run Mobility Offset} $\rightarrow$ \ui{Auto-Align Marker Offset to Bins (This Project)\dots} (or set manual shift $a$ and slope $b$). Visual bin corridors shift live over the physical peaks, the marker bar shows an \texttt{[off +a bp]} badge, and master panel definitions remain untouched. All edits support full \ui{Undo / Redo}.
 \end{itemize}
 
@@ -304,7 +304,7 @@ Click \ui{Peak Table} in the toolbar (or right-click $\rightarrow$ \ui{Toggle Pe
   \caption{\texttt{Panel Manager} displaying the visual multiplex layout map (same-dye overlaps flagged in red), inline marker editor, and allele bin tools.}
 \end{figure}
 
-Open via \textit{Tools $\rightarrow$ Panel Manager} (\key{Ctrl+J}). Import or export standard tab-delimited \texttt{*\_Panels.txt} and \texttt{*\_Bins.txt} files, create regular evenly spaced bin ladders (\ui{Generate Regular Bins\dots}), shift all bins in a marker (\ui{Shift Bins\dots}), or derive empirical bins from the open project (\ui{Auto-Bin from Project\dots}).
+Open via \textit{Tools $\rightarrow$ Panel Manager} (\key{Ctrl+J}). Import or export standard tab-delimited \texttt{*\_Panels.txt} and \texttt{*\_Bins.txt} files (including direct standalone \texttt{*\_Bins.txt} imports into existing panels), set a persistent \ui{Default $\pm$bp} bin half-width and apply it in one click to the selected marker (\ui{Apply to Marker}) or entire panel (\ui{Apply to Panel}), create regular evenly spaced bin ladders (\ui{Regular Bins\dots}), shift all bins in a marker (\ui{Shift Bins\dots}), or derive empirical bins from the open project (\ui{Auto-Bin\dots}).
 
 \subsection{Preliminary / Experimental AFLP Panel Generation}
 For dominant presence--absence AFLP profiles (experimental; requires manual bin and per-locus RFU curation), click \ui{Generate AFLP Panel\dots} after calibrating your samples:

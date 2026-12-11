@@ -1664,4 +1664,273 @@ def test_v044_zero_unescaped_ampersands_and_zero_clipped_controls(qapp, tmp_path
     win.close()
 
 
+def test_v044_bins_io_small_peaks_default_bin_width_and_global_uniform_y(qapp, tmp_path, monkeypatch):
+    """End-to-end GUI verification of colleague feedback round 2 bundled into v0.4.4:
+    1. Panel Manager Bins export/import roundtrip (including stale-snapshot sync, custom names, standalone *_Bins.txt).
+    2. Default Bin Width (±bp) persistence, Apply to Marker/Panel, Add Bin, and ±0.10 bp Widen/Narrow steps.
+    3. Selecting/replacing alleles with smaller sub-threshold trace peaks + Undo/Redo.
+    4. Global Uniform Y locking identical Y-scale across all active samples and partial last pages.
+    """
+    import re
+    import numpy as np
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from fragmentmapper.core.archive import Archive
+    from fragmentmapper.core.mockdata import load_demo_project
+    from fragmentmapper.core.panels import Bin
+    from fragmentmapper.gui.library import PanelManager
+    from fragmentmapper.gui.main_window import MainWindow
+
+    ar = Archive(str(tmp_path / "v044_fb.sqlite"))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+
+    win = MainWindow(ar)
+    win.open_project(pid)
+    win.show()
+    qapp.processEvents()
+
+    # --- 1. Bins export/import + stale snapshot fix + Default Bin Width ---
+    win.a_panels.trigger()
+    qapp.processEvents()
+    lib = win.tabs.currentWidget().tool_widget
+    pm = lib.pm
+    assert pm.cur is not None
+    pname = pm.cur.name
+    orig_panel = ar.panels()[pname]
+    orig_bin_count = sum(len(m.bins) for m in orig_panel.markers)
+    assert orig_bin_count > 0
+
+    # Simulate an edit made outside Panel Manager (e.g. in Samples Plot) while Panel Manager stays open
+    live_p = ar.panels()[pname]
+    live_p.markers[0].bins.append(Bin("999", live_p.markers[0].max_bp - 1.0, 0.42, 0.42))
+    ar.save_panel(live_p)
+    win._on_panel_edited_in_plot()
+    qapp.processEvents()
+    assert any(b.name == "999" for b in pm.cur.markers[0].bins)
+
+    # Export with a filename that does NOT contain '_Panels' (previously caused self-select bug on import!)
+    exp_panels = str(tmp_path / "MyExportedKit.txt")
+    exp_bins = str(tmp_path / "MyExportedKit_Bins.txt")
+    info_msgs = []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (exp_panels, "Text (*.txt)"))
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, t, m, *a, **kw: (info_msgs.append((t, m)), QMessageBox.Ok)[1])
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.Yes)
+    pm.export_kit()
+    assert os.path.exists(exp_panels) and os.path.exists(exp_bins)
+    assert f"{orig_bin_count + 1} allele bin(s)" in info_msgs[-1][1]
+    assert PanelManager._guess_bins_path(exp_panels) == exp_bins
+
+    # Wipe all bins, then re-import via standard 2-dialog flow
+    wiped = ar.panels()[pname]
+    for mk in wiped.markers:
+        mk.bins = []
+    ar.save_panel(wiped)
+    pm.reload_from_archive()
+    assert sum(len(m.bins) for m in pm.cur.markers) == 0
+
+    dlg_seq = iter([(exp_panels, ""), (exp_bins, "")])
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: next(dlg_seq))
+    pm.import_kit()
+    qapp.processEvents()
+    assert sum(len(m.bins) for m in ar.panels()[pname].markers) == orig_bin_count + 1
+    assert f"{orig_bin_count + 1} allele bins" in info_msgs[-1][1]
+
+    # Wipe bins again, then import ONLY the standalone *_Bins.txt file directly in dialog 1!
+    wiped2 = ar.panels()[pname]
+    for mk in wiped2.markers:
+        mk.bins = []
+    ar.save_panel(wiped2)
+    pm.reload_from_archive()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (exp_bins, ""))
+    pm.import_kit()
+    qapp.processEvents()
+    assert sum(len(m.bins) for m in ar.panels()[pname].markers) == orig_bin_count + 1
+    assert f"Imported {orig_bin_count + 1} allele bin(s)" in info_msgs[-1][1]
+
+    # --- 2. Default Bin Width (±bp) ---
+    pm.default_bin_hw_spin.setValue(0.35)
+    qapp.processEvents()
+    assert ar.setting("default_bin_half_width") == pytest.approx(0.35)
+
+    pm.mt.selectRow(0)
+    qapp.processEvents()
+    prev_n = len(pm.cur.markers[0].bins)
+    pm.add_bin()
+    assert len(pm.cur.markers[0].bins) == prev_n + 1
+    assert pm.cur.markers[0].bins[-1].left == pytest.approx(0.35)
+    assert pm.cur.markers[0].bins[-1].right == pytest.approx(0.35)
+
+    n_mk_upd = pm.apply_default_bin_width("marker")
+    assert n_mk_upd == len(pm.cur.markers[0].bins)
+    assert all(b.left == pytest.approx(0.35) and b.right == pytest.approx(0.35) for b in pm.cur.markers[0].bins)
+
+    pm.default_bin_hw_spin.setValue(0.25)
+    n_pan_upd = pm.apply_default_bin_width("panel")
+    assert n_pan_upd == sum(len(m.bins) for m in pm.cur.markers)
+    for mk in ar.panels()[pname].markers:
+        for b in mk.bins:
+            assert b.left == pytest.approx(0.25) and b.right == pytest.approx(0.25)
+
+    # Ensure PanelManager stays laptop-friendly narrow on macOS (well below 660 px Windows budget)
+    assert pm.minimumSizeHint().width() <= 520
+
+    # --- 3. Smaller / sub-threshold peak selection + ±0.10 bp bin width adjust ---
+    win.a_plot.trigger()
+    qapp.processEvents()
+    pw = win.tabs.currentWidget().tool_widget
+    assert pw._default_bin_half_width() == pytest.approx(0.25)
+
+    pn0 = pw.panes[0]
+    p0 = pw.panel(pn0)
+    mk0 = p0.markers[0]
+    d0 = mk0.dye_index
+    # Verify ±0.10 bp widen/narrow step works cleanly
+    b0 = mk0.bins[0]
+    w_before = b0.left
+    pw.adjust_bin_width(pn0, mk0, b0, 0.10)
+    assert ar.panels()[p0.name].marker(mk0.name).bins[0].left == pytest.approx(round(w_before + 0.10, 2))
+    pw.adjust_bin_width(pn0, mk0, ar.panels()[p0.name].marker(mk0.name).bins[0], -0.10)
+    assert ar.panels()[p0.name].marker(mk0.name).bins[0].left == pytest.approx(w_before)
+
+    # Refresh live Pane reference after adjust_bin_width rebuilt panes
+    pn0 = pw.panes[0]
+    p0 = pw.panel(pn0)
+    mk0 = p0.markers[0]
+    d0 = mk0.dye_index
+    b0 = mk0.bins[0]
+
+    # Inject a small 28 RFU sub-threshold peak (not in ana.peaks[d0]) at an uncalled bp inside mk0
+    cur_call = pn0.calls[mk0.name]
+    called_sizes = [a.size for a in cur_call.alleles]
+    target_bp = None
+    for cand_bp in np.linspace(mk0.min_bp + 4.0, mk0.max_bp - 4.0, 25):
+        if all(abs(cand_bp - cs) > 3.0 for cs in called_sizes):
+            target_bp = float(cand_bp)
+            break
+    assert target_bp is not None
+
+    cd0 = pn0.cached
+    k_idx = int(np.argmin(np.abs(cd0.x_bp - target_bp)))
+    real_bp = float(cd0.x_bp[k_idx])
+    real_scan = int(cd0.scans_bp[k_idx])
+    # Craft a clean small 28 RFU Gaussian bump on the trace (below min_height so NOT in ana.peaks)
+    for offset in range(-4, 5):
+        kk = k_idx + offset
+        ss = real_scan + offset
+        val = 28.0 * float(np.exp(-0.5 * (offset / 1.4) ** 2))
+        if 0 <= kk < len(cd0.y_bp[d0]):
+            cd0.y_bp[d0][kk] = val
+        if 0 <= ss < cd0.ana.signal.shape[1]:
+            cd0.ana.signal[d0, ss] = val
+
+    hit = pw._nearest_trace_peak(pn0, real_bp, 28.0, tol_px=14.0, preferred_dye=d0)
+    assert hit is not None
+    assert hit["detected"] is False
+    assert hit["dye"] == d0
+    assert abs(hit["raw_size"] - real_bp) < 0.25
+    assert hit["height"] == pytest.approx(28.0, abs=1.0)
+
+    cands = pw._candidate_peaks_in_marker(pn0, mk0, exclude_sizes=tuple(called_sizes))
+    assert any(not c["detected"] and abs(c["raw_size"] - real_bp) < 0.25 for c in cands)
+
+    # Add sub-threshold peak as an allele, verify persisted & undoable
+    n_orig_alleles = len(cur_call.alleles)
+    assert pw.add_manual_peak_allele(pn0, hit, marker=mk0) is True
+    qapp.processEvents()
+    assert len(pn0.calls[mk0.name].alleles) == n_orig_alleles + 1
+    assert any(abs(a.size - real_bp) < 0.3 and a.edited for a in pn0.calls[mk0.name].alleles)
+    pw.undo.undo()
+    qapp.processEvents()
+    assert len(pn0.calls[mk0.name].alleles) == n_orig_alleles
+
+    # Replace allele 0 with the smaller peak, verify count preserved & undoable
+    old_a0_size = pn0.calls[mk0.name].alleles[0].size
+    assert pw.add_manual_peak_allele(pn0, hit, marker=mk0, replace_idx=0) is True
+    qapp.processEvents()
+    assert len(pn0.calls[mk0.name].alleles) == n_orig_alleles
+    assert any(abs(a.size - real_bp) < 0.3 for a in pn0.calls[mk0.name].alleles)
+    pw.undo.undo()
+    qapp.processEvents()
+    assert any(abs(a.size - old_a0_size) < 0.05 for a in pn0.calls[mk0.name].alleles)
+
+    # Inspect live _build_context_menu actions for label right-click, small-peak right-click, and ±0.10 bp bin menu
+    from PySide6.QtCore import QPointF
+
+    def _collect_menu(m):
+        items = []
+        for act in m.actions():
+            if act.text():
+                items.append(act.text())
+            if act.menu() is not None:
+                items.extend(_collect_menu(act.menu()))
+        return items
+
+    # (a) Right-click on existing allele label
+    lbl_items = _collect_menu(pw._build_context_menu(pn0, QPointF(old_a0_size, 500.0), (mk0.name, 0)))
+    assert "Replace with Another Peak" in lbl_items
+    assert "Add Another Peak as Allele" in lbl_items
+    assert any("sub-threshold" in t for t in lbl_items)
+    assert all(not re.search(r"(?<!&)&(?!&)", t) for t in lbl_items), f"Unescaped & in label menu: {lbl_items}"
+
+    # (b) Right-click directly on the small sub-threshold peak
+    pk_items = _collect_menu(pw._build_context_menu(pn0, QPointF(real_bp, 28.0), None))
+    assert any(t.startswith("+ Add Peak as Allele") for t in pk_items)
+    assert any("Replace" in t and "This Peak" in t for t in pk_items)
+    assert all(not re.search(r"(?<!&)&(?!&)", t) for t in pk_items), f"Unescaped & in peak menu: {pk_items}"
+
+    # (c) Right-click on a bin -> verify ±0.10 bp steps (never ±0.20 bp)
+    bin_items = _collect_menu(pw._build_context_menu(pn0, QPointF(b0.size, 50.0), None))
+    assert "Widen Bin (+0.10 bp)" in bin_items
+    assert "Narrow Bin (-0.10 bp)" in bin_items
+    assert not any("0.20 bp" in t for t in bin_items)
+    assert all(not re.search(r"(?<!&)&(?!&)", t) for t in bin_items), f"Unescaped & in bin menu: {bin_items}"
+
+    # --- 4. Global Uniform Y across ALL pages (including partial last page!) ---
+    assert len(pw.rows) >= 5  # demo project has 6 samples
+    pw.pp_cb.setCurrentText("4")
+    pw._on_per_page_changed()
+    qapp.processEvents()
+    assert len(pw.panes) == 4  # Page 0: 4 panes; Page 1: 2 panes (partial last page)
+
+    # Inject a tall 18,000 RFU spike ONLY into the last sample (on Page 1, NOT visible on Page 0!)
+    last_row = pw.rows[-1]
+    cd_last = pw.cached_analysis(last_row)
+    assert cd_last is not None
+    (x0_cur, x1_cur), _ = pw.panes[0].plot.vb.viewRange()
+    mid_bp = 0.5 * (x0_cur + x1_cur)
+    vis_d0 = pw.visible_dyes()[0]
+    m_idx = int(np.argmin(np.abs(cd_last.x_bp - mid_bp)))
+    cd_last.y_bp[vis_d0][m_idx] = 18000.0
+    pw._uniform_y_cache.clear()
+
+    # Enable Uniform Y while still on Page 0 -> Page 0 MUST scale to the 18,000 RFU peak on Page 1!
+    pw.uniform_y_chk.setChecked(True)
+    qapp.processEvents()
+    _, (y0_p0, y1_p0) = pw.panes[0].plot.vb.viewRange()
+    assert y1_p0 > 18000.0
+    for pn in pw.panes:
+        _, (yy0, yy1) = pn.plot.vb.viewRange()
+        assert yy0 == pytest.approx(y0_p0, rel=1e-4)
+        assert yy1 == pytest.approx(y1_p0, rel=1e-4)
+
+    # Flip to Page 1 (partial last page with 2 panes) -> MUST have the EXACT SAME Y range as Page 0!
+    pw.show_page(1, preserve_x=True)
+    qapp.processEvents()
+    assert len(pw.panes) == len(pw.rows) - 4
+    for pn in pw.panes:
+        _, (yy0, yy1) = pn.plot.vb.viewRange()
+        assert yy0 == pytest.approx(y0_p0, rel=1e-4)
+        assert yy1 == pytest.approx(y1_p0, rel=1e-4)
+
+    # Turn Uniform Y off on Page 0 -> Page 0 scales back down to local peaks (< 16,000 RFU)
+    pw.show_page(0, preserve_x=True)
+    pw.uniform_y_chk.setChecked(False)
+    qapp.processEvents()
+    _, (_, y1_local) = pw.panes[0].plot.vb.viewRange()
+    assert y1_local < 16000.0
+
+    win.close()
+
+
+
 

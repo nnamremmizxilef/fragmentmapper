@@ -961,7 +961,7 @@ class MainWindow(QMainWindow):
 
         self.sidebar = QWidget()
         self.sidebar.setObjectName("SidebarPanel")
-        self.sidebar.setMinimumWidth(222)
+        self.sidebar.setMinimumWidth(236)
         self.sidebar.setMaximumWidth(480)
         dl = QVBoxLayout(self.sidebar)
         dl.setContentsMargins(10, 12, 10, 10)
@@ -1039,6 +1039,8 @@ class MainWindow(QMainWindow):
         qc_grid.setContentsMargins(0, 0, 0, 0)
         qc_grid.setHorizontalSpacing(4)
         qc_grid.setVerticalSpacing(3)
+        qc_grid.setColumnStretch(0, 41)
+        qc_grid.setColumnStretch(1, 59)
         self._proj_qc_group = QButtonGroup(self)
         self._proj_qc_group.setExclusive(True)
         self._proj_qc_btns: Dict[str, QToolButton] = {}
@@ -1189,7 +1191,7 @@ class MainWindow(QMainWindow):
         self.btn_batch.clicked.connect(self._show_batch_menu)
         sf_row.addWidget(self.btn_batch)
 
-        self.btn_proj_panels = QPushButton("Project Panels...")
+        self.btn_proj_panels = QPushButton("Panels...")
         self.btn_proj_panels.setStyleSheet("padding: 4px 10px;")
         self.btn_proj_panels.setToolTip(
             "Filter which installed panels appear in the Panel dropdown for this project"
@@ -1209,7 +1211,7 @@ class MainWindow(QMainWindow):
         btn_fill.clicked.connect(self.fill_down)
         sf_row.addWidget(btn_fill)
 
-        self.btn_inspect_raw = QPushButton("Inspect Raw / EPT")
+        self.btn_inspect_raw = QPushButton("Inspector")
         self.btn_inspect_raw.setStyleSheet("padding: 4px 10px;")
         self.btn_inspect_raw.setIcon(icon("inspector"))
         self.btn_inspect_raw.setIconSize(QSize(14, 14))
@@ -1316,7 +1318,7 @@ class MainWindow(QMainWindow):
         wl.addWidget(self.tabs, 1)
         self.main_split.addWidget(workspace)
         self.main_split.setStretchFactor(1, 1)
-        self.main_split.setSizes([235, max(760, self.width() - 235)])
+        self.main_split.setSizes([248, max(760, self.width() - 248)])
         self.setCentralWidget(self.main_split)
         self.statusBar().showMessage(
             "Ready — Double-click dropdown cells to edit (applies to all selected rows) · Ctrl+C / Ctrl+V copies & pastes cells · View menu customizes theme & layout."
@@ -1336,7 +1338,7 @@ class MainWindow(QMainWindow):
 
     def reset_appearance_defaults(self):
         self._apply_preferences(UiPreferences(), save=True, retheme_app=True)
-        self.main_split.setSizes([235, max(600, self.width() - 235)])
+        self.main_split.setSizes([248, max(600, self.width() - 248)])
         self.statusBar().showMessage("Appearance and workspace layout restored to defaults.", 5000)
 
     def _refresh_toolbar_icons(self):
@@ -1498,9 +1500,9 @@ class MainWindow(QMainWindow):
         all_p = list(self.ar.panels())
         allowed = self.ar.project_allowed_panels(self.pid) if self.pid is not None else []
         if allowed and len(allowed) < len(all_p):
-            self.btn_proj_panels.setText(f"Project Panels ({len(allowed)}/{len(all_p)})")
+            self.btn_proj_panels.setText(f"Panels ({len(allowed)}/{len(all_p)})")
         else:
-            self.btn_proj_panels.setText("Project Panels...")
+            self.btn_proj_panels.setText("Panels...")
 
     def configure_project_panels(self):
         if not self._need_project():
@@ -3651,6 +3653,10 @@ class MainWindow(QMainWindow):
     def _on_panel_edited_in_plot(self):
         self.an.reload_library()
         self.refresh_genotypes()
+        for container in list(self._tool_pages) + list(self._detached_windows):
+            tw = container.tool_widget
+            if isinstance(tw, LibraryManager) and hasattr(tw, "pm"):
+                tw.pm.reload_from_archive()
 
     def _calls_changed(self):
         QTimer.singleShot(0, self._refresh_after_calls_changed)

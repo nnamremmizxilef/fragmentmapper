@@ -1286,6 +1286,9 @@ class FlowLayout(QLayout):
         y = eff.y()
         line_h = 0
         for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
             w_hint = item.sizeHint()
             next_x = x + w_hint.width() + self._h_space
             if next_x - self._h_space > eff.right() and line_h > 0:

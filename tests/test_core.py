@@ -1711,3 +1711,69 @@ def test_v043_per_marker_review_status_migration_and_preservation(tmp_path):
     ar_leg.con.close()
 
 
+def test_v044_bins_roundtrip_edge_cases_and_isolation(tmp_path):
+    """Bins export/import handles UTF-8 umlauts/BOM, colons, German commas/semicolons,
+    renamed panels, and never leaks bins across distinct named panels."""
+    from fragmentmapper.core.panels import attach_bins, read_bins, read_panels, write_bins, write_panels
+
+    # 1. Roundtrip with UTF-8 umlauts
+    p_de = Panel(
+        name="Bäume_Panel",
+        kit="Wald_Kit",
+        markers=[
+            Marker(
+                "Märker_Ü1",
+                "blue",
+                100.0,
+                160.0,
+                repeat=2,
+                bins=[Bin("118", 118.25, 0.35, 0.35), Bin("122", 122.50, 0.40, 0.45, True)],
+            )
+        ],
+    )
+    pf = tmp_path / "Wald_Kit_Panels.txt"
+    bf = tmp_path / "Wald_Kit_Bins.txt"
+    write_panels([p_de], str(pf))
+    write_bins([p_de], str(bf))
+
+    loaded = read_panels(str(pf))
+    assert len(loaded) == 1 and loaded[0].name == "Bäume_Panel"
+    assert loaded[0].markers[0].name == "Märker_Ü1"
+    n_att = attach_bins(loaded, read_bins(str(bf)))
+    assert n_att == 2
+    assert [(b.name, b.size, b.left, b.right, b.virtual) for b in loaded[0].markers[0].bins] == [
+        ("118", 118.25, 0.35, 0.35, False),
+        ("122", 122.50, 0.40, 0.45, True),
+    ]
+
+    # 2. UTF-8 BOM + trailing colons + German decimal commas & semicolons
+    de_csv = tmp_path / "German_Bins.txt"
+    de_csv.write_bytes(
+        "\ufeffVersion;GM v 3.0\r\n"
+        "BinSet Name:;MeinSet\r\n"
+        "Panel Name:;Panel_B\r\n"
+        "Marker Name:;SSR1\r\n"
+        "140;140,25;0,30;0,35\r\n"
+        "144;144,75;0,30;0,30;virtual\r\n".encode("utf-8")
+    )
+    parsed = read_bins(str(de_csv))
+    assert parsed["__binset__"] == "MeinSet"
+
+    # 3. Isolation: Panel_A and Panel_B both contain marker 'SSR1', file names Panel_B -> Panel_A untouched!
+    p_a = Panel("Panel_A", "K", markers=[Marker("SSR1", "blue", 100, 200, bins=[Bin("100", 100.0, 0.5, 0.5)])])
+    p_b = Panel("Panel_B", "K", markers=[Marker("SSR1", "blue", 100, 200)])
+    n2 = attach_bins([p_a, p_b], parsed)
+    assert n2 == 2
+    assert [b.name for b in p_a.markers[0].bins] == ["100"]  # untouched!
+    assert [(b.name, b.size, b.left, b.right, b.virtual) for b in p_b.markers[0].bins] == [
+        ("140", 140.25, 0.30, 0.35, False),
+        ("144", 144.75, 0.30, 0.30, True),
+    ]
+
+    # 4. Fallback when user renamed panel ('Panel_B' in file -> 'Renamed_Panel' in archive)
+    p_ren = Panel("Renamed_Panel", "K", markers=[Marker("ssr1", "blue", 100, 200)])
+    assert attach_bins([p_ren], parsed) == 2
+    assert len(p_ren.markers[0].bins) == 2
+
+
+

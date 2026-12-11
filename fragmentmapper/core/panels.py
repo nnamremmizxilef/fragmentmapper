@@ -95,7 +95,11 @@ class Panel:
 # ------------------------------------------------------------------ parsing
 def _lines(path: str) -> List[str]:
     with open(path, "rb") as fh:
-        raw = fh.read().decode("latin-1")
+        data = fh.read()
+    try:
+        raw = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raw = data.decode("latin-1")
     return [ln for ln in re.split(r"\r\n|\r|\n", raw)]
 
 
@@ -164,6 +168,19 @@ def read_panels(path: str) -> List[Panel]:
     return panels
 
 
+def _bin_num(s: str) -> Optional[float]:
+    v = _num(s)
+    if v is not None:
+        return v
+    st = s.strip()
+    if re.fullmatch(r"[+-]?\d+,\d+", st):
+        try:
+            return float(st.replace(",", "."))
+        except ValueError:
+            return None
+    return None
+
+
 def read_bins(path: str) -> Dict[str, Dict[str, List[Bin]]]:
     """Returns {panel_name: {marker_name: [Bin, ...]}}; also binset name under '__binset__'."""
     out: Dict[str, Dict[str, List[Bin]]] = {}
@@ -172,39 +189,106 @@ def read_bins(path: str) -> Dict[str, Dict[str, List[Bin]]]:
     for ln in _lines(path):
         if not ln.strip() or ln.startswith("#"):
             continue
-        f = [x.strip() for x in ln.split("\t")]
-        key = f[0].lower()
+        sep = "\t" if "\t" in ln else (";" if ";" in ln else "\t")
+        f = [x.strip() for x in ln.split(sep)]
+        key = f[0].rstrip(":").lower()
+        val = next((x for x in f[1:] if x), "")
         if key == "binset name":
-            binset = f[1] if len(f) > 1 else ""
-        elif key == "panel name":
-            panel = f[1]
+            binset = val
+        elif key in ("panel name", "panel"):
+            panel = val
             out.setdefault(panel, {})
-        elif key == "marker name":
-            marker = f[1]
+        elif key in ("marker name", "marker"):
+            marker = val
             if panel is None:
                 panel = ""
                 out.setdefault(panel, {})
             out[panel].setdefault(marker, [])
-        elif key in ("version", "chemistry kit"):
+        elif key in ("version", "chemistry kit", "kit type"):
             continue
-        elif marker is not None and len(f) >= 2 and _num(f[1]) is not None:
-            left = _num(f[2]) if len(f) > 2 and _num(f[2]) is not None else 0.5
-            right = _num(f[3]) if len(f) > 3 and _num(f[3]) is not None else 0.5
+        elif marker is not None and len(f) >= 2 and _bin_num(f[1]) is not None:
+            sz = float(_bin_num(f[1]))  # type: ignore[arg-type]
+            l_v = _bin_num(f[2]) if len(f) > 2 else None
+            r_v = _bin_num(f[3]) if len(f) > 3 else None
+            left = float(l_v) if l_v is not None else 0.5
+            right = float(r_v) if r_v is not None else 0.5
             virtual = any(x.lower() == "virtual" for x in f[4:])
-            out[panel][marker].append(Bin(f[0], float(f[1]), left, right, virtual))
+            out[panel][marker].append(Bin(f[0], sz, left, right, virtual))
     out["__binset__"] = binset  # type: ignore[assignment]
     return out
 
 
-def attach_bins(panels: List[Panel], bins: dict) -> None:
+def attach_bins(panels: List[Panel], bins: dict) -> int:
+    """Attach parsed bins to matching panels/markers and return total number of bins attached."""
     binset = bins.get("__binset__", "")
-    for p in panels:
-        pb = bins.get(p.name, {})
-        if pb:
-            p.binset = binset
+    panel_buckets: Dict[str, Dict[str, List[Bin]]] = {
+        k: v for k, v in bins.items() if k != "__binset__" and isinstance(v, dict)
+    }
+    norm_key_of: Dict[str, str] = {k.strip().lower(): k for k in panel_buckets if k.strip()}
+    unnamed_bucket = panel_buckets.get("", {})
+
+    def _copy_sorted(blist: List[Bin]) -> List[Bin]:
+        return sorted(
+            (Bin(b.name, b.size, b.left, b.right, b.virtual) for b in blist),
+            key=lambda b: b.size,
+        )
+
+    total_attached = 0
+    matched_panels: set = set()
+    used_bucket_keys: set = set()
+
+    # Pass 1: exact / case-insensitive panel name match (or unnamed "" bucket)
+    for idx, p in enumerate(panels):
+        bkey: Optional[str] = None
+        if p.name in panel_buckets:
+            bkey = p.name
+        elif p.name.strip().lower() in norm_key_of:
+            bkey = norm_key_of[p.name.strip().lower()]
+        pb = panel_buckets.get(bkey) if bkey is not None else (unnamed_bucket or None)
+        if pb is None:
+            continue
+        norm_pb = {mk.strip().lower(): bl for mk, bl in pb.items()}
+        matched_any = False
         for m in p.markers:
-            if m.name in pb:
-                m.bins = sorted(pb[m.name], key=lambda b: b.size)
+            blist = pb.get(m.name)
+            if blist is None:
+                blist = norm_pb.get(m.name.strip().lower())
+            if blist:
+                m.bins = _copy_sorted(blist)
+                total_attached += len(m.bins)
+                matched_any = True
+        if matched_any:
+            matched_panels.add(idx)
+            if bkey is not None:
+                used_bucket_keys.add(bkey)
+            if binset:
+                p.binset = binset
+
+    # Pass 2: fallback ONLY for bins buckets not claimed by any named panel (e.g. user renamed the panel)
+    unclaimed_markers: Dict[str, List[Bin]] = {}
+    for k, pb_map in panel_buckets.items():
+        if k in used_bucket_keys or k == "":
+            continue
+        for mk_name, blist in pb_map.items():
+            mk_l = mk_name.strip().lower()
+            if blist and mk_l not in unclaimed_markers:
+                unclaimed_markers[mk_l] = blist
+
+    if unclaimed_markers:
+        for idx, p in enumerate(panels):
+            if idx in matched_panels:
+                continue
+            matched_any = False
+            for m in p.markers:
+                blist = unclaimed_markers.get(m.name.strip().lower())
+                if blist:
+                    m.bins = _copy_sorted(blist)
+                    total_attached += len(m.bins)
+                    matched_any = True
+            if matched_any and binset:
+                p.binset = binset
+
+    return total_attached
 
 
 # ------------------------------------------------------------------ writing

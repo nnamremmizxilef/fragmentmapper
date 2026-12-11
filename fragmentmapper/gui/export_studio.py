@@ -198,7 +198,7 @@ class ExportStudioDialog(QDialog):
 
         # Left pane: unified Sample Scope bar + configuration tabs
         left_wrap = QWidget()
-        left_wrap.setMinimumWidth(340)
+        left_wrap.setMinimumWidth(374)
         left_wrap.setMaximumWidth(620)
         ll = QVBoxLayout(left_wrap)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -252,7 +252,7 @@ class ExportStudioDialog(QDialog):
 
         self.btn_zoom_out = QToolButton()
         self.btn_zoom_out.setText("−")
-        self.btn_zoom_out.setFixedSize(28, 26)
+        self.btn_zoom_out.setFixedSize(36, 26)
         self.btn_zoom_out.setToolTip("Zoom preview pages out")
         self.btn_zoom_out.clicked.connect(lambda: self._set_preview_zoom(self._preview_zoom - 0.15))
         self.lbl_zoom = QLabel("100%")
@@ -260,7 +260,7 @@ class ExportStudioDialog(QDialog):
         self.lbl_zoom.setAlignment(Qt.AlignCenter)
         self.btn_zoom_in = QToolButton()
         self.btn_zoom_in.setText("+")
-        self.btn_zoom_in.setFixedSize(28, 26)
+        self.btn_zoom_in.setFixedSize(36, 26)
         self.btn_zoom_in.setToolTip("Zoom preview pages in")
         self.btn_zoom_in.clicked.connect(lambda: self._set_preview_zoom(self._preview_zoom + 0.15))
         self.btn_zoom_fit = QPushButton("Reset Zoom")
@@ -503,8 +503,8 @@ class ExportStudioDialog(QDialog):
     def _build_plots_tab(self, initial_marker, initial_x_range, initial_dyes, initial_panes):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(8, 10, 8, 10)
+        lay.setSpacing(8)
 
         g_lay = QGroupBox("Page Layout && Region")
         fl = QFormLayout(g_lay)
@@ -708,8 +708,8 @@ class ExportStudioDialog(QDialog):
     def _build_table_files_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(8, 10, 8, 10)
+        lay.setSpacing(8)
 
         g_ren = QGroupBox("Samples && Export Labels")
         rl = QVBoxLayout(g_ren)
@@ -723,7 +723,7 @@ class ExportStudioDialog(QDialog):
         ):
             b = QPushButton(txt)
             b.setToolTip(tip)
-            b.setStyleSheet("padding: 3px 8px; font-size: 11px;")
+            b.setStyleSheet("padding: 3px 10px; font-size: 11px;")
             b.clicked.connect(fn)
             btn_row.addWidget(b)
         rl.addLayout(btn_row)
@@ -863,8 +863,8 @@ class ExportStudioDialog(QDialog):
     def _build_report_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(8, 10, 8, 10)
+        lay.setSpacing(8)
 
         g_meta = QGroupBox("Analysis Report Metadata && Operator")
         mf = QFormLayout(g_meta)

@@ -424,9 +424,11 @@ class CachedSampleData:
             xb = np.asarray(ana.sizes[ok], dtype=np.float64)
             order = np.argsort(xb)
             self.x_bp = xb[order]
+            self.scans_bp = np.flatnonzero(ok)[order]
             self.y_bp = [np.asarray(ana.signal[d][ok], dtype=np.float64)[order] for d in range(ana.signal.shape[0])]
         else:
             self.x_bp = np.zeros(0, dtype=np.float64)
+            self.scans_bp = np.zeros(0, dtype=np.int64)
             self.y_bp = [np.zeros(0, dtype=np.float64) for _ in range(ana.signal.shape[0])]
 
 
@@ -498,6 +500,7 @@ class PlotWindow(QMainWindow):
         self.undo = undo
         self.page = 0
         self.cache: "OrderedDict[int, CachedSampleData]" = OrderedDict()
+        self._uniform_y_cache: Dict[tuple, float] = {}
         self.panes: List[Pane] = []
         self.selected = None
         first_checked = next((r["sample_id"] for r in self.all_rows if r["sample_id"] in self.checked_sids), None)
@@ -717,7 +720,9 @@ class PlotWindow(QMainWindow):
 
         self.uniform_y_chk = QCheckBox("Unif Y")
         self.uniform_y_chk.setChecked(False)
-        self.uniform_y_chk.setToolTip("Uniform Y: lock identical Y-axis (RFU) scale across all panes on the current page")
+        self.uniform_y_chk.setToolTip(
+            "Uniform Y: lock identical Y-axis (RFU) scale across all active samples and pages"
+        )
         self.uniform_y_chk.toggled.connect(lambda _: self.auto_fit_y())
         tb2.addWidget(self.uniform_y_chk)
 
@@ -1012,6 +1017,7 @@ class PlotWindow(QMainWindow):
         for sid in list(self.cache.keys()):
             if int(sid) not in valid:
                 self.cache.pop(sid, None)
+        self._uniform_y_cache.clear()
         self._populate_sample_list()
         if self.all_rows:
             self.show_page(0, preserve_x=True)
@@ -1839,10 +1845,56 @@ class PlotWindow(QMainWindow):
         if self.peak_table_btn.isChecked() and self.peak_in_view_chk.isChecked():
             self._pt_timer.start()
 
+    def _global_uniform_ymax(self, x0: float, x1: float, vis_dyes: List[int]) -> float:
+        """Compute maximum RFU within [x0, x1] across ALL active samples (all pages) for Uniform Y."""
+        active = self.rows
+        if not active or not vis_dyes:
+            return 200.0
+        key = (
+            round(float(x0), 2),
+            round(float(x1), 2),
+            tuple(vis_dyes),
+            tuple(int(r["sample_id"]) for r in active),
+        )
+        cached_val = self._uniform_y_cache.get(key)
+        if cached_val is not None:
+            return cached_val
+
+        ymax = 0.0
+        use_lru = len(active) <= 300
+        for r in active:
+            sid = r["sample_id"]
+            cd = self.cache.get(sid)
+            if cd is None:
+                if use_lru:
+                    cd = self.cached_analysis(r)
+                else:
+                    ana = self.an.analyse(self.pid, r, reuse_sizing=True, persist=False)
+                    cd = CachedSampleData(ana) if ana is not None else None
+            if cd is None:
+                continue
+            bp_c = cd.ana.sizing.ok
+            xc = cd.x_bp if bp_c else cd.x_scan
+            ysc = cd.y_bp if bp_c else cd.y_scan
+            if len(xc) == 0:
+                continue
+            i0 = int(np.searchsorted(xc, x0, side="left"))
+            i1 = int(np.searchsorted(xc, x1, side="right"))
+            if i1 > i0:
+                for d in vis_dyes:
+                    if d < len(ysc):
+                        ymax = max(ymax, float(np.max(ysc[d][i0:i1])))
+        if ymax <= 0.0:
+            ymax = 200.0
+        if len(self._uniform_y_cache) > 64:
+            self._uniform_y_cache.clear()
+        self._uniform_y_cache[key] = ymax
+        return ymax
+
     def auto_fit_y(self):
         """One-shot auto-fit of Y-axis (RFU) on all visible panes with label & marker-bar headroom.
 
-        When 'Uniform Y' is checked, all panes share the maximum RFU scale across the page.
+        When 'Uniform Y' is checked, all panes across all active samples/pages share one global RFU scale.
         """
         if self._fitting_y or not self.panes:
             return
@@ -1885,8 +1937,42 @@ class PlotWindow(QMainWindow):
                     ymax = 200.0
                 pane_stats.append((pane, ymax, headroom))
             if self.uniform_y_chk.isChecked() and pane_stats:
-                u_ymax = max(y for _, y, _ in pane_stats)
-                u_head = max(h for _, _, h in pane_stats)
+                (x0_g, x1_g), _ = pane_stats[0][0].plot.vb.viewRange()
+                vis_all = self.visible_dyes() or [0]
+                g_ymax = self._global_uniform_ymax(x0_g, x1_g, vis_all)
+                u_ymax = max(g_ymax, max(y for _, y, _ in pane_stats))
+                # Keep headroom identical across full pages and partial last pages
+                u_head = base_head + 0.08 * min(max(len(vis_all) - 1, 0), 4)
+                max_mrows = 0
+                if self.split_dyes_chk.isChecked():
+                    max_mrows = 1 if any(p.marker_texts for p, _, _ in pane_stats) else 0
+                else:
+                    seen_pnames = set()
+                    for r_act in self.rows:
+                        pname = r_act.get("panel") or ""
+                        if not pname or pname in seen_pnames:
+                            continue
+                        seen_pnames.add(pname)
+                        pl = self.an._panels.get(pname)
+                        if pl:
+                            dyes_here = {m.dye_index for m in pl.markers if m.dye_index in vis_all}
+                            max_mrows = max(max_mrows, len(dyes_here))
+                if max_mrows > 0:
+                    if self.overlay_samples_chk.isChecked() and len(self.rows) > 1:
+                        n_slots = len(vis_all) if self.split_dyes_chk.isChecked() else 1
+                    elif self.split_dyes_chk.isChecked():
+                        n_slots = min(len(self.rows), self.per_page()) * len(vis_all)
+                    else:
+                        n_slots = min(len(self.rows), self.per_page())
+                    glw_h = float(self.glw.height())
+                    est_h = max(41.0, (glw_h / max(1, n_slots)) - 52.0) if glw_h > 100.0 else 120.0
+                    row_frac = max(0.048, min(0.105, 13.5 / est_h)) * 1.12
+                    bars_frac = min(0.46, max_mrows * row_frac)
+                    lbl_px = {0: 32.0, 1: 42.0, 2: 52.0, 3: 6.0}.get(lbl_mode, 32.0)
+                    lbl_pad = min(0.28, lbl_px / est_h)
+                    usable = max(0.28, 1.0 - bars_frac - lbl_pad)
+                    u_head = max(u_head, 1.0 / usable)
+                u_head = max(u_head, max(h for _, _, h in pane_stats))
                 for pane, _, _ in pane_stats:
                     pane.plot.vb.setYRange(-0.04 * u_ymax, u_head * u_ymax, padding=0)
                     self._place_marker_names(pane)
@@ -2807,10 +2893,18 @@ class PlotWindow(QMainWindow):
         self.status.showMessage(f"Updated bin {b.name}: {b.size:.2f} ± {b.left:.2f} bp", 6000)
         self._push_panel_edit(old_json, p, mname, f"resize bin '{b.name}'")
 
+    def _default_bin_half_width(self) -> float:
+        try:
+            v = float(self.ar.setting("default_bin_half_width", 0.50))
+        except (TypeError, ValueError):
+            v = 0.50
+        return round(max(0.05, min(5.00, v)), 2)
+
     def add_bin_dialog(self, pane: Pane, marker: Marker, init_size: float):
         p = self.panel(pane)
         if not p:
             return
+        def_hw = self._default_bin_half_width()
         dlg = QDialog(self)
         dlg.setWindowTitle(f"Add Allele Bin — {marker.name}")
         fl = QFormLayout(dlg)
@@ -2821,12 +2915,14 @@ class PlotWindow(QMainWindow):
         s_size.setValue(round(init_size, 2))
         s_left = QDoubleSpinBox()
         s_left.setRange(0.05, 10.0)
+        s_left.setSingleStep(0.05)
         s_left.setDecimals(2)
-        s_left.setValue(0.50)
+        s_left.setValue(def_hw)
         s_right = QDoubleSpinBox()
         s_right.setRange(0.05, 10.0)
+        s_right.setSingleStep(0.05)
         s_right.setDecimals(2)
-        s_right.setValue(0.50)
+        s_right.setValue(def_hw)
         c_virt = QCheckBox("Virtual bin")
         fl.addRow("Allele Name:", e_name)
         fl.addRow("Center Size (bp):", s_size)
@@ -2901,8 +2997,8 @@ class PlotWindow(QMainWindow):
         target = next((x for x in m_live.bins if x.name == b.name and abs(x.size - b.size) < 1e-4), None) if m_live else None
         if target:
             old_json = p_live.to_json()
-            target.left = round(max(0.10, target.left + delta), 2)
-            target.right = round(max(0.10, target.right + delta), 2)
+            target.left = round(max(0.05, target.left + delta), 2)
+            target.right = round(max(0.05, target.right + delta), 2)
             act = "widen" if delta > 0 else "narrow"
             self._push_panel_edit(old_json, p_live, m_live.name, f"{act} bin '{target.name}'")
 
@@ -3313,6 +3409,261 @@ class PlotWindow(QMainWindow):
             )
         self.status.showMessage(msg)
 
+    @staticmethod
+    def _estimate_local_peak_area(sig: np.ndarray, scan: int) -> float:
+        n = len(sig)
+        if n == 0 or not (0 <= scan < n):
+            return 0.0
+        h = float(sig[scan])
+        if h <= 0.0:
+            return 0.0
+        lo = scan
+        while lo > 0 and scan - lo < 12 and sig[lo - 1] > 0.1 * h and sig[lo - 1] <= sig[lo] + 1e-6:
+            lo -= 1
+        hi = scan
+        while hi + 1 < n and hi - scan < 12 and sig[hi + 1] > 0.1 * h and sig[hi + 1] <= sig[hi] + 1e-6:
+            hi += 1
+        return float(np.sum(np.maximum(sig[lo : hi + 1], 0.0)))
+
+    def _nearest_trace_peak(
+        self,
+        pane: Pane,
+        vx: float,
+        vy: float,
+        tol_px: float = 14.0,
+        preferred_dye: Optional[int] = None,
+    ) -> Optional[dict]:
+        """Find nearest peak to (vx, vy), including smaller sub-threshold trace peaks not in ana.peaks."""
+        ana = pane.ana
+        cd = pane.cached
+        if ana is None or cd is None or pane.plot is None:
+            return None
+        bp = ana.sizing.ok
+        vb = pane.plot.vb
+        px_per_x = self._px_per_x(pane)
+        _, (y0, y1) = vb.viewRange()
+        px_per_y = max(1.0, float(vb.sceneBoundingRect().height())) / max(float(y1 - y0), 1e-9)
+        dx_tol = tol_px / px_per_x
+        vis = self.pane_Visible_dyes(pane)
+
+        best_score = float("inf")
+        best_peak: Optional[dict] = None
+        detected_scans: Dict[int, set] = {}
+
+        # 1) Check detected peaks first
+        for d in vis:
+            if d >= len(ana.peaks):
+                continue
+            px = ana.peak_sizes[d] if bp else ana.peaks[d].scan.astype(float)
+            if len(px) == 0:
+                continue
+            pos = int(np.searchsorted(px, vx))
+            i_lo = max(0, pos - 3)
+            i_hi = min(len(px), pos + 4)
+            pt = ana.peaks[d]
+            for j in range(i_lo, i_hi):
+                if not np.isfinite(px[j]):
+                    continue
+                dx_px = abs(float(px[j]) - vx) * px_per_x
+                if dx_px > tol_px:
+                    continue
+                h = float(pt.height[j])
+                dy_px = min(abs(h - vy) * px_per_y, 70.0)
+                score = dx_px + 0.25 * dy_px - (3.0 if d == preferred_dye else 0.0)
+                detected_scans.setdefault(d, set()).add(int(pt.scan[j]))
+                if score < best_score:
+                    best_score = score
+                    best_peak = {
+                        "dye": d,
+                        "raw_size": float(px[j]),
+                        "height": h,
+                        "area": float(pt.area[j]),
+                        "scan": int(pt.scan[j]),
+                        "detected": True,
+                        "peak_idx": j,
+                    }
+
+        # 2) Also check local maxima directly on the baseline-subtracted trace (sub-threshold / shoulder peaks)
+        xc = cd.x_bp if bp else cd.x_scan
+        scans_arr = cd.scans_bp if bp else None
+        if len(xc) >= 3:
+            i0 = max(1, int(np.searchsorted(xc, vx - dx_tol, side="left")))
+            i1 = min(len(xc) - 1, int(np.searchsorted(xc, vx + dx_tol, side="right")))
+            if i1 > i0:
+                for d in vis:
+                    if d >= ana.signal.shape[0]:
+                        continue
+                    y_arr = cd.y_bp[d] if bp else cd.y_scan[d]
+                    win_y = y_arr[i0:i1]
+                    if len(win_y) == 0:
+                        continue
+                    prev_y = y_arr[i0 - 1 : i1 - 1]
+                    next_y = y_arr[i0 + 1 : i1 + 1]
+                    is_max = (win_y >= prev_y) & (win_y >= next_y) & (win_y >= 5.0)
+                    idxs = np.flatnonzero(is_max)
+                    found_local = False
+                    for rel_k in idxs:
+                        k = i0 + int(rel_k)
+                        scan_i = int(scans_arr[k]) if scans_arr is not None else int(k)
+                        if any(abs(scan_i - ds) <= 2 for ds in detected_scans.get(d, ())):
+                            continue
+                        found_local = True
+                        x_val = float(xc[k])
+                        h = float(y_arr[k])
+                        dx_px = abs(x_val - vx) * px_per_x
+                        dy_px = min(abs(h - vy) * px_per_y, 70.0)
+                        score = dx_px + 0.25 * dy_px - (3.0 if d == preferred_dye else 0.0) + 1.5
+                        if score < best_score:
+                            best_score = score
+                            best_peak = {
+                                "dye": d,
+                                "raw_size": x_val,
+                                "height": h,
+                                "area": self._estimate_local_peak_area(ana.signal[d], scan_i),
+                                "scan": scan_i,
+                                "detected": False,
+                                "peak_idx": None,
+                            }
+                    # Shoulder fallback when no detected peak and no strict local max was hit
+                    if not found_local and best_peak is None:
+                        narrow_tol = min(tol_px * 0.65, 8.0) / px_per_x
+                        n0 = int(np.searchsorted(xc, vx - narrow_tol, side="left"))
+                        n1 = int(np.searchsorted(xc, vx + narrow_tol, side="right"))
+                        if n1 > n0:
+                            rel_top = int(np.argmax(y_arr[n0:n1]))
+                            k = n0 + rel_top
+                            h = float(y_arr[k])
+                            if h >= 5.0:
+                                scan_i = int(scans_arr[k]) if scans_arr is not None else int(k)
+                                x_val = float(xc[k])
+                                dx_px = abs(x_val - vx) * px_per_x
+                                dy_px = min(abs(h - vy) * px_per_y, 70.0)
+                                score = dx_px + 0.25 * dy_px - (3.0 if d == preferred_dye else 0.0) + 4.0
+                                if score < best_score:
+                                    best_score = score
+                                    best_peak = {
+                                        "dye": d,
+                                        "raw_size": x_val,
+                                        "height": h,
+                                        "area": self._estimate_local_peak_area(ana.signal[d], scan_i),
+                                        "scan": scan_i,
+                                        "detected": False,
+                                        "peak_idx": None,
+                                    }
+        return best_peak
+
+    def _candidate_peaks_in_marker(
+        self,
+        pane: Pane,
+        mk: Marker,
+        exclude_sizes: Tuple[float, ...] = (),
+        max_items: int = 12,
+    ) -> List[dict]:
+        """Return uncalled detected and sub-threshold local-max peaks inside a marker window, tallest first."""
+        ana = pane.ana
+        cd = pane.cached
+        if ana is None or cd is None:
+            return []
+        d = mk.dye_index
+        if d < 0 or d >= ana.signal.shape[0]:
+            return []
+        bp = ana.sizing.ok
+        a_off, b_off = self._marker_offset(mk.name)
+        raw_lo = self._inv_offset_bp(mk.min_bp, (a_off, b_off))
+        raw_hi = self._inv_offset_bp(mk.max_bp, (a_off, b_off))
+        if raw_lo > raw_hi:
+            raw_lo, raw_hi = raw_hi, raw_lo
+
+        raw_cands: List[dict] = []
+        # 1) Detected peaks in marker window
+        if d < len(ana.peaks):
+            pt = ana.peaks[d]
+            px = ana.peak_sizes[d] if bp else pt.scan.astype(float)
+            for j in range(len(px)):
+                if not np.isfinite(px[j]):
+                    continue
+                eff_sz = a_off + b_off * float(px[j])
+                if mk.min_bp <= eff_sz <= mk.max_bp:
+                    raw_cands.append(
+                        {
+                            "dye": d,
+                            "raw_size": float(px[j]),
+                            "eff_size": eff_sz,
+                            "height": float(pt.height[j]),
+                            "area": float(pt.area[j]),
+                            "scan": int(pt.scan[j]),
+                            "detected": True,
+                            "peak_idx": j,
+                        }
+                    )
+
+        # 2) Sub-threshold local maxima on the trace inside the marker window
+        xc = cd.x_bp if bp else cd.x_scan
+        scans_arr = cd.scans_bp if bp else None
+        if len(xc) >= 3:
+            i0 = max(1, int(np.searchsorted(xc, raw_lo, side="left")))
+            i1 = min(len(xc) - 1, int(np.searchsorted(xc, raw_hi, side="right")))
+            if i1 > i0:
+                y_arr = cd.y_bp[d] if bp else cd.y_scan[d]
+                win_y = y_arr[i0:i1]
+                local_max = float(np.max(win_y)) if len(win_y) else 0.0
+                min_sub_rfu = max(5.0, min(20.0, 0.015 * local_max))
+                is_max = (win_y >= y_arr[i0 - 1 : i1 - 1]) & (win_y >= y_arr[i0 + 1 : i1 + 1]) & (win_y >= min_sub_rfu)
+                for rel_k in np.flatnonzero(is_max):
+                    k = i0 + int(rel_k)
+                    x_val = float(xc[k])
+                    eff_sz = a_off + b_off * x_val
+                    if not (mk.min_bp <= eff_sz <= mk.max_bp):
+                        continue
+                    scan_i = int(scans_arr[k]) if scans_arr is not None else int(k)
+                    raw_cands.append(
+                        {
+                            "dye": d,
+                            "raw_size": x_val,
+                            "eff_size": eff_sz,
+                            "height": float(y_arr[k]),
+                            "area": self._estimate_local_peak_area(ana.signal[d], scan_i),
+                            "scan": scan_i,
+                            "detected": False,
+                            "peak_idx": None,
+                        }
+                    )
+
+        # Sort tallest first (preferring detected peaks on near-ties), deduplicate close peaks & exclude called sizes
+        raw_cands.sort(key=lambda c: (c["height"], 1 if c["detected"] else 0), reverse=True)
+        out: List[dict] = []
+        for c in raw_cands:
+            if any(abs(c["eff_size"] - ex) < 0.15 for ex in exclude_sizes):
+                continue
+            if any(abs(c["scan"] - prev["scan"]) <= 3 or abs(c["eff_size"] - prev["eff_size"]) < 0.25 for prev in out):
+                continue
+            b = mk.bin_for(c["eff_size"])
+            c["bin_name"] = b.name if b else None
+            out.append(c)
+            if len(out) >= max_items:
+                break
+        return out
+
+    @staticmethod
+    def _format_candidate_peak_label(cand: dict) -> str:
+        bin_txt = f"Bin {cand['bin_name']}" if cand.get("bin_name") else "off-bin ?"
+        sub_txt = ", sub-threshold" if not cand.get("detected", True) else ""
+        return f"{cand['eff_size']:.2f} bp · {cand['height']:.0f} RFU  [{bin_txt}{sub_txt}]"
+
+    def _marker_for_peak(self, pn: Pane, d: int, raw_size: float) -> Optional[Tuple[Marker, float]]:
+        p = self.panel(pn)
+        if p is None:
+            return None
+        offsets = self.ar.project_marker_offsets(self.pid)
+        for m in p.markers:
+            if m.dye_index != d:
+                continue
+            a_off, b_off = offsets.get(m.name, (0.0, 1.0))
+            eff_sz = a_off + b_off * float(raw_size)
+            if m.min_bp <= eff_sz <= m.max_bp:
+                return m, eff_sz
+        return None
+
     def _clicked(self, ev):
         pn = self._pane_at(ev.scenePos())
         if pn is None or pn.ana is None:
@@ -3325,24 +3676,40 @@ class PlotWindow(QMainWindow):
             self.selected = (pn, lab[0], lab[1]) if lab else None
             for p in {id(x[0]): x[0] for x in (old, self.selected) if x}.values():
                 self.draw_labels(p)
-            if ev.double() and lab is None:
-                hit = self._nearest_peak(pn, v.x(), v.y())
+            if ev.double() and lab is None and not pn.is_overlay:
+                mk_d = self._marker_at(pn, v.x())
+                hit = self._nearest_trace_peak(
+                    pn, float(v.x()), float(v.y()), preferred_dye=(mk_d.dye_index if mk_d else None)
+                )
                 if hit:
-                    self.add_allele(pn, *hit)
+                    self.add_manual_peak_allele(pn, hit)
         elif ev.button() == Qt.RightButton:
             ev.accept()
             self._context_menu(pn, v, lab, ev.screenPos())
 
-    def _context_menu(self, pn: Pane, v, lab, screen_pos):
+    def _build_context_menu(self, pn: Pane, v, lab) -> QMenu:
         menu = QMenu(self)
         p = self.panel(pn)
         vx = float(v.x())
+        vy = float(v.y())
 
-        if lab:
+        mk = self._marker_at(pn, vx)
+        peak_hit = (
+            self._nearest_trace_peak(pn, vx, vy, preferred_dye=(mk.dye_index if mk else None))
+            if not pn.is_overlay
+            else None
+        )
+        mk_hit_pair = (
+            self._marker_for_peak(pn, peak_hit["dye"], peak_hit["raw_size"]) if peak_hit is not None else None
+        )
+        if mk_hit_pair is not None:
+            mk = mk_hit_pair[0]
+
+        if lab and not pn.is_overlay:
             mname, k = lab
             c = pn.calls[mname]
             a = c.alleles[k]
-            menu.addSection(f"{mname}: Allele {a.allele} ({a.size:.2f} bp)")
+            menu.addSection(f"{mname}: Allele {a.allele} ({a.size:.2f} bp · {a.height:.0f} RFU)")
             menu.addAction("Delete Allele Call", lambda: self.delete_allele(pn, mname, k))
             sub = menu.addMenu("Rename Allele")
             m = p.marker(mname) if p else None
@@ -3352,19 +3719,98 @@ class PlotWindow(QMainWindow):
                 sub.addSeparator()
             sub.addAction("Custom...", lambda: self.rename_allele(pn, mname, k, None))
 
-        hit = self._nearest_peak(pn, vx, v.y())
-        peak_bp = float(pn.ana.peak_sizes[hit[0]][hit[1]]) if hit else None
-        if hit and not lab:
-            d, j = hit
-            menu.addSection(f"Peak {DYE_COLOURS[d]} · {peak_bp:.2f} bp · {pn.ana.peaks[d].height[j]:.0f} RFU")
-            menu.addAction("Add Allele Call", lambda: self.add_allele(pn, d, j))
+            if m:
+                cands = self._candidate_peaks_in_marker(pn, m, exclude_sizes=tuple(x.size for x in c.alleles))
+                rep_sub = menu.addMenu("Replace with Another Peak")
+                add_sub = menu.addMenu("Add Another Peak as Allele")
+                if cands:
+                    for cand in cands:
+                        lbl = self._format_candidate_peak_label(cand)
+                        rep_sub.addAction(
+                            lbl,
+                            lambda _=False, _c=cand, _m=m, _k=k: self.add_manual_peak_allele(
+                                pn, _c, marker=_m, replace_idx=_k
+                            ),
+                        )
+                        add_sub.addAction(
+                            lbl,
+                            lambda _=False, _c=cand, _m=m: self.add_manual_peak_allele(pn, _c, marker=_m),
+                        )
+                else:
+                    a_none1 = rep_sub.addAction("No other peaks in marker window")
+                    a_none1.setEnabled(False)
+                    a_none2 = add_sub.addAction("No other peaks in marker window")
+                    a_none2.setEnabled(False)
 
-        mk = self._marker_at(pn, vx)
+        peak_bp = float(peak_hit["raw_size"]) if peak_hit is not None else None
+        if peak_hit is not None and not pn.is_overlay:
+            d = int(peak_hit["dye"])
+            sub_tag = " · sub-threshold" if not peak_hit["detected"] else ""
+            if mk_hit_pair is not None:
+                mk_h, eff_h = mk_hit_pair
+                cur_c = pn.calls.get(mk_h.name)
+                already_called = cur_c is not None and any(abs(al.size - eff_h) < 0.15 for al in cur_c.alleles)
+                if not already_called:
+                    b_hit = mk_h.bin_for(eff_h)
+                    bin_lbl = f"Bin {b_hit.name}" if b_hit else "off-bin ?"
+                    menu.addSection(
+                        f"Peak {DYE_COLOURS[d]} · {eff_h:.2f} bp · {peak_hit['height']:.0f} RFU{sub_tag}"
+                    )
+                    menu.addAction(
+                        f"+ Add Peak as Allele ({bin_lbl})",
+                        lambda _=False, _pk=peak_hit, _m=mk_h: self.add_manual_peak_allele(pn, _pk, marker=_m),
+                    )
+                    if cur_c and cur_c.alleles:
+                        if lab and lab[0] == mk_h.name and 0 <= lab[1] < len(cur_c.alleles):
+                            al_t = cur_c.alleles[lab[1]]
+                            menu.addAction(
+                                f"⇄ Replace Allele {al_t.allele} ({al_t.size:.2f} bp) with This Peak",
+                                lambda _=False, _pk=peak_hit, _m=mk_h, _k=lab[1]: self.add_manual_peak_allele(
+                                    pn, _pk, marker=_m, replace_idx=_k
+                                ),
+                            )
+                        elif len(cur_c.alleles) == 1:
+                            al_t = cur_c.alleles[0]
+                            menu.addAction(
+                                f"⇄ Replace {mk_h.name} Call ({al_t.allele}) with This Peak",
+                                lambda _=False, _pk=peak_hit, _m=mk_h: self.add_manual_peak_allele(
+                                    pn, _pk, marker=_m, replace_idx=0
+                                ),
+                            )
+                        else:
+                            rep_here = menu.addMenu(f"⇄ Replace {mk_h.name} Call with This Peak")
+                            for idx_a, al_t in enumerate(cur_c.alleles):
+                                rep_here.addAction(
+                                    f"Replace {al_t.allele} ({al_t.size:.2f} bp)",
+                                    lambda _=False, _pk=peak_hit, _m=mk_h, _k=idx_a: self.add_manual_peak_allele(
+                                        pn, _pk, marker=_m, replace_idx=_k
+                                    ),
+                                )
+            elif not lab and peak_hit["detected"]:
+                menu.addSection(
+                    f"Peak {DYE_COLOURS[d]} · {peak_bp:.2f} bp · {peak_hit['height']:.0f} RFU"
+                )
+                menu.addAction(
+                    "Add Allele Call",
+                    lambda _=False, _pk=peak_hit: self.add_manual_peak_allele(pn, _pk),
+                )
+
         if mk:
             a_off, b_off = self._marker_offset(mk.name)
             eff_vx = a_off + b_off * vx
             eff_peak_bp = (a_off + b_off * peak_bp) if peak_bp is not None else None
             menu.addSection(f"Marker {mk.name} ({mk.min_bp:.1f}–{mk.max_bp:.1f} bp)")
+            if not pn.is_overlay and not (lab and lab[0] == mk.name):
+                cur_c_mk = pn.calls.get(mk.name)
+                ex_sz = tuple(x.size for x in cur_c_mk.alleles) if cur_c_mk else ()
+                mk_cands = self._candidate_peaks_in_marker(pn, mk, exclude_sizes=ex_sz)
+                if mk_cands:
+                    pick_sub = menu.addMenu(f"Pick Peak as Allele ({mk.name})")
+                    for cand in mk_cands:
+                        pick_sub.addAction(
+                            self._format_candidate_peak_label(cand),
+                            lambda _=False, _c=cand, _m=mk: self.add_manual_peak_allele(pn, _c, marker=_m),
+                        )
             snap_bp = eff_peak_bp if (eff_peak_bp is not None and mk.min_bp <= eff_peak_bp <= mk.max_bp) else eff_vx
             menu.addAction(f"Add Bin Here ({snap_bp:.2f} bp)...", lambda: self.add_bin_dialog(pn, mk, snap_bp))
 
@@ -3372,8 +3818,8 @@ class PlotWindow(QMainWindow):
             if hit_bin:
                 b_sub = menu.addMenu(f"Bin '{hit_bin.name}' ({hit_bin.size:.2f} ± {hit_bin.left:.2f} bp)")
                 b_sub.addAction("Edit Bin (Name, Size && Width)...", lambda: self.edit_bin_dialog(pn, mk, hit_bin))
-                b_sub.addAction("Widen Bin (+0.20 bp)", lambda: self.adjust_bin_width(pn, mk, hit_bin, 0.20))
-                b_sub.addAction("Narrow Bin (-0.20 bp)", lambda: self.adjust_bin_width(pn, mk, hit_bin, -0.20))
+                b_sub.addAction("Widen Bin (+0.10 bp)", lambda: self.adjust_bin_width(pn, mk, hit_bin, 0.10))
+                b_sub.addAction("Narrow Bin (-0.10 bp)", lambda: self.adjust_bin_width(pn, mk, hit_bin, -0.10))
                 b_sub.addSeparator()
                 b_sub.addAction(f"Delete Bin '{hit_bin.name}'", lambda: self.delete_bin(pn, mk, hit_bin))
 
@@ -3431,6 +3877,10 @@ class PlotWindow(QMainWindow):
         menu.addAction("Sample Info / Raw && EPT...", lambda: self.open_sample_inspector(pn.sid))
         menu.addAction("Open Size Match Editor...", lambda: self.openSizeMatch.emit([pn.sid]))
         menu.addAction("Export / Print Plots...", self.export_plots_dialog)
+        return menu
+
+    def _context_menu(self, pn: Pane, v, lab, screen_pos):
+        menu = self._build_context_menu(pn, v, lab)
         menu.exec(screen_pos.toPoint())
 
     def _marker_at(self, pn: Pane, x) -> Optional[Marker]:
@@ -3469,43 +3919,71 @@ class PlotWindow(QMainWindow):
         p = self.panel(pn)
         self.undo.push(EditCallCommand(self, pn.sid, p.name if p else "", old, new, text))
 
-    def add_allele(self, pn: Pane, d: int, j: int):
-        raw_size = float(pn.ana.peak_sizes[d][j])
-        p = self.panel(pn)
-        if p is None:
-            return
-        offsets = self.ar.project_marker_offsets(self.pid)
-        cands = []
-        for m in p.markers:
-            if m.dye_index != d:
-                continue
-            a_off, b_off = offsets.get(m.name, (0.0, 1.0))
-            eff_sz = a_off + b_off * raw_size
-            if m.min_bp <= eff_sz <= m.max_bp:
-                cands.append((m, eff_sz))
-        if not cands:
-            self.status.showMessage("Peak is outside all marker windows of the panel", 4000)
-            return
-        m, size = cands[0]
+    def add_manual_peak_allele(
+        self,
+        pn: Pane,
+        peak: dict,
+        *,
+        marker: Optional[Marker] = None,
+        replace_idx: Optional[int] = None,
+    ) -> bool:
+        """Add (or replace an existing allele with) any detected or sub-threshold peak on the trace."""
+        if pn.is_overlay or pn.ana is None:
+            return False
+        d = int(peak["dye"])
+        raw_size = float(peak["raw_size"])
+        if marker is not None:
+            a_off, b_off = self._marker_offset(marker.name)
+            m, size = marker, a_off + b_off * raw_size
+        else:
+            pair = self._marker_for_peak(pn, d, raw_size)
+            if pair is None:
+                self.status.showMessage("Peak is outside all marker windows of the panel", 4000)
+                return False
+            m, size = pair
         old = pn.calls.get(m.name)
         new = copy.deepcopy(self._current(pn, m.name))
-        pt = pn.ana.peaks[d]
-        if any(abs(a.size - size) < 0.05 for a in new.alleles):
-            return
         b = m.bin_for(size)
-        new.alleles.append(
-            AlleleCall(
-                b.name if b else "?",
-                size,
-                float(pt.height[j]),
-                float(pt.area[j]),
-                int(pt.scan[j]),
-                edited=True,
-            )
+        new_call = AlleleCall(
+            b.name if b else "?",
+            float(size),
+            float(peak["height"]),
+            float(peak["area"]),
+            int(peak["scan"]),
+            edited=True,
         )
+        if replace_idx is not None and 0 <= replace_idx < len(new.alleles):
+            if any(i != replace_idx and abs(a.size - size) < 0.05 for i, a in enumerate(new.alleles)):
+                return False
+            new.alleles[replace_idx] = new_call
+            self.selected = None
+            action = "replace allele with peak"
+        else:
+            if any(abs(a.size - size) < 0.05 for a in new.alleles):
+                return False
+            new.alleles.append(new_call)
+            action = "add allele"
         new.alleles.sort(key=lambda a: a.size)
         new.flags = [f for f in new.flags if f != "NC"]
-        self._push(pn, old, new, "add allele")
+        self._push(pn, old, new, action)
+        return True
+
+    def add_allele(self, pn: Pane, d: int, j: int):
+        if pn.ana is None or d >= len(pn.ana.peaks) or not (0 <= j < len(pn.ana.peaks[d].scan)):
+            return
+        pt = pn.ana.peaks[d]
+        self.add_manual_peak_allele(
+            pn,
+            {
+                "dye": d,
+                "raw_size": float(pn.ana.peak_sizes[d][j]),
+                "height": float(pt.height[j]),
+                "area": float(pt.area[j]),
+                "scan": int(pt.scan[j]),
+                "detected": True,
+                "peak_idx": j,
+            },
+        )
 
     def delete_allele(self, pn: Pane, mname: str, k: int):
         old = pn.calls.get(mname)
@@ -3579,4 +4057,5 @@ class PlotWindow(QMainWindow):
     def sizing_changed(self, sids):
         for sid in sids:
             self.cache.pop(sid, None)
+        self._uniform_y_cache.clear()
         self.show_page(self.page, preserve_x=True)

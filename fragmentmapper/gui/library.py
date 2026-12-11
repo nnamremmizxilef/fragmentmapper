@@ -5,7 +5,7 @@ import json
 import os
 from typing import Optional
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -81,6 +81,18 @@ class _DyeDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):
         model.setData(index, editor.currentText(), Qt.EditRole)
+
+
+class _CompactTableWidget(QTableWidget):
+    """QTableWidget with a modest vertical sizeHint so docked Panel Manager fits without unnecessary scrolling."""
+
+    def __init__(self, rows: int, cols: int, pref_h: int = 104, parent=None):
+        super().__init__(rows, cols, parent)
+        self._pref_h = int(pref_h)
+
+    def sizeHint(self) -> QSize:
+        sh = super().sizeHint()
+        return QSize(sh.width(), self._pref_h)
 
 
 class PanelVisualMap(QWidget):
@@ -222,15 +234,19 @@ class PanelManager(QWidget):
         self.tree.currentItemChanged.connect(self._select_panel)
         split.addWidget(self.tree)
 
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         right = QWidget()
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(10, 0, 0, 0)
+        rl.setContentsMargins(10, 0, 2, 0)
         rl.setSpacing(6)
         mk_hdr = QLabel("<b>Markers</b> <span style='color:#6E6E73;'>(double-click any cell to edit)</span>")
         mk_hdr.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         rl.addWidget(mk_hdr)
 
-        self.mt = QTableWidget(0, len(MARKER_COLS))
+        self.mt = _CompactTableWidget(0, len(MARKER_COLS), pref_h=102)
         self.mt.setMinimumHeight(80)
         self.mt.setAlternatingRowColors(True)
         self.mt.verticalHeader().setDefaultSectionSize(25)
@@ -258,7 +274,51 @@ class PanelManager(QWidget):
         self.bin_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         rl.addWidget(self.bin_label)
 
-        self.bt = QTableWidget(0, len(BIN_COLS))
+        bhw_bar = FlowLayout(h_spacing=6, v_spacing=4)
+        lbl_def_hw = QLabel("Default ±bp:")
+        lbl_def_hw.setToolTip(
+            "Default left/right allele bin half-width (±bp) used for new bins, Regular Bins, and Samples Plot"
+        )
+        bhw_bar.addWidget(lbl_def_hw)
+
+        self.default_bin_hw_spin = QDoubleSpinBox()
+        self.default_bin_hw_spin.setRange(0.05, 5.00)
+        self.default_bin_hw_spin.setSingleStep(0.05)
+        self.default_bin_hw_spin.setDecimals(2)
+        self.default_bin_hw_spin.setSuffix(" bp")
+        self.default_bin_hw_spin.setMinimumWidth(86)
+        self.default_bin_hw_spin.setValue(self.default_bin_half_width())
+        self.default_bin_hw_spin.setToolTip(
+            "Default left/right bin half-width (±bp) applied to new bins, Regular Bins, and Samples Plot 'Add Bin Here'"
+        )
+        self.default_bin_hw_spin.valueChanged.connect(self._on_default_bin_hw_changed)
+        bhw_bar.addWidget(self.default_bin_hw_spin)
+
+        self.b_apply_hw_marker = QPushButton("Apply to Marker")
+        self.b_apply_hw_marker.setToolTip(
+            "Set Left (-bp) and Right (+bp) of all bins in the selected marker to the Default ±bp value"
+        )
+        self.b_apply_hw_marker.clicked.connect(lambda _=False: self.apply_default_bin_width("marker"))
+        bhw_bar.addWidget(self.b_apply_hw_marker)
+
+        self.b_apply_hw_panel = QPushButton("Apply to Panel")
+        self.b_apply_hw_panel.setToolTip(
+            "Set Left (-bp) and Right (+bp) of all bins across every marker in this panel to the Default ±bp value"
+        )
+        self.b_apply_hw_panel.clicked.connect(lambda _=False: self.apply_default_bin_width("panel"))
+        bhw_bar.addWidget(self.b_apply_hw_panel)
+        rl.addLayout(bhw_bar)
+
+        self.bin_hw_status = QLabel("")
+        self.bin_hw_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.bin_hw_status.setVisible(False)
+        rl.addWidget(self.bin_hw_status)
+        self._bin_hw_timer = QTimer(self)
+        self._bin_hw_timer.setSingleShot(True)
+        self._bin_hw_timer.setInterval(4500)
+        self._bin_hw_timer.timeout.connect(lambda: self.bin_hw_status.setVisible(False))
+
+        self.bt = _CompactTableWidget(0, len(BIN_COLS), pref_h=112)
         self.bt.setMinimumHeight(90)
         self.bt.setAlternatingRowColors(True)
         self.bt.verticalHeader().setDefaultSectionSize(25)
@@ -286,7 +346,8 @@ class PanelManager(QWidget):
             bb.addWidget(b)
         rl.addLayout(bb)
 
-        split.addWidget(right)
+        right_scroll.setWidget(right)
+        split.addWidget(right_scroll)
         split.setStretchFactor(1, 1)
         split.setSizes([185, 560])
         lay.addWidget(split, 1)
@@ -440,20 +501,102 @@ class PanelManager(QWidget):
         m.bins.sort(key=lambda x: x.size)
         self._save()
 
+    def reload_from_archive(self):
+        """Reload panels/bins from SQLite (keeps Panel Manager synced after edits in Samples Plot)."""
+        cur_name = self.cur.name if self.cur else None
+        self.panels = self.ar.panels()
+        if hasattr(self, "default_bin_hw_spin"):
+            self.default_bin_hw_spin.blockSignals(True)
+            self.default_bin_hw_spin.setValue(self.default_bin_half_width())
+            self.default_bin_hw_spin.blockSignals(False)
+        self._fill_tree(cur_name)
+
+    @staticmethod
+    def _guess_bins_path(panels_path: str) -> str:
+        stem, ext = os.path.splitext(panels_path)
+        ext = ext or ".txt"
+        candidates = []
+        if "_Panels" in panels_path:
+            candidates.append(panels_path.replace("_Panels", "_Bins"))
+        if "_panels" in panels_path:
+            candidates.append(panels_path.replace("_panels", "_bins"))
+        candidates.append(f"{stem}_Bins{ext}")
+        candidates.append(f"{stem}_bins{ext}")
+        for cand in candidates:
+            if cand != panels_path and os.path.exists(cand):
+                return cand
+        return os.path.dirname(panels_path)
+
     def import_kit(self):
-        pf, _ = QFileDialog.getOpenFileName(self, "Import Panels File (*_Panels.txt)", "", "Text (*.txt);;All (*)")
+        self.panels = self.ar.panels()
+        pf, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Panels or Bins File (*_Panels.txt or *_Bins.txt)",
+            "",
+            "Text (*.txt *.tsv *.csv);;All (*)",
+        )
         if not pf:
             return
-        guess = pf.replace("_Panels", "_Bins").replace("_panels", "_bins")
-        bf, _ = QFileDialog.getOpenFileName(
-            self,
-            "Import Bins File (*_Bins.txt, Cancel if None)",
-            guess if os.path.exists(guess) else os.path.dirname(pf),
-            "Text (*.txt);;All (*)",
-        )
         try:
             panels = read_panels(pf)
-            if bf:
+            # Direct standalone *_Bins.txt import: attach directly to matching existing panels!
+            if not panels:
+                bins_data = read_bins(pf)
+                n_parsed = sum(
+                    len(bl)
+                    for k, pb in bins_data.items()
+                    if k != "__binset__" and isinstance(pb, dict)
+                    for bl in pb.values()
+                )
+                if n_parsed > 0:
+                    existing = list(self.panels.values())
+                    if not existing:
+                        QMessageBox.information(
+                            self,
+                            "Import Bins",
+                            "This file contains allele bins only. Import or create a Panel first, then import this Bins file.",
+                        )
+                        return
+                    targets = existing
+                    before_json = {p.name: p.to_json() for p in targets}
+                    attached = attach_bins(targets, bins_data)
+                    if attached == 0 and self.cur is not None:
+                        targets = [self.cur]
+                        before_json = {self.cur.name: self.cur.to_json()}
+                        attached = attach_bins(targets, bins_data)
+                    updated_panels = [p for p in targets if p.to_json() != before_json.get(p.name)]
+                    for p in updated_panels:
+                        self.ar.save_panel(p)
+                    self.panels = self.ar.panels()
+                    self._fill_tree(self.cur.name if self.cur else (updated_panels[0].name if updated_panels else None))
+                    self.changed.emit()
+                    if updated_panels:
+                        msg = (
+                            f"Imported {attached} allele bin(s) from '{os.path.basename(pf)}' "
+                            f"into {len(updated_panels)} panel(s)."
+                        )
+                    else:
+                        msg = (
+                            f"Imported {attached} allele bin(s) from '{os.path.basename(pf)}' "
+                            f"(already up to date)."
+                        )
+                    QMessageBox.information(self, "Bins Imported", msg)
+                    return
+                QMessageBox.warning(
+                    self,
+                    "Import Failed",
+                    f"No panels or allele bins were recognized in '{os.path.basename(pf)}'.",
+                )
+                return
+
+            guess = self._guess_bins_path(pf)
+            bf, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import Bins File (*_Bins.txt, Cancel if None)",
+                guess,
+                "Text (*.txt *.tsv *.csv);;All (*)",
+            )
+            if bf and os.path.abspath(bf) != os.path.abspath(pf):
                 attach_bins(panels, read_bins(bf))
         except Exception as e:
             QMessageBox.critical(self, "Import Failed", str(e))
@@ -464,6 +607,11 @@ class PanelManager(QWidget):
             != QMessageBox.Yes
         ):
             panels = [p for p in panels if p.name not in clash]
+            if not panels:
+                QMessageBox.information(
+                    self, "Import Cancelled", "Existing panels were kept unchanged."
+                )
+                return
         for p in panels:
             self.ar.save_panel(p)
         self.panels = self.ar.panels()
@@ -479,19 +627,40 @@ class PanelManager(QWidget):
     def export_kit(self):
         if not self.cur:
             return
+        # Always pull latest panels/bins from SQLite (includes edits made in Samples Plot)
+        cur_name = self.cur.name
+        self.panels = self.ar.panels()
+        self.cur = self.panels.get(cur_name, self.cur)
         kit_panels = [p for p in self.panels.values() if p.kit == self.cur.kit]
+        if not kit_panels:
+            kit_panels = [self.cur]
         base, _ = QFileDialog.getSaveFileName(
             self,
             "Export Panels (Bins File Written Alongside)",
-            f"{self.cur.kit or 'Kit'}_Panels.txt",
+            f"{self.cur.kit or self.cur.name or 'Kit'}_Panels.txt",
             "Text (*.txt)",
         )
         if not base:
             return
+        stem, ext = os.path.splitext(base)
+        if not ext:
+            base = f"{base}.txt"
+            stem, ext = os.path.splitext(base)
         write_panels(kit_panels, base)
-        bpath = base.replace("_Panels", "_Bins") if "_Panels" in base else base[:-4] + "_Bins.txt"
+        if "_Panels" in base:
+            bpath = base.replace("_Panels", "_Bins")
+        elif "_panels" in base:
+            bpath = base.replace("_panels", "_bins")
+        else:
+            bpath = f"{stem}_Bins{ext}"
         write_bins(kit_panels, bpath)
-        QMessageBox.information(self, "Panels Exported", f"Written:\n• {base}\n• {bpath}")
+        nm = sum(len(p.markers) for p in kit_panels)
+        nb = sum(len(m.bins) for p in kit_panels for m in p.markers)
+        QMessageBox.information(
+            self,
+            "Panels & Bins Exported",
+            f"Exported {len(kit_panels)} panel(s), {nm} marker(s), and {nb} allele bin(s):\n• {base}\n• {bpath}",
+        )
 
     def new_panel(self):
         name, ok = QInputDialog.getText(self, "New Panel", "Panel name:")
@@ -557,12 +726,66 @@ class PanelManager(QWidget):
             self._save()
             self._show_markers()
 
+    def default_bin_half_width(self) -> float:
+        """Persisted default left/right allele bin half-width (±bp)."""
+        try:
+            val = float(self.ar.setting("default_bin_half_width", 0.50))
+        except (TypeError, ValueError):
+            val = 0.50
+        return round(max(0.05, min(5.00, val)), 2)
+
+    def _on_default_bin_hw_changed(self, value: float):
+        hw = round(max(0.05, min(5.00, float(value))), 2)
+        self.ar.set_setting("default_bin_half_width", hw)
+
+    def _set_bin_hw_status(self, text: str):
+        tok = active_theme_tokens()
+        self.bin_hw_status.setText(f"<span style='color:{tok['text_muted']}; font-size:11px;'>{text}</span>")
+        self.bin_hw_status.setVisible(True)
+        self._bin_hw_timer.start()
+
+    def apply_default_bin_width(self, scope: str = "marker") -> int:
+        """Apply Default ±bp half-width to all bins of the selected marker or entire panel."""
+        hw = self.default_bin_half_width()
+        if scope == "panel":
+            if not self.cur:
+                return 0
+            n_bins = 0
+            n_mk = 0
+            for mk in self.cur.markers:
+                if mk.bins:
+                    n_mk += 1
+                    for b in mk.bins:
+                        b.left = hw
+                        b.right = hw
+                        n_bins += 1
+            if n_bins == 0:
+                self._set_bin_hw_status("No bins in the selected panel to update.")
+                return 0
+            self._save()
+            self._show_bins(self.mt.currentRow())
+            self._set_bin_hw_status(f"Updated {n_bins} bin(s) across {n_mk} marker(s) to ±{hw:.2f} bp.")
+            return n_bins
+
+        m = self._marker()
+        if not m or not m.bins:
+            self._set_bin_hw_status("No bins in the selected marker to update.")
+            return 0
+        for b in m.bins:
+            b.left = hw
+            b.right = hw
+        self._save()
+        self._show_bins(self.mt.currentRow())
+        self._set_bin_hw_status(f"Updated {len(m.bins)} bin(s) in {m.name} to ±{hw:.2f} bp.")
+        return len(m.bins)
+
     def add_bin(self):
         m = self._marker()
         if not m:
             return
         size = (m.bins[-1].size + m.repeat) if m.bins else m.min_bp + m.repeat
-        m.bins.append(Bin(f"{round(size)}", size))
+        hw = self.default_bin_half_width()
+        m.bins.append(Bin(f"{round(size)}", size, hw, hw))
         self._save()
         self._show_bins(self.mt.currentRow())
 
@@ -586,9 +809,10 @@ class PanelManager(QWidget):
         s_step.setDecimals(2)
         s_step.setValue(float(max(1, m.repeat)))
         s_hw = QDoubleSpinBox()
-        s_hw.setRange(0.1, 5.0)
+        s_hw.setRange(0.05, 5.0)
+        s_hw.setSingleStep(0.05)
         s_hw.setDecimals(2)
-        s_hw.setValue(0.50)
+        s_hw.setValue(self.default_bin_half_width())
         lbl_mode = QComboBox()
         lbl_mode.addItems(["Fragment size in bp (e.g. 110, 112, 114)", "Repeat count starting from integer"])
         first_rep = QSpinBox()
