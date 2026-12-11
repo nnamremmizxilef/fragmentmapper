@@ -1646,3 +1646,68 @@ def test_v040_benchmark_stats_utils_and_blind_annotator(tmp_path):
     with pytest.raises(ValueError, match="blind"):
         evaluate_human_annotations(bad_gt, data_root=tmp_path)
 
+
+def test_v043_per_marker_review_status_migration_and_preservation(tmp_path):
+    """Per-marker review_status ('reviewed' / 'flagged') migrates legacy DBs, logs audits,
+    allows different statuses across markers of the same sample, and persists across re-analysis."""
+    import sqlite3
+    from fragmentmapper.core.mockdata import load_demo_project
+
+    db_path = tmp_path / "v043_review.sqlite"
+    ar = Archive(str(db_path))
+    info = load_demo_project(ar)
+    pid = info["project_id"]
+    calls = ar.project_calls(pid)
+    sid0 = int(calls[0]["sample_id"])
+    same_sample = [c for c in calls if int(c["sample_id"]) == sid0]
+    assert len(same_sample) >= 2
+    mk_a, mk_b = str(same_sample[0]["marker"]), str(same_sample[1]["marker"])
+
+    # Independent per-marker statuses on the same sample
+    assert ar.set_call_review_status(pid, sid0, mk_a, "reviewed") == ""
+    assert ar.set_call_review_status(pid, sid0, mk_b, "flagged") == ""
+    with pytest.raises(ValueError):
+        ar.set_call_review_status(pid, sid0, mk_a, "invalid_status")
+
+    st = ar.project_call_review_statuses(pid, sid0)
+    assert st[(sid0, mk_a)] == "reviewed"
+    assert st[(sid0, mk_b)] == "flagged"
+
+    # Audit log recorded both transitions
+    edits = [e for e in ar.edits(pid) if e["action"] == "marker_review_status"]
+    assert len(edits) == 2
+
+    # Preserved across automatic re-analysis (save_calls with keep_edited=True) and manual call edits
+    mc_a = ar.get_call(pid, sid0, mk_a)
+    mc_b = ar.get_call(pid, sid0, mk_b)
+    panel_name = str(same_sample[0]["panel"])
+    ar.save_calls(pid, sid0, panel_name, {mk_a: mc_a, mk_b: mc_b}, keep_edited=True)
+    st_after = ar.project_call_review_statuses(pid, sid0)
+    assert st_after[(sid0, mk_a)] == "reviewed"
+    assert st_after[(sid0, mk_b)] == "flagged"
+
+    mc_b.comment = "Check split peak"
+    ar.edit_call(pid, sid0, panel_name, mc_b, "comment")
+    assert ar.project_call_review_statuses(pid, sid0)[(sid0, mk_b)] == "flagged"
+
+    # Clearing resets cleanly
+    assert ar.set_call_review_status(pid, sid0, mk_b, "") == "flagged"
+    assert (sid0, mk_b) not in ar.project_call_review_statuses(pid, sid0)
+    ar.con.close()
+
+    # Legacy DB without review_status column migrates cleanly on Archive() open
+    legacy_path = tmp_path / "legacy_calls.sqlite"
+    con = sqlite3.connect(str(legacy_path))
+    con.execute(
+        "CREATE TABLE calls (project_id INTEGER, sample_id INTEGER, marker TEXT, panel TEXT, "
+        "dye TEXT, alleles TEXT, gq REAL, flags TEXT, edited INTEGER DEFAULT 0, "
+        "comment TEXT DEFAULT '', call_json TEXT, PRIMARY KEY (project_id, sample_id, marker))"
+    )
+    con.commit()
+    con.close()
+    ar_leg = Archive(str(legacy_path))
+    cols = {r[1] for r in ar_leg.con.execute("PRAGMA table_info(calls)")}
+    assert "review_status" in cols and "config_hash" in cols
+    ar_leg.con.close()
+
+

@@ -57,7 +57,13 @@ from ..core.peaks import BASELINE_METHODS, CROSSTALK_MODES
 from ..core.project import ProjectAnalyser
 from ..core.sizing import SIZING_METHODS
 from .common import app_icon, dye_qcolor
-from .theme import active_theme_tokens, theme_dye_hex
+from .theme import (
+    FlowLayout,
+    active_theme_tokens,
+    clamp_window_to_screen,
+    configure_resizable_window,
+    theme_dye_hex,
+)
 
 MARKER_COLS = ["Marker", "Dye", "Min (bp)", "Max (bp)", "Repeat", "Stutter", "Controls"]
 BIN_COLS = ["Allele", "Size (bp)", "Left (-bp)", "Right (+bp)", "Virtual"]
@@ -182,8 +188,7 @@ class PanelManager(QWidget):
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(8)
 
-        bl = QHBoxLayout()
-        bl.setSpacing(6)
+        bl = FlowLayout(h_spacing=6, v_spacing=4)
         b_imp = QPushButton("Import Panels...")
         b_imp.setObjectName("PrimaryButton")
         b_imp.setToolTip("Import Panels and Allele Bins from tab-delimited .txt files")
@@ -201,7 +206,6 @@ class PanelManager(QWidget):
             b.setToolTip(tip)
             b.clicked.connect(fn)
             bl.addWidget(b)
-        bl.addStretch()
         lay.addLayout(bl)
 
         self.vmap = PanelVisualMap()
@@ -212,7 +216,7 @@ class PanelManager(QWidget):
         split.setHandleWidth(6)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Kit / Panel"])
-        self.tree.setMinimumWidth(185)
+        self.tree.setMinimumWidth(135)
         self.tree.setMaximumWidth(420)
         self.tree.currentItemChanged.connect(self._select_panel)
         split.addWidget(self.tree)
@@ -224,6 +228,7 @@ class PanelManager(QWidget):
         rl.addWidget(QLabel("<b>Markers</b> <span style='color:#6E6E73;'>(double-click any cell to edit)</span>"))
 
         self.mt = QTableWidget(0, len(MARKER_COLS))
+        self.mt.setMinimumHeight(80)
         self.mt.setAlternatingRowColors(True)
         self.mt.verticalHeader().setDefaultSectionSize(25)
         self.mt.verticalHeader().setVisible(False)
@@ -248,6 +253,7 @@ class PanelManager(QWidget):
         rl.addWidget(self.bin_label)
 
         self.bt = QTableWidget(0, len(BIN_COLS))
+        self.bt.setMinimumHeight(90)
         self.bt.setAlternatingRowColors(True)
         self.bt.verticalHeader().setDefaultSectionSize(25)
         self.bt.verticalHeader().setVisible(False)
@@ -257,7 +263,7 @@ class PanelManager(QWidget):
         self.bt.itemChanged.connect(self._bin_edited)
         rl.addWidget(self.bt, 3)
 
-        bb = QHBoxLayout()
+        bb = FlowLayout(h_spacing=6, v_spacing=4)
         for text, tip, fn in (
             ("Add Bin", "Append a new allele bin to the selected marker", self.add_bin),
             ("Generate Regular Bins...", "Populate evenly spaced allele bins across a marker's bp range", self.generate_regular_bins),
@@ -269,7 +275,6 @@ class PanelManager(QWidget):
             b.setToolTip(tip)
             b.clicked.connect(fn)
             bb.addWidget(b)
-        bb.addStretch()
         rl.addLayout(bb)
 
         split.addWidget(right)
@@ -787,7 +792,7 @@ class SizeStandardEditor(QWidget):
 
         left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMinimumWidth(295)
+        self.list.setMinimumWidth(150)
         self.list.setMaximumWidth(360)
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
@@ -805,15 +810,18 @@ class SizeStandardEditor(QWidget):
         f = QFormLayout()
         f.setSpacing(10)
         self.name = QLineEdit()
+        self.name.setMinimumWidth(120)
         self.name.setToolTip("Unique name for this internal size standard definition")
         self.dye = QComboBox()
         self.dye.addItems(DYE_COLOURS)
         self.dye.setToolTip("Fluorescent dye channel containing the internal size-standard ladder")
         self.sizes = QLineEdit()
+        self.sizes.setMinimumWidth(120)
+        self.sizes.setPlaceholderText("e.g. 35, 50, 75, 100, ...")
         self.sizes.setToolTip("Comma-separated expected fragment lengths in nucleotides (ascending order, e.g. 35, 50, 75, 100, ...)")
         f.addRow("Standard Name:", self.name)
         f.addRow("Dye Channel:", self.dye)
-        f.addRow("Fragment Sizes (nt, comma-separated):", self.sizes)
+        f.addRow("Fragment Sizes (nt):", self.sizes)
         form.addLayout(f)
 
         b = QPushButton("Save Size Standard")
@@ -886,7 +894,7 @@ class MethodEditor(QWidget):
 
         left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMinimumWidth(215)
+        self.list.setMinimumWidth(155)
         self.list.setMaximumWidth(270)
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
@@ -1222,9 +1230,11 @@ class LibraryManager(QDialog):
 
     def __init__(self, archive: Archive, project_id_fn=None, tab: int = 0, parent=None):
         super().__init__(parent)
+        configure_resizable_window(self)
         self.setWindowTitle("Panel & Method Manager")
         self.setWindowIcon(app_icon())
-        self.resize(1220, 760)
+        self.setMinimumSize(0, 0)
+        clamp_window_to_screen(self, 1160, 720)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
         self.tabs = QTabWidget()

@@ -62,7 +62,8 @@ CREATE INDEX IF NOT EXISTS ix_project_samples_sample ON project_samples(sample_i
 CREATE TABLE IF NOT EXISTS calls (
     project_id INTEGER, sample_id INTEGER, marker TEXT, panel TEXT, dye TEXT,
     alleles TEXT, gq REAL, flags TEXT, edited INTEGER DEFAULT 0, comment TEXT DEFAULT '',
-    call_json TEXT, config_hash TEXT DEFAULT '', PRIMARY KEY (project_id, sample_id, marker)
+    call_json TEXT, config_hash TEXT DEFAULT '', review_status TEXT DEFAULT '',
+    PRIMARY KEY (project_id, sample_id, marker)
 );
 CREATE INDEX IF NOT EXISTS ix_calls_marker ON calls(marker, alleles);
 CREATE INDEX IF NOT EXISTS ix_calls_sample ON calls(sample_id);
@@ -162,6 +163,9 @@ class Archive:
         if "config_hash" not in c_cols:
             with self.con:
                 self.con.execute("ALTER TABLE calls ADD COLUMN config_hash TEXT DEFAULT ''")
+        if "review_status" not in c_cols:
+            with self.con:
+                self.con.execute("ALTER TABLE calls ADD COLUMN review_status TEXT DEFAULT ''")
 
     @property
     def con(self) -> sqlite3.Connection:
@@ -1087,7 +1091,15 @@ class Archive:
         eff_ploidy = self.sample_ploidy(pid, sid) if ploidy is None else max(1, int(ploidy))
         with self.con:
             edited = set()
+            prev_review: Dict[str, str] = {}
             if keep_edited:
+                prev_review = {
+                    str(rr["marker"]): str(rr["review_status"] or "")
+                    for rr in self.con.execute(
+                        "SELECT marker, review_status FROM calls WHERE project_id=? AND sample_id=?",
+                        (pid, sid),
+                    ).fetchall()
+                }
                 for er in self.con.execute(
                     "SELECT marker, panel, config_hash, call_json FROM calls "
                     "WHERE project_id=? AND sample_id=? AND edited=1",
@@ -1109,6 +1121,7 @@ class Archive:
                             self._write_call(
                                 pid, sid, old_panel or panel, mc,
                                 ploidy=eff_ploidy, config_hash=old_hash,
+                                review_status=prev_review.get(mk, ""),
                             )
                 self.con.execute("DELETE FROM calls WHERE project_id=? AND sample_id=? AND edited=0", (pid, sid))
             else:
@@ -1116,7 +1129,11 @@ class Archive:
             for m, c in calls.items():
                 if m in edited:
                     continue
-                self._write_call(pid, sid, panel, c, ploidy=eff_ploidy, config_hash=config_hash)
+                self._write_call(
+                    pid, sid, panel, c,
+                    ploidy=eff_ploidy, config_hash=config_hash,
+                    review_status=prev_review.get(m, ""),
+                )
 
     def snapshot_edited_calls(self, pid: int, sid: int) -> List[dict]:
         return [
@@ -1157,7 +1174,7 @@ class Archive:
         """Restore exact snapshotted edited calls (used by Undo/Redo)."""
         cols = (
             "project_id", "sample_id", "marker", "panel", "dye", "alleles",
-            "gq", "flags", "edited", "comment", "call_json", "config_hash",
+            "gq", "flags", "edited", "comment", "call_json", "config_hash", "review_status",
         )
         ph = ",".join("?" for _ in cols)
         col_sql = ",".join(cols)
@@ -1165,7 +1182,7 @@ class Archive:
             for r in rows:
                 self.con.execute(
                     f"INSERT OR REPLACE INTO calls ({col_sql}) VALUES ({ph})",
-                    tuple(r.get(c, "" if c == "config_hash" else None) for c in cols),
+                    tuple(r.get(c, "" if c in ("config_hash", "review_status") else None) for c in cols),
                 )
 
     def count_stale_calls(self, pid: int, sids: Optional[Sequence[int]] = None) -> int:
@@ -1191,12 +1208,23 @@ class Archive:
         c: MarkerCall,
         ploidy: int = 2,
         config_hash: str = "",
+        review_status: Optional[str] = None,
     ):
         c.ploidy = max(1, int(ploidy))
+        if review_status is None:
+            prev = self.con.execute(
+                "SELECT review_status FROM calls WHERE project_id=? AND sample_id=? AND marker=?",
+                (pid, sid, c.marker),
+            ).fetchone()
+            eff_review = str(prev[0] or "") if prev else ""
+        else:
+            eff_review = str(review_status or "").strip().lower()
+            if eff_review not in ("", "reviewed", "flagged"):
+                eff_review = ""
         self.con.execute(
             "INSERT OR REPLACE INTO calls "
-            "(project_id, sample_id, marker, panel, dye, alleles, gq, flags, edited, comment, call_json, config_hash) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "(project_id, sample_id, marker, panel, dye, alleles, gq, flags, edited, comment, call_json, config_hash, review_status) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pid,
                 sid,
@@ -1210,8 +1238,51 @@ class Archive:
                 c.comment,
                 json.dumps(c.to_dict()),
                 config_hash,
+                eff_review,
             ),
         )
+
+    def set_call_review_status(self, pid: int, sid: int, marker: str, status: str) -> str:
+        """Set per-marker review status ('', 'reviewed', or 'flagged') and log audit trail."""
+        norm = str(status or "").strip().lower()
+        if norm not in ("", "reviewed", "flagged"):
+            raise ValueError(f"Invalid marker review_status: {status!r} (expected '', 'reviewed', or 'flagged')")
+        row = self.con.execute(
+            "SELECT review_status FROM calls WHERE project_id=? AND sample_id=? AND marker=?",
+            (pid, sid, marker),
+        ).fetchone()
+        old = str(row[0] or "") if row else ""
+        if row is not None:
+            with self.con:
+                self.con.execute(
+                    "UPDATE calls SET review_status=? WHERE project_id=? AND sample_id=? AND marker=?",
+                    (norm, pid, sid, marker),
+                )
+                if norm != old:
+                    self.con.execute(
+                        "INSERT INTO edits (ts, user, project_id, sample_id, marker, action, before, after) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        (_now(), getpass.getuser(), pid, sid, marker, "marker_review_status", old or "unreviewed", norm or "unreviewed"),
+                    )
+        return old
+
+    def project_call_review_statuses(
+        self, pid: int, sid: Optional[int] = None
+    ) -> Dict[Tuple[int, str], str]:
+        """Return {(sample_id, marker): review_status} for all reviewed/flagged calls in *pid*."""
+        if sid is not None:
+            rows = self.con.execute(
+                "SELECT sample_id, marker, review_status FROM calls "
+                "WHERE project_id=? AND sample_id=? AND COALESCE(review_status, '') != ''",
+                (pid, sid),
+            ).fetchall()
+        else:
+            rows = self.con.execute(
+                "SELECT sample_id, marker, review_status FROM calls "
+                "WHERE project_id=? AND COALESCE(review_status, '') != ''",
+                (pid,),
+            ).fetchall()
+        return {(int(r[0]), str(r[1])): str(r[2]) for r in rows}
 
     def get_call(self, pid: int, sid: int, marker: str) -> Optional[MarkerCall]:
         r = self.con.execute(

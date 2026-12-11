@@ -40,7 +40,15 @@ from ..core.peaks import find_trace_peaks, preprocess
 from ..core.project import ProjectAnalyser, std_channel
 from ..core.sizing import SIZING_METHODS, Calibrator, resize_manual, size_sample
 from .common import app_icon, icon, status_icon
-from .theme import active_theme_tokens, plot_font, style_clean_plot, theme_dye_hex
+from .theme import (
+    FlowLayout,
+    active_theme_tokens,
+    clamp_window_to_screen,
+    configure_resizable_window,
+    plot_font,
+    style_clean_plot,
+    theme_dye_hex,
+)
 from .viewbox import SizeMatchViewBox
 
 
@@ -135,10 +143,11 @@ class SizeMatchEditor(QDialog):
         )
         self._syncing_scope = False
         self.an.reload_library()
+        configure_resizable_window(self)
         self.setWindowTitle("Size Match Editor")
         self.setWindowIcon(app_icon())
         self.setMinimumSize(0, 0)
-        self.resize(1420, 810)
+        clamp_window_to_screen(self, 1320, 760)
 
         # Per-sample persistent in-memory drafts keyed by sample_id so switching samples never loses edits
         self._drafts: Dict[int, dict] = {}
@@ -170,7 +179,7 @@ class SizeMatchEditor(QDialog):
         # --- Left Sidebar: Checkable & Multi-Selectable Sample List ---
         self.sidebar = QWidget()
         self.sidebar.setObjectName("SidebarPanel")
-        self.sidebar.setMinimumWidth(165)
+        self.sidebar.setMinimumWidth(135)
         self.sidebar.setMaximumWidth(540)
         sl = QVBoxLayout(self.sidebar)
         sl.setContentsMargins(10, 10, 10, 10)
@@ -235,7 +244,7 @@ class SizeMatchEditor(QDialog):
 
         # --- Center + Right Workspace ---
         self.right_pane = QWidget()
-        self.right_pane.setMinimumWidth(460)
+        self.right_pane.setMinimumWidth(340)
         self.right_pane.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         rl = QVBoxLayout(self.right_pane)
         rl.setContentsMargins(10, 8, 10, 8)
@@ -450,7 +459,7 @@ class SizeMatchEditor(QDialog):
 
         # Right-side Interactive Standard Fragments Table + Explicit Batch Scope
         frag_panel = QWidget()
-        frag_panel.setMinimumWidth(265)
+        frag_panel.setMinimumWidth(195)
         frag_panel.setMaximumWidth(480)
         fl = QVBoxLayout(frag_panel)
         fl.setContentsMargins(6, 0, 0, 0)
@@ -515,8 +524,7 @@ class SizeMatchEditor(QDialog):
         self.tip_lbl.setStyleSheet("color: #6E6E73; font-size: 11px;")
         rl.addWidget(self.tip_lbl)
 
-        bl = QHBoxLayout()
-        bl.setSpacing(5)
+        bl = FlowLayout(h_spacing=5, v_spacing=4)
 
         self.btn_undo = QPushButton("Undo")
         self.btn_undo.setStyleSheet(_compact_btn_qss)
@@ -540,8 +548,6 @@ class SizeMatchEditor(QDialog):
         self._sc_redo = QShortcut(QKeySequence.Redo, self)
         self._sc_redo.setContext(Qt.WidgetWithChildrenShortcut)
         self._sc_redo.activated.connect(self.undo.redo)
-
-        bl.addStretch(1)
 
         b_auto = QPushButton("Auto-Match")
         b_auto.setStyleSheet(_compact_btn_qss)

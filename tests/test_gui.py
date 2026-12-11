@@ -133,15 +133,15 @@ def test_gui_end_to_end_offline(tmp_path, qapp):
     assert len(pw.panes) == 12
     assert pw.glw.minimumHeight() >= 12 * 150
 
-    # Split Dyes + Overlay Samples collapses into 4 single-dye panes overlaying all 3 page samples
+    # Split Dyes + Overlay Samples collapses into 4 single-dye panes overlaying all 8 active samples
     pw.overlay_samples_chk.setChecked(True)
     qapp.processEvents()
     assert len(pw.panes) == 4
-    assert all(pn.is_overlay and len(pn.curves) == 3 for pn in pw.panes)
+    assert all(pn.is_overlay and len(pn.curves) == 8 for pn in pw.panes)
 
     # Overlay Samples cursor hover detects trace under cursor, shows sample name badge, and clears cleanly
     ov_pn = pw.panes[0]
-    assert len(ov_pn.overlay_traces) == 3
+    assert len(ov_pn.overlay_traces) == 8
     tr_target = ov_pn.overlay_traces[1]
     peak_i = int(tr_target["y"].argmax())
     ov_hit = pw._update_overlay_hover(ov_pn, float(tr_target["x"][peak_i]), float(tr_target["y"][peak_i]))
@@ -1392,4 +1392,137 @@ def test_v042_real_qt_signal_triggers_never_leak_bool(qapp, tmp_path, monkeypatc
         sys.excepthook = old_hook
 
     assert not slot_errors, "Uncaught Qt slot exceptions detected:\n" + "\n".join(slot_errors)
+
+
+def test_v043_overlay_per_marker_review_and_laptop_windows(qapp, tmp_path):
+    """Verify v0.4.3 colleague UX improvements:
+    1. Overlay Samples works immediately without Split Dyes (1 combined graph with ALL active samples)
+       as well as orthogonally with Split Dyes + Edit Bins.
+    2. Independent per-marker reviewed (✓) vs flagged (⚑) status on the same sample, synced across
+       Genotypes table, filters, Projects sidebar badges/Flagged chip, PlotWindow, and Undo/Redo.
+    3. Size Match Editor & Panel Manager shrink cleanly for 13-inch laptops with native maximize/snap flags.
+    """
+    from PySide6.QtCore import Qt
+    from fragmentmapper.core.archive import Archive
+    from fragmentmapper.core.mockdata import load_demo_project
+    from fragmentmapper.gui.main_window import MainWindow, ProjectTreeWidget
+    from fragmentmapper.gui.preferences import UiPreferences
+
+    ar = Archive(str(tmp_path / "test_v043.sqlite"))
+    pid = load_demo_project(ar)["project_id"]
+    win = MainWindow(ar)
+    win.open_project(pid)
+    win.show()
+    qapp.processEvents()
+
+    # 1. Overlay Samples without Split Dyes -> 1 combined graph overlaying ALL 8 samples (not capped at 4/page)
+    win.a_plot.trigger()
+    qapp.processEvents()
+    pw = win.tabs.currentWidget().tool_widget
+    assert pw.overlay_samples_chk.isEnabled()
+    assert not pw.split_dyes_chk.isChecked()
+
+    pw.overlay_samples_chk.setChecked(True)
+    qapp.processEvents()
+    assert not pw.split_dyes_chk.isChecked()
+    assert len(pw.panes) == 1
+    assert pw.panes[0].is_overlay
+    assert len(pw.panes[0].overlay_rows) == 8
+    assert len(pw.panes[0].overlay_traces) == 8 * len(pw.visible_dyes())
+
+    pw.edit_bins_btn.setChecked(True)
+    qapp.processEvents()
+    assert len(pw.panes[0].edit_regions) > 0
+
+    # Orthogonal Split + Overlay -> 1 pane per visible dye, each overlaying all 8 samples
+    pw.split_dyes_chk.setChecked(True)
+    qapp.processEvents()
+    assert len(pw.panes) == len(pw.visible_dyes())
+    assert all(pn.is_overlay and len(pn.overlay_rows) == 8 for pn in pw.panes)
+
+    # Unchecking Split preserves Overlay cleanly
+    pw.split_dyes_chk.setChecked(False)
+    qapp.processEvents()
+    assert pw.overlay_samples_chk.isEnabled() and pw.overlay_samples_chk.isChecked()
+    assert len(pw.panes) == 1
+    pw.edit_bins_btn.setChecked(False)
+    pw.overlay_samples_chk.setChecked(False)
+    qapp.processEvents()
+
+    # 2. Per-marker reviewed vs flagged independently on the same sample
+    sid0 = win.gm.rows[0]["sample_id"]
+    same_sample = [r for r in win.gm.rows if r["sample_id"] == sid0]
+    assert len(same_sample) >= 2
+    mk_a, mk_b = same_sample[0]["marker"], same_sample[1]["marker"]
+
+    win.gm.set_review_statuses([same_sample[0]], "reviewed")
+    win.gm.set_review_statuses([same_sample[1]], "flagged")
+    qapp.processEvents()
+
+    # Genotypes table Review filter dropdown isolates flagged vs reviewed markers accurately
+    win.g_review_cb.setCurrentIndex(win.g_review_cb.findData("flagged"))
+    qapp.processEvents()
+    assert win.gp.rowCount() == 1
+    assert win.gm.rows[win.gp.mapToSource(win.gp.index(0, 0)).row()]["marker"] == mk_b
+
+    win.g_review_cb.setCurrentIndex(win.g_review_cb.findData("reviewed"))
+    qapp.processEvents()
+    assert win.gp.rowCount() == 1
+    assert win.gm.rows[win.gp.mapToSource(win.gp.index(0, 0)).row()]["marker"] == mk_a
+
+    win.g_review_cb.setCurrentIndex(win.g_review_cb.findData("all"))
+    qapp.processEvents()
+
+    # Projects sidebar shows ⚑1 badge on the flagged sample and includes it in the Flagged QC chip
+    proj_it = win.proj_tree.topLevelItem(0)
+    proj_it.setExpanded(True)
+    qapp.processEvents()
+    sample_node = next(
+        proj_it.child(i)
+        for i in range(proj_it.childCount())
+        if int(proj_it.child(i).data(0, ProjectTreeWidget.ROLE_ID)) == sid0
+    )
+    assert "⚑1" in sample_node.text(0)
+    assert mk_b in sample_node.toolTip(0)
+
+    # PlotWindow displays ✓ and ⚑ badges on marker bars and supports undoable marker status edits
+    pn0 = next(p for p in pw.panes if p.sid == sid0)
+    assert pn0.review_statuses.get(mk_a) == "reviewed"
+    assert pn0.review_statuses.get(mk_b) == "flagged"
+    assert any("✓" in t.textItem.toPlainText() for t in pn0.marker_texts)
+    assert any("⚑" in t.textItem.toPlainText() for t in pn0.marker_texts)
+
+    pw.set_marker_review_status(pn0, mk_b, "reviewed")
+    qapp.processEvents()
+    assert ar.project_call_review_statuses(pid, sid0)[(sid0, mk_b)] == "reviewed"
+    win.undo.undo()
+    qapp.processEvents()
+    assert ar.project_call_review_statuses(pid, sid0)[(sid0, mk_b)] == "flagged"
+
+    # 3. Laptop-friendly window shrinking & native maximize/snap flags for SizeMatch and PanelManager
+    win._apply_preferences(UiPreferences(tool_open_mode="Separate Windows"), save=False, retheme_app=False)
+    qapp.processEvents()
+
+    win.a_size.trigger()
+    qapp.processEvents()
+    dw_sm = win._detached_windows[-1]
+    assert bool(dw_sm.windowFlags() & Qt.WindowMaximizeButtonHint)
+    assert dw_sm.minimumSizeHint().width() <= 640
+    dw_sm.resize(640, 600)
+    qapp.processEvents()
+    assert dw_sm.width() <= 640 and dw_sm.height() <= 600
+
+    win.a_panels.trigger()
+    qapp.processEvents()
+    dw_pm = win._detached_windows[-1]
+    assert bool(dw_pm.windowFlags() & Qt.WindowMaximizeButtonHint)
+    assert dw_pm.minimumSizeHint().width() <= 660
+    dw_pm.resize(660, 600)
+    qapp.processEvents()
+    assert dw_pm.width() <= 660 and dw_pm.height() <= 600
+
+    dw_sm.close()
+    dw_pm.close()
+    win.close()
+
 

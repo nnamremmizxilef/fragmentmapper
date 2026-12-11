@@ -80,6 +80,22 @@ class EditGenotypeCommentCommand(QUndoCommand):
         self.model._apply_comment(self.pid, self.sid, self.marker, self.old_val)
 
 
+class SetMarkerReviewStatusCommand(QUndoCommand):
+    """Undoable batch update of per-marker review_status ('', 'reviewed', 'flagged')."""
+
+    def __init__(self, model: "GenotypesModel", pid: int, changes: List[Tuple[int, str, str, str]], label: str):
+        super().__init__(label)
+        self.model = model
+        self.pid = pid
+        self.changes = list(changes)  # [(sid, marker, old_status, new_status)]
+
+    def redo(self):
+        self.model._apply_review_statuses(self.pid, [(sid, mk, new_s) for sid, mk, _, new_s in self.changes])
+
+    def undo(self):
+        self.model._apply_review_statuses(self.pid, [(sid, mk, old_s) for sid, mk, old_s, _ in self.changes])
+
+
 def _compare_values(va, vb) -> int:
     if va == vb:
         return 0
@@ -446,7 +462,9 @@ def sample_type_items():
 
 class GenotypesModel(QAbstractTableModel):
     BASE = ["Status", "Sample File", "Sample Name", "Panel", "Marker", "Dye"]
-    TAIL = ["GQ", "Flags", "Historical", "Match", "Edited", "Comment"]
+    TAIL = ["GQ", "Flags", "Review", "Historical", "Match", "Edited", "Comment"]
+
+    reviewStatusChanged = Signal(int)
 
     def __init__(self, archive: Archive, n_alleles: int = 2, undo_stack: Optional[QUndoStack] = None):
         super().__init__()
@@ -480,6 +498,7 @@ class GenotypesModel(QAbstractTableModel):
                 d["hist"] = hist_cache[key].get(d["marker"], "")
                 d["match"] = "" if not d["hist"] else ("Pass" if _same(d["hist"], d["alleles"]) else "Mismatch")
                 d["status"] = quality_class(d["gq"] or 0, gq_pass, gq_low)
+                d["review_status"] = str(d.get("review_status") or "").strip().lower()
                 self.rows.append(d)
         self.endResetModel()
 
@@ -498,6 +517,7 @@ class GenotypesModel(QAbstractTableModel):
         "Dye": "Fluorescent dye channel of this marker.",
         "GQ": "Genotype Quality (0.00–1.00), penalized when quality flags (OB, LP, HB, XP, SP, PU, CC, CM, SQ, STALE, NC) are raised.",
         "Flags": "Quality flags: OB=Off-Bin (?), LP=Low Peak, HB=Het Imbalance, XP=Extra Peak, SP=Saturated, PU=Pull-Up, CC=Neg Control Contamination, CM=Pos Control Mismatch, SQ=Sizing Quality, STALE=Manual Edit Predates Config Change, NC=No Call.",
+        "Review": "Per-marker review status for this sample: ✓ Reviewed or ⚑ Flagged (right-click rows or use Review/Flag buttons to mark individual markers independently).",
         "Historical": "Previously imported reference genotype for concordance validation.",
         "Match": "Concordance between current call and imported Historical reference (Pass / Mismatch).",
         "Edited": "Indicates manually curated calls (preserved automatically during re-analysis).",
@@ -552,6 +572,13 @@ class GenotypesModel(QAbstractTableModel):
             return round(r["gq"] or 0, 2)
         if name == "Flags":
             return r["flags"]
+        if name == "Review":
+            rs = r.get("review_status") or ""
+            if rs == "reviewed":
+                return "✓ Reviewed"
+            if rs == "flagged":
+                return "⚑ Flagged"
+            return ""
         if name == "Historical":
             return r["hist"]
         if name == "Match":
@@ -570,9 +597,11 @@ class GenotypesModel(QAbstractTableModel):
         if role == Qt.TextAlignmentRole:
             if name.startswith(("Size ", "Height ")) or name == "GQ":
                 return int(Qt.AlignRight | Qt.AlignVCenter)
-            if name.startswith("Allele ") or name in ("Match", "Edited"):
+            if name.startswith("Allele ") or name in ("Match", "Edited", "Review"):
                 return int(Qt.AlignCenter)
-        if role == Qt.FontRole and name.startswith("Allele "):
+        if role == Qt.FontRole and (
+            name.startswith("Allele ") or (name == "Review" and (r.get("review_status") or "") in ("reviewed", "flagged"))
+        ):
             f = QFont()
             f.setBold(True)
             return f
@@ -584,19 +613,61 @@ class GenotypesModel(QAbstractTableModel):
             return -1 if v is None else v
         if role == Qt.BackgroundRole:
             tok = active_theme_tokens()
+            dark = bool(tok["dark"])
             if r["match"] == "Mismatch":
                 return QBrush(QColor(str(tok["row_mismatch"])))
+            if (r.get("review_status") or "") == "flagged":
+                return QBrush(QColor("#3A2A14" if dark else "#FFF4E5"))
             if r["edited"]:
                 return QBrush(QColor(str(tok["row_edited"])))
         if role == Qt.ForegroundRole:
             dark = bool(active_theme_tokens()["dark"])
             if name == "Dye":
                 return QBrush(dye_qcolor(r["dye"]))
+            if name == "Review":
+                rs = r.get("review_status") or ""
+                if rs == "reviewed":
+                    return QBrush(QColor("#4ADE80" if dark else "#15803D"))
+                if rs == "flagged":
+                    return QBrush(QColor("#FBBF24" if dark else "#B45309"))
             if name == "Match" and r["match"] == "Mismatch":
                 return QBrush(QColor("#F87171" if dark else "#B91C1C"))
             if name == "Match" and r["match"] == "Pass":
                 return QBrush(QColor("#4ADE80" if dark else "#15803D"))
         return None
+
+    def _apply_review_statuses(self, pid: int, updates: List[Tuple[int, str, str]]):
+        for sid, marker, status in updates:
+            self.ar.set_call_review_status(pid, sid, marker, status)
+        if self.pid == pid and updates:
+            upd_map = {(int(sid), str(mk)): str(st) for sid, mk, st in updates}
+            for row_i, r in enumerate(self.rows):
+                key = (int(r["sample_id"]), str(r["marker"]))
+                if key in upd_map:
+                    r["review_status"] = upd_map[key]
+                    self.dataChanged.emit(self.index(row_i, 0), self.index(row_i, len(self.cols) - 1))
+        self.reviewStatusChanged.emit(pid)
+
+    def set_review_statuses(self, target_rows: Sequence[dict], new_status: str) -> int:
+        if self.pid is None:
+            return 0
+        norm = str(new_status or "").strip().lower()
+        if norm not in ("", "reviewed", "flagged"):
+            return 0
+        changes: List[Tuple[int, str, str, str]] = []
+        for r in target_rows:
+            old_s = str(r.get("review_status") or "").strip().lower()
+            if old_s != norm:
+                changes.append((int(r["sample_id"]), str(r["marker"]), old_s, norm))
+        if not changes:
+            return 0
+        verb = {"reviewed": "mark reviewed", "flagged": "flag for review", "": "clear review status"}[norm]
+        lbl = f"{verb} ({len(changes)} marker{'s' if len(changes) != 1 else ''})"
+        if self.undo_stack is not None:
+            self.undo_stack.push(SetMarkerReviewStatusCommand(self, self.pid, changes, lbl))
+        else:
+            self._apply_review_statuses(self.pid, [(sid, mk, ns) for sid, mk, _, ns in changes])
+        return len(changes)
 
     def _apply_comment(self, pid: int, sid: int, marker: str, value: str):
         with self.ar.con:
@@ -646,6 +717,7 @@ class SortFilterProxy(QSortFilterProxyModel):
         self.only_mismatch = False
         self.only_flagged = False
         self.only_unreviewed = False
+        self.review_filter = "all"  # 'all', 'flagged', 'reviewed', 'unreviewed'
         self.multi_sort_specs: List[Tuple[int, Qt.SortOrder]] = []
         self._use_multi_specs = False
         self._internal_sorting = False
@@ -729,8 +801,15 @@ class SortFilterProxy(QSortFilterProxyModel):
                 return False
         elif isinstance(m, GenotypesModel):
             r = m.rows[row]
+            rs = str(r.get("review_status") or "").strip().lower()
             if self.only_mismatch and r["match"] != "Mismatch":
                 return False
-            if self.only_flagged and r["status"] == "pass":
+            if self.only_flagged and r["status"] == "pass" and rs != "flagged":
+                return False
+            if self.review_filter == "flagged" and rs != "flagged":
+                return False
+            if self.review_filter == "reviewed" and rs != "reviewed":
+                return False
+            if self.review_filter == "unreviewed" and rs != "":
                 return False
         return super().filterAcceptsRow(row, parent)

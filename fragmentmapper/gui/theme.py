@@ -8,9 +8,9 @@ import sys
 from typing import Dict, Optional
 
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPen
-from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPainter, QPalette, QPen
+from PySide6.QtWidgets import QApplication, QLayout, QProxyStyle, QSizePolicy, QStyle
 
 from ..core.panels import DYE_COLOURS, DYE_HEX
 
@@ -1225,3 +1225,117 @@ def style_clean_plot(
 
 
 style_pubr_plot = style_clean_plot
+
+
+class FlowLayout(QLayout):
+    """Responsive wrapping horizontal layout so button bars wrap instead of blocking window shrinking."""
+
+    def __init__(self, parent=None, margin: int = 0, h_spacing: int = 6, v_spacing: int = 4):
+        super().__init__(parent)
+        self._items: list = []
+        self._h_space = int(h_spacing)
+        self._v_space = int(v_spacing)
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self):
+        while self._items:
+            item = self._items.pop()
+            del item
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect):
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+        for item in self._items:
+            w_hint = item.sizeHint()
+            next_x = x + w_hint.width() + self._h_space
+            if next_x - self._h_space > eff.right() and line_h > 0:
+                x = eff.x()
+                y = y + line_h + self._v_space
+                next_x = x + w_hint.width() + self._h_space
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), w_hint))
+            x = next_x
+            line_h = max(line_h, w_hint.height())
+        return y + line_h - rect.y() + m.bottom()
+
+
+STANDARD_RESIZABLE_WINDOW_FLAGS = (
+    Qt.Window
+    | Qt.WindowTitleHint
+    | Qt.WindowSystemMenuHint
+    | Qt.WindowMinimizeButtonHint
+    | Qt.WindowMaximizeButtonHint
+    | Qt.WindowCloseButtonHint
+)
+
+
+def configure_resizable_window(widget) -> None:
+    """Give top-level tool windows native OS minimize/maximize/snap flags."""
+    widget.setWindowFlags(STANDARD_RESIZABLE_WINDOW_FLAGS)
+
+
+def clamp_window_to_screen(
+    widget,
+    pref_w: int,
+    pref_h: int,
+    *,
+    min_w: int = 520,
+    min_h: int = 380,
+    fill_ratio: float = 0.92,
+) -> QSize:
+    """Resize *widget* to fit comfortably within the active display's available geometry."""
+    w, h = int(pref_w), int(pref_h)
+    screen = None
+    try:
+        screen = widget.screen() or QGuiApplication.primaryScreen()
+    except Exception:
+        screen = QGuiApplication.primaryScreen()
+    if screen is not None:
+        avail = screen.availableGeometry()
+        if avail.width() >= 640 and avail.height() >= 480:
+            max_w = max(min_w, int(avail.width() * fill_ratio))
+            max_h = max(min_h, int(avail.height() * fill_ratio))
+            w = min(w, max_w)
+            h = min(h, max_h)
+    widget.resize(w, h)
+    return QSize(w, h)

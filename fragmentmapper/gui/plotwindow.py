@@ -202,6 +202,33 @@ class BatchToggleReviewedCommand(QUndoCommand):
         self._apply(False)
 
 
+class SetPlotMarkerReviewCommand(QUndoCommand):
+    """Undoable per-marker review status ('', 'reviewed', 'flagged') from Samples Plot."""
+
+    def __init__(self, win: "PlotWindow", sid: int, marker: str, old_status: str, new_status: str):
+        verb = {"reviewed": "mark reviewed", "flagged": "flag for review", "": "clear review status"}[new_status]
+        super().__init__(f"{verb} ({marker})")
+        self.ar, self.pid = win.ar, win.pid
+        self.win = win
+        self.sid = int(sid)
+        self.marker = str(marker)
+        self.old_status = str(old_status or "")
+        self.new_status = str(new_status or "")
+
+    def _apply(self, val: str):
+        self.ar.set_call_review_status(self.pid, self.sid, self.marker, val)
+        try:
+            self.win._apply_marker_review_ui(self.sid, self.marker, val)
+        except RuntimeError:
+            pass
+
+    def redo(self):
+        self._apply(self.new_status)
+
+    def undo(self):
+        self._apply(self.old_status)
+
+
 class EditCommentCommand(QUndoCommand):
     """Undoable marker comment edit made from the Samples Plot context menu."""
 
@@ -420,6 +447,7 @@ class Pane:
         self.plot: Optional[pg.PlotItem] = None
         self.cached: Optional[CachedSampleData] = None
         self.calls: Dict[str, MarkerCall] = {}
+        self.review_statuses: Dict[str, str] = {}
         self.labels: List = []
         self.curves: List[pg.PlotDataItem] = []
         self.pullup_fills: List[pg.PlotCurveItem] = []
@@ -570,9 +598,9 @@ class PlotWindow(QMainWindow):
 
         self.overlay_samples_chk = QCheckBox("Overlay")
         self.overlay_samples_chk.setToolTip(
-            "Overlay Samples: when Split Dyes is active, overlay all samples on the current page in one pane per dye channel"
+            "Overlay Samples: plot all selected/project samples together in one graph "
+            "(or one graph per dye when Split Dyes is checked) — ideal for setting allele bins"
         )
-        self.overlay_samples_chk.setEnabled(False)
         self.overlay_samples_chk.toggled.connect(self._on_overlay_samples_toggled)
         tb.addWidget(self.overlay_samples_chk)
 
@@ -1270,19 +1298,14 @@ class PlotWindow(QMainWindow):
         self.chk_count_lbl.setText(f"{len(self.checked_sids)}/{len(self.all_rows)} ({n_rev} ✓)")
 
     def _on_split_dyes_toggled(self, checked: bool):
-        self.overlay_samples_chk.setEnabled(checked)
-        if not checked and self.overlay_samples_chk.isChecked():
-            self.overlay_samples_chk.blockSignals(True)
-            self.overlay_samples_chk.setChecked(False)
-            self.overlay_samples_chk.blockSignals(False)
         self.show_page(self.page, preserve_x=True)
 
     def _on_overlay_samples_toggled(self, checked: bool):
-        if checked and not self.split_dyes_chk.isChecked():
-            self.split_dyes_chk.blockSignals(True)
-            self.split_dyes_chk.setChecked(True)
-            self.split_dyes_chk.blockSignals(False)
-            self.overlay_samples_chk.setEnabled(True)
+        if checked and len(self.rows) <= 1:
+            self.status.showMessage(
+                "Overlay mode active — select 2 or more samples in the sidebar to overlay multiple samples.",
+                5000,
+            )
         self.show_page(self.page, preserve_x=True)
 
     def _on_per_page_changed(self):
@@ -1343,6 +1366,43 @@ class PlotWindow(QMainWindow):
                 self._update_pane_title(pn)
         self.sampleReviewedChanged.emit(sid, new_val)
 
+    def _apply_marker_review_ui(self, sid: int, marker: str, new_status: str):
+        for pn in self.panes:
+            if not pn.is_overlay and pn.sid == sid:
+                if new_status:
+                    pn.review_statuses[marker] = new_status
+                else:
+                    pn.review_statuses.pop(marker, None)
+                self._rebuild_pane_overlays(pn)
+                self._update_pane_title(pn)
+        self.callsChanged.emit(self.pid)
+
+    def set_marker_review_status(self, pn: Pane, marker: str, new_status: str):
+        if pn.is_overlay:
+            return
+        if marker not in pn.calls:
+            self.status.showMessage(f"Analyze this sample first before marking {marker}.", 4000)
+            return
+        norm = str(new_status or "").strip().lower()
+        old_s = str(pn.review_statuses.get(marker, "") or "").strip().lower()
+        if old_s == norm:
+            return
+        self.undo.push(SetPlotMarkerReviewCommand(self, pn.sid, marker, old_s, norm))
+        lbl = {"reviewed": "✓ Reviewed", "flagged": "⚑ Flagged", "": "Unreviewed"}[norm]
+        self.status.showMessage(f"{pn.row['file_name']} · {marker} marked {lbl} (Ctrl+Z to undo).", 5000)
+
+    def reload_marker_review_statuses(self):
+        """Sync per-marker ✓/⚑ badges in open panes after changes in the Genotypes table."""
+        all_rev = self.ar.project_call_review_statuses(self.pid)
+        for pn in self.panes:
+            if pn.is_overlay:
+                continue
+            pn.review_statuses = {
+                mk: st for (sid, mk), st in all_rev.items() if sid == pn.sid
+            }
+            self._rebuild_pane_overlays(pn)
+            self._update_pane_title(pn)
+
     def reset_default_layout(self):
         """Restore default channels, overlays, sample checks, and Genotyping Region zoom."""
         self.sample_filter.blockSignals(True)
@@ -1363,7 +1423,6 @@ class PlotWindow(QMainWindow):
 
         self.overlay_samples_chk.blockSignals(True)
         self.overlay_samples_chk.setChecked(False)
-        self.overlay_samples_chk.setEnabled(False)
         self.overlay_samples_chk.blockSignals(False)
 
         self.edit_bins_btn.blockSignals(True)
@@ -1449,11 +1508,12 @@ class PlotWindow(QMainWindow):
             self._rebuild_pane_overlays(pn)
 
     def _on_dye_toggled(self):
-        if self.split_dyes_chk.isChecked():
+        if self.split_dyes_chk.isChecked() or self.edit_bins_btn.isChecked():
             self.show_page(self.page, preserve_x=True)
             return
         for pn in self.panes:
             self._rebuild_pane_overlays(pn)
+            self._update_pane_title(pn)
         self.redraw_curves()
 
     def export_plots_dialog(self):
@@ -1520,17 +1580,22 @@ class PlotWindow(QMainWindow):
             return None
         cd = CachedSampleData(ana)
         self.cache[sid] = cd
-        while len(self.cache) > 96:
+        max_cache = min(300, max(128, len(self.all_rows) + 16))
+        while len(self.cache) > max_cache:
             self.cache.popitem(last=False)
         return cd
 
     def load_calls(self, pane: Pane):
         pane.calls = {}
+        pane.review_statuses = {}
         for r in self.ar.con.execute(
-            "SELECT marker, call_json FROM calls WHERE project_id=? AND sample_id=?",
+            "SELECT marker, call_json, COALESCE(review_status, '') FROM calls WHERE project_id=? AND sample_id=?",
             (self.pid, pane.sid),
         ):
             pane.calls[r[0]] = MarkerCall.from_dict(json.loads(r[1]))
+            rs = str(r[2] or "").strip().lower()
+            if rs:
+                pane.review_statuses[str(r[0])] = rs
 
     def panel(self, pane: Pane) -> Optional[Panel]:
         return self.an._panels.get(pane.row.get("panel") or "")
@@ -1555,29 +1620,47 @@ class PlotWindow(QMainWindow):
         tok = active_theme_tokens()
         txt_col = str(tok["text"])
         muted_col = str(tok["text_muted"])
-        if pane.is_overlay and pane.forced_dye is not None:
-            dn = DYE_COLOURS[pane.forced_dye]
-            dc = theme_dye_hex(dn)
-            ov_pal = _overlay_palette()
-            legend_parts = []
-            for idx_o, r_o in enumerate(pane.overlay_rows[:12]):
-                c_hex = ov_pal[idx_o % len(ov_pal)]
-                glyph = "━" if idx_o < len(ov_pal) else "┄"
-                short_name = r_o.get("sample_name") or r_o["file_name"]
-                if len(short_name) > 18:
-                    short_name = short_name[:17] + "…"
-                bold_s = "font-weight:700;" if r_o["sample_id"] == pane.sid else ""
-                legend_parts.append(
-                    f"<span style='color:{c_hex}; font-weight:700;'>{glyph}</span> "
-                    f"<span style='color:{txt_col}; {bold_s}'>{short_name}</span>"
+        if pane.is_overlay:
+            n_ov = len(pane.overlay_rows)
+            n_active = len(self.rows)
+            cap_note = f" (showing first {n_ov} of {n_active})" if n_ov < n_active else ""
+            if pane.forced_dye is not None:
+                dn = DYE_COLOURS[pane.forced_dye]
+                dc = theme_dye_hex(dn)
+                ov_pal = _overlay_palette()
+                legend_parts = []
+                for idx_o, r_o in enumerate(pane.overlay_rows[:10]):
+                    c_hex = ov_pal[idx_o % len(ov_pal)]
+                    glyph = "━" if idx_o < len(ov_pal) else "┄"
+                    short_name = r_o.get("sample_name") or r_o["file_name"]
+                    if len(short_name) > 18:
+                        short_name = short_name[:17] + "…"
+                    bold_s = "font-weight:700;" if r_o["sample_id"] == pane.sid else ""
+                    legend_parts.append(
+                        f"<span style='color:{c_hex}; font-weight:700;'>{glyph}</span> "
+                        f"<span style='color:{txt_col}; {bold_s}'>{short_name}</span>"
+                    )
+                if n_ov > 10:
+                    legend_parts.append(f"<span style='color:{muted_col};'>+{n_ov - 10} more (hover traces to identify)</span>")
+                title = (
+                    f"<span style='color:{dc}; font-weight:700;'>{dn.capitalize()} Channel</span>"
+                    f" <span style='color:{muted_col};'>({n_ov} samples overlaid{cap_note})</span>"
+                    f"  &nbsp;&nbsp; " + " &nbsp; ".join(legend_parts)
                 )
-            if len(pane.overlay_rows) > 12:
-                legend_parts.append(f"<span style='color:{muted_col};'>+{len(pane.overlay_rows) - 12} more</span>")
-            title = (
-                f"<span style='color:{dc}; font-weight:700;'>{dn.capitalize()} Channel</span>"
-                f" <span style='color:{muted_col};'>({len(pane.overlay_rows)} overlaid)</span>"
-                f"  &nbsp;&nbsp; " + " &nbsp; ".join(legend_parts)
-            )
+            else:
+                vis_d = self.visible_dyes() or [0]
+                dye_chips = []
+                for di in vis_d:
+                    if di < len(DYE_COLOURS):
+                        dn = DYE_COLOURS[di]
+                        dc = theme_dye_hex(dn)
+                        dye_chips.append(f"<span style='color:{dc}; font-weight:700;'>━ {dn.capitalize()}</span>")
+                title = (
+                    f"<span style='color:{txt_col}; font-weight:700;'>All-Sample Overlay</span>"
+                    f" <span style='color:{muted_col};'>({n_ov} samples{cap_note})</span>"
+                    f"  &nbsp;&nbsp; " + " &nbsp; ".join(dye_chips)
+                    + f"  &nbsp;&nbsp; <span style='color:{muted_col};'>Hover any trace to identify sample · use Edit Bins to adjust bins</span>"
+                )
             pane.plot.setTitle(title, size="8.4pt", justify="left")
             return
 
@@ -1589,6 +1672,17 @@ class PlotWindow(QMainWindow):
             dc = theme_dye_hex(dn)
             dye_tag = f"  ·  <span style='color:{dc}; font-weight:700;'>[{dn.capitalize()}]</span>"
         rev_tag = "   <span style='color:#248A3D; font-weight:700;'>✓ Reviewed</span>" if row.get("reviewed") else ""
+        mk_flag_list = sorted(mk for mk, st in pane.review_statuses.items() if st == "flagged")
+        mk_rev_cnt = sum(1 for st in pane.review_statuses.values() if st == "reviewed")
+        mk_tags = ""
+        if mk_flag_list:
+            f_str = ", ".join(mk_flag_list[:4]) + (f" +{len(mk_flag_list) - 4}" if len(mk_flag_list) > 4 else "")
+            f_col = "#FBBF24" if is_dark_theme() else "#B45309"
+            mk_tags += f"   <span style='color:{f_col}; font-weight:700;'>⚑ {f_str}</span>"
+        if mk_rev_cnt > 0 and not row.get("reviewed"):
+            tot_m = len(pane.calls) or mk_rev_cnt
+            r_col = "#4ADE80" if is_dark_theme() else "#15803D"
+            mk_tags += f"   <span style='color:{r_col}; font-weight:600;'>✓ {mk_rev_cnt}/{tot_m}</span>"
         title = f"<span style='color:{txt_col}; font-weight:600;'>{row['file_name']}</span>{sname}{dye_tag}"
         if pane.ana is not None and not pane.ana.sizing.ok:
             title += "   <span style='color:#C9342B; font-weight:600;'>(Sizing failed — open Size Match Editor)</span>"
@@ -1596,7 +1690,7 @@ class PlotWindow(QMainWindow):
             sq_col = "#248A3D" if pane.ana.sizing.sq >= 0.75 else "#C98A00"
             ov_tag = " (Override)" if pane.ana.sizing.sq_override else ""
             title += f"   <span style='color:{sq_col}; font-weight:600;'>SQ {pane.ana.sizing.sq:.2f}{ov_tag}</span>"
-        title += rev_tag
+        title += rev_tag + mk_tags
         pane.plot.setTitle(title, size="8.8pt", justify="left")
 
     def show_page(self, page: int, preserve_x: bool = False):
@@ -1633,14 +1727,19 @@ class PlotWindow(QMainWindow):
             cursor = Qt.OpenHandCursor if pan_active else Qt.CrossCursor
             vis_dyes = self.visible_dyes() or [0]
             split_mode = self.split_dyes_chk.isChecked()
-            overlay_mode = split_mode and self.overlay_samples_chk.isChecked() and len(page_rows) > 1
+            overlay_mode = self.overlay_samples_chk.isChecked() and len(active) > 1
+            max_overlay_samples = 200
+            ov_rows = active[:max_overlay_samples] if overlay_mode else []
 
             # Build list of (primary_row, forced_dye, overlay_rows) pane specs
             specs: List[Tuple[dict, Optional[int], Optional[List[dict]]]] = []
             if overlay_mode:
-                primary = next((r for r in page_rows if r["sample_id"] == self.last_active_sid), page_rows[0])
-                for d in vis_dyes:
-                    specs.append((primary, d, page_rows))
+                primary = next((r for r in ov_rows if r["sample_id"] == self.last_active_sid), ov_rows[0])
+                if split_mode:
+                    for d in vis_dyes:
+                        specs.append((primary, d, ov_rows))
+                else:
+                    specs.append((primary, None, ov_rows))
             else:
                 for row in page_rows:
                     if split_mode:
@@ -1688,17 +1787,26 @@ class PlotWindow(QMainWindow):
                 self.redraw_curves(pane)
 
             if self.edit_bins_btn.isChecked() and self.panes:
-                self._install_interactive_bin_editors(self.panes[0])
+                if overlay_mode and split_mode:
+                    for pn_e in self.panes:
+                        self._install_interactive_bin_editors(pn_e)
+                else:
+                    self._install_interactive_bin_editors(self.panes[0])
 
-            self.setWindowTitle(
-                f"Samples Plot — Page {page + 1}/{n_pages} ({len(active)} shown of {len(self.all_rows)} samples)"
-            )
+            if overlay_mode:
+                self.setWindowTitle(
+                    f"Samples Plot — Overlay ({len(ov_rows)} of {len(self.all_rows)} samples)"
+                )
+            else:
+                self.setWindowTitle(
+                    f"Samples Plot — Page {page + 1}/{n_pages} ({len(active)} shown of {len(self.all_rows)} samples)"
+                )
 
-            page_sids = {r["sample_id"] for r in page_rows}
+            shown_sids = {r["sample_id"] for r in (ov_rows if overlay_mode else page_rows)}
             self.list.blockSignals(True)
             for k in range(self.list.count()):
                 it = self.list.item(k)
-                it.setSelected(it.data(Qt.UserRole) in page_sids)
+                it.setSelected(it.data(Qt.UserRole) in shown_sids)
             self.list.blockSignals(False)
 
             if first is not None:
@@ -2081,11 +2189,18 @@ class PlotWindow(QMainWindow):
                             if abs(b_off - 1.0) > 1e-4
                             else f" [off {a_off:+.2f} bp]"
                         )
-                    bare_txt = m.name
-                    short_txt = m.name + off_tag
-                    compact_txt = (f"{m.name} ({m.min_bp:g}–{m.max_bp:g})" if show_bp else m.name) + off_tag
-                    full_txt = (f"{m.name} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else m.name) + off_tag
-                    t = pg.TextItem(full_txt, color=theme_dye_hex(m.dye), anchor=(0.5, 0.0))
+                    rev_s = "" if pane.is_overlay else pane.review_statuses.get(m.name, "")
+                    rev_badge = " ✓" if rev_s == "reviewed" else (" ⚑" if rev_s == "flagged" else "")
+                    bare_txt = m.name + rev_badge
+                    short_txt = m.name + rev_badge + off_tag
+                    compact_txt = (f"{m.name}{rev_badge} ({m.min_bp:g}–{m.max_bp:g})" if show_bp else (m.name + rev_badge)) + off_tag
+                    full_txt = (f"{m.name}{rev_badge} ({m.min_bp:g}–{m.max_bp:g} bp)" if show_bp else (m.name + rev_badge)) + off_tag
+                    lbl_col = (
+                        ("#FBBF24" if is_dark_theme() else "#B45309")
+                        if rev_s == "flagged"
+                        else theme_dye_hex(m.dye)
+                    )
+                    t = pg.TextItem(full_txt, color=lbl_col, anchor=(0.5, 0.0))
                     t.setFont(mfont)
                     t.setZValue(5)
                     plt.addItem(t, ignoreBounds=True)
@@ -2200,48 +2315,98 @@ class PlotWindow(QMainWindow):
             if pn.cached is None:
                 pn.plot.addItem(pg.TextItem("Size standard / method not set for this sample", color="#C9342B"))
                 continue
-            if pn.is_overlay and pn.forced_dye is not None:
-                d = pn.forced_dye
-                for idx_o, (r_o, cd_o) in enumerate(pn.overlay_cached):
-                    if cd_o is None:
-                        continue
-                    bp_o = cd_o.ana.sizing.ok
-                    xo = cd_o.x_bp if bp_o else cd_o.x_scan
-                    yso = cd_o.y_bp if bp_o else cd_o.y_scan
-                    if len(xo) == 0 or d >= len(yso):
-                        continue
-                    c_hex = ov_pal[idx_o % len(ov_pal)]
-                    col_o = QColor(c_hex)
-                    is_primary = r_o["sample_id"] == pn.sid
-                    width = (lw_base + 0.6) if is_primary else max(0.9, lw_base - 0.1)
-                    dashed = idx_o >= len(ov_pal)
-                    style = Qt.DashLine if dashed else Qt.SolidLine
-                    alpha = 255 if is_primary else 215
-                    col_o.setAlpha(alpha)
-                    zval = 2 if is_primary else 1
-                    c = pg.PlotDataItem(xo, yso[d], pen=pg.mkPen(col_o, width=width, style=style))
-                    c.setZValue(zval)
-                    pn.plot.addItem(c)
-                    c.setDownsampling(auto=True, method="peak")
-                    c.setClipToView(True)
-                    pn.curves.append(c)
-                    pn.overlay_traces.append(
-                        {
-                            "sid": r_o["sample_id"],
-                            "name": r_o.get("sample_name") or r_o["file_name"],
-                            "file_name": r_o["file_name"],
-                            "color": c_hex,
-                            "dashed": dashed,
-                            "is_primary": is_primary,
-                            "bp": bp_o,
-                            "x": xo,
-                            "y": yso[d],
-                            "curve": c,
-                            "base_width": width,
-                            "base_alpha": alpha,
-                            "base_z": zval,
-                        }
-                    )
+            if pn.is_overlay:
+                n_ov = max(1, len(pn.overlay_cached))
+                if pn.forced_dye is not None:
+                    d = pn.forced_dye
+                    base_alpha = 215 if n_ov <= 8 else max(70, min(195, int(1450 / n_ov)))
+                    for idx_o, (r_o, cd_o) in enumerate(pn.overlay_cached):
+                        if cd_o is None:
+                            continue
+                        bp_o = cd_o.ana.sizing.ok
+                        xo = cd_o.x_bp if bp_o else cd_o.x_scan
+                        yso = cd_o.y_bp if bp_o else cd_o.y_scan
+                        if len(xo) == 0 or d >= len(yso):
+                            continue
+                        c_hex = ov_pal[idx_o % len(ov_pal)]
+                        col_o = QColor(c_hex)
+                        is_primary = r_o["sample_id"] == pn.sid
+                        width = (lw_base + 0.5) if (is_primary and n_ov <= 12) else max(0.85, lw_base - 0.15)
+                        dashed = idx_o >= len(ov_pal) and n_ov <= 16
+                        style = Qt.DashLine if dashed else Qt.SolidLine
+                        alpha = 245 if (is_primary and n_ov <= 12) else base_alpha
+                        col_o.setAlpha(alpha)
+                        zval = 2 if is_primary else 1
+                        c = pg.PlotDataItem(xo, yso[d], pen=pg.mkPen(col_o, width=width, style=style))
+                        c.setZValue(zval)
+                        pn.plot.addItem(c)
+                        c.setDownsampling(auto=True, method="peak")
+                        c.setClipToView(True)
+                        pn.curves.append(c)
+                        pn.overlay_traces.append(
+                            {
+                                "sid": r_o["sample_id"],
+                                "name": r_o.get("sample_name") or r_o["file_name"],
+                                "file_name": r_o["file_name"],
+                                "color": c_hex,
+                                "dye_label": "",
+                                "dashed": dashed,
+                                "is_primary": is_primary,
+                                "bp": bp_o,
+                                "x": xo,
+                                "y": yso[d],
+                                "curve": c,
+                                "base_width": width,
+                                "base_alpha": alpha,
+                                "base_z": zval,
+                            }
+                        )
+                else:
+                    vis_d = self.pane_Visible_dyes(pn)
+                    base_alpha = 205 if n_ov <= 4 else max(55, min(185, int(1100 / n_ov)))
+                    for idx_o, (r_o, cd_o) in enumerate(pn.overlay_cached):
+                        if cd_o is None:
+                            continue
+                        bp_o = cd_o.ana.sizing.ok
+                        xo = cd_o.x_bp if bp_o else cd_o.x_scan
+                        yso = cd_o.y_bp if bp_o else cd_o.y_scan
+                        if len(xo) == 0:
+                            continue
+                        is_primary = r_o["sample_id"] == pn.sid
+                        width = (lw_base + 0.35) if (is_primary and n_ov <= 8) else max(0.8, lw_base - 0.15)
+                        alpha = min(235, base_alpha + 25) if (is_primary and n_ov <= 8) else base_alpha
+                        zval = 2 if is_primary else 1
+                        for d in vis_d:
+                            if d >= len(yso):
+                                continue
+                            dn = DYE_COLOURS[d] if d < len(DYE_COLOURS) else f"ch{d+1}"
+                            c_hex = theme_dye_hex(dn)
+                            col_o = QColor(c_hex)
+                            col_o.setAlpha(alpha)
+                            c = pg.PlotDataItem(xo, yso[d], pen=pg.mkPen(col_o, width=width))
+                            c.setZValue(zval)
+                            pn.plot.addItem(c)
+                            c.setDownsampling(auto=True, method="peak")
+                            c.setClipToView(True)
+                            pn.curves.append(c)
+                            pn.overlay_traces.append(
+                                {
+                                    "sid": r_o["sample_id"],
+                                    "name": r_o.get("sample_name") or r_o["file_name"],
+                                    "file_name": r_o["file_name"],
+                                    "color": c_hex,
+                                    "dye_label": dn.capitalize(),
+                                    "dashed": False,
+                                    "is_primary": is_primary,
+                                    "bp": bp_o,
+                                    "x": xo,
+                                    "y": yso[d],
+                                    "curve": c,
+                                    "base_width": width,
+                                    "base_alpha": alpha,
+                                    "base_z": zval,
+                                }
+                            )
             else:
                 bp = pn.ana.sizing.ok
                 x = pn.cached.x_bp if bp else pn.cached.x_scan
@@ -2332,7 +2497,7 @@ class PlotWindow(QMainWindow):
         for t, *_ in pane.labels:
             pane.plot.removeItem(t)
         pane.labels = []
-        if pane.cached is None:
+        if pane.cached is None or pane.is_overlay:
             return
         mode = self.label_cb.currentIndex()
         if mode == 3:
@@ -2932,12 +3097,21 @@ class PlotWindow(QMainWindow):
         if target is None:
             return
         if target._hovered_idx is not None:
-            for tr in target.overlay_traces:
-                col = QColor(tr["color"])
-                col.setAlpha(tr["base_alpha"])
-                style = Qt.DashLine if tr["dashed"] else Qt.SolidLine
-                tr["curve"].setPen(pg.mkPen(col, width=tr["base_width"], style=style))
-                tr["curve"].setZValue(tr["base_z"])
+            if len(target.overlay_traces) > 32:
+                if 0 <= target._hovered_idx < len(target.overlay_traces):
+                    tr = target.overlay_traces[target._hovered_idx]
+                    col = QColor(tr["color"])
+                    col.setAlpha(tr["base_alpha"])
+                    style = Qt.DashLine if tr["dashed"] else Qt.SolidLine
+                    tr["curve"].setPen(pg.mkPen(col, width=tr["base_width"], style=style))
+                    tr["curve"].setZValue(tr["base_z"])
+            else:
+                for tr in target.overlay_traces:
+                    col = QColor(tr["color"])
+                    col.setAlpha(tr["base_alpha"])
+                    style = Qt.DashLine if tr["dashed"] else Qt.SolidLine
+                    tr["curve"].setPen(pg.mkPen(col, width=tr["base_width"], style=style))
+                    tr["curve"].setZValue(tr["base_z"])
             target._hovered_idx = None
         if target.hover_label is not None:
             target.hover_label.setVisible(False)
@@ -3008,17 +3182,31 @@ class PlotWindow(QMainWindow):
         idx, cx, cy, _ = hit
         tr = pn.overlay_traces[idx]
         if pn._hovered_idx != idx:
-            for i_t, t_item in enumerate(pn.overlay_traces):
-                col = QColor(t_item["color"])
-                style = Qt.DashLine if t_item["dashed"] else Qt.SolidLine
-                if i_t == idx:
-                    col.setAlpha(255)
-                    t_item["curve"].setPen(pg.mkPen(col, width=t_item["base_width"] + 1.35, style=style))
-                    t_item["curve"].setZValue(12)
-                else:
-                    col.setAlpha(95)
-                    t_item["curve"].setPen(pg.mkPen(col, width=t_item["base_width"], style=style))
-                    t_item["curve"].setZValue(t_item["base_z"])
+            if len(pn.overlay_traces) > 32:
+                if pn._hovered_idx is not None and 0 <= pn._hovered_idx < len(pn.overlay_traces):
+                    prev_t = pn.overlay_traces[pn._hovered_idx]
+                    pcol = QColor(prev_t["color"])
+                    pcol.setAlpha(prev_t["base_alpha"])
+                    pstyle = Qt.DashLine if prev_t["dashed"] else Qt.SolidLine
+                    prev_t["curve"].setPen(pg.mkPen(pcol, width=prev_t["base_width"], style=pstyle))
+                    prev_t["curve"].setZValue(prev_t["base_z"])
+                hcol = QColor(tr["color"])
+                hcol.setAlpha(255)
+                hstyle = Qt.DashLine if tr["dashed"] else Qt.SolidLine
+                tr["curve"].setPen(pg.mkPen(hcol, width=tr["base_width"] + 1.5, style=hstyle))
+                tr["curve"].setZValue(12)
+            else:
+                for i_t, t_item in enumerate(pn.overlay_traces):
+                    col = QColor(t_item["color"])
+                    style = Qt.DashLine if t_item["dashed"] else Qt.SolidLine
+                    if i_t == idx:
+                        col.setAlpha(255)
+                        t_item["curve"].setPen(pg.mkPen(col, width=t_item["base_width"] + 1.35, style=style))
+                        t_item["curve"].setZValue(12)
+                    else:
+                        col.setAlpha(min(95, t_item["base_alpha"]))
+                        t_item["curve"].setPen(pg.mkPen(col, width=t_item["base_width"], style=style))
+                        t_item["curve"].setZValue(t_item["base_z"])
             pn._hovered_idx = idx
 
         dark = is_dark_theme()
@@ -3066,11 +3254,12 @@ class PlotWindow(QMainWindow):
             else ""
         )
         unit = f"{cx:.2f} bp" if tr["bp"] else f"scan {cx:.0f}"
+        dye_sub = f" &middot; {tr['dye_label']}" if tr.get("dye_label") else ""
         html = (
             f"<div style='color:{fg}; padding:2px 5px; font-size:8.2pt; line-height:1.25;'>"
             f"<span style='color:{tr['color']}; font-weight:700;'>{glyph}</span> "
             f"<b>{name_txt}</b>{file_sub}"
-            f"<br><span style='color:{sub_fg}; font-size:7.6pt;'>{unit} &middot; {cy:,.0f} RFU</span>"
+            f"<br><span style='color:{sub_fg}; font-size:7.6pt;'>{unit} &middot; {cy:,.0f} RFU{dye_sub}</span>"
             f"</div>"
         )
         pn.hover_label.setHtml(html)
@@ -3201,7 +3390,22 @@ class PlotWindow(QMainWindow):
             a_rst = off_sub.addAction("Reset Offset to 0", lambda: self.reset_marker_offset(mk))
             a_rst.setEnabled(has_off)
 
-            menu.addSeparator()
+            if not pn.is_overlay:
+                cur_rs = pn.review_statuses.get(mk.name, "")
+                a_mrev = menu.addAction(
+                    f"✓ Mark {mk.name} as Reviewed" + (" (active)" if cur_rs == "reviewed" else ""),
+                    lambda _=False, _pn=pn, _m=mk.name: self.set_marker_review_status(_pn, _m, "reviewed"),
+                )
+                a_mflg = menu.addAction(
+                    f"⚑ Flag {mk.name} for Later Review" + (" (active)" if cur_rs == "flagged" else ""),
+                    lambda _=False, _pn=pn, _m=mk.name: self.set_marker_review_status(_pn, _m, "flagged"),
+                )
+                a_mclr = menu.addAction(
+                    f"Clear {mk.name} Review Status",
+                    lambda _=False, _pn=pn, _m=mk.name: self.set_marker_review_status(_pn, _m, ""),
+                )
+                a_mclr.setEnabled(bool(cur_rs))
+                menu.addSeparator()
             menu.addAction("Clear Calls (No Call)", lambda: self.clear_marker(pn, mk.name))
             menu.addAction("Restore Automatic Call", lambda: self.restore_auto(pn, mk.name))
             menu.addAction("Add/Edit Comment...", lambda: self.comment(pn, mk.name))

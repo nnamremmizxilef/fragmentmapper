@@ -82,11 +82,13 @@ from .preferences import AppearancePreferencesDialog
 from .sizematch import SizeMatchEditor
 from .theme import (
     ACCENT_PRESETS,
+    STANDARD_RESIZABLE_WINDOW_FLAGS,
     TABLE_DENSITY_PX,
     THEME_PRESETS,
     UiPreferences,
     active_theme_tokens,
     apply_desktop_theme,
+    clamp_window_to_screen,
     current_preferences,
     is_dark_theme,
     load_preferences,
@@ -594,7 +596,7 @@ class DetachedToolWindow(QWidget):
         project_scoped: bool = True,
         parent=None,
     ):
-        super().__init__(parent, Qt.Window)
+        super().__init__(parent, STANDARD_RESIZABLE_WINDOW_FLAGS)
         self.tool_widget = tool_widget
         self.tab_title = title
         self.icon_name = icon_name
@@ -604,8 +606,9 @@ class DetachedToolWindow(QWidget):
 
         self.setWindowTitle(tool_widget.windowTitle() or title)
         self.setWindowIcon(app_icon())
+        self.setMinimumSize(460, 340)
         sz = tool_widget.size()
-        self.resize(max(sz.width(), 1100), max(sz.height(), 720))
+        clamp_window_to_screen(self, max(sz.width(), 1020), max(sz.height(), 660))
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -644,6 +647,8 @@ class DetachedToolWindow(QWidget):
             tool_widget.set_embedded(True)
         tool_widget.setParent(self)
         tool_widget.setWindowFlags(Qt.Widget)
+        tool_widget.setMinimumSize(0, 0)
+        tool_widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.body_lay.addWidget(tool_widget)
         tool_widget.show()
 
@@ -697,7 +702,7 @@ class MainWindow(QMainWindow):
         self._proj_qc_filter: str = "all"
         self.prefs: UiPreferences = current_preferences()
         self.setWindowIcon(app_icon())
-        self.resize(1460, 860)
+        clamp_window_to_screen(self, 1420, 840)
         self._build()
         self._apply_preferences(self.prefs, save=False, retheme_app=False)
         self._restore_window_layout()
@@ -955,7 +960,7 @@ class MainWindow(QMainWindow):
 
         self.sidebar = QWidget()
         self.sidebar.setObjectName("SidebarPanel")
-        self.sidebar.setMinimumWidth(185)
+        self.sidebar.setMinimumWidth(160)
         self.sidebar.setMaximumWidth(480)
         dl = QVBoxLayout(self.sidebar)
         dl.setContentsMargins(10, 12, 10, 10)
@@ -1213,6 +1218,7 @@ class MainWindow(QMainWindow):
 
         # --- Genotypes tab ---
         self.gm = GenotypesModel(self.ar, undo_stack=self.undo)
+        self.gm.reviewStatusChanged.connect(self._on_marker_review_changed)
         self.gp = SortFilterProxy()
         self.gp.setSourceModel(self.gm)
         self.gv = QTableView()
@@ -1221,6 +1227,9 @@ class MainWindow(QMainWindow):
         self.gv.sortByColumn(-1, Qt.AscendingOrder)
         self.gv.setAlternatingRowColors(True)
         self.gv.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.gv.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.gv.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.gv.customContextMenuRequested.connect(self._genotypes_context_menu)
         self.gv.horizontalHeader().setStretchLastSection(True)
         self.gv.verticalHeader().setDefaultSectionSize(26)
         self.gv.verticalHeader().setVisible(False)
@@ -1234,23 +1243,51 @@ class MainWindow(QMainWindow):
         fl = QHBoxLayout()
         fl.setSpacing(6)
         self.g_filter = QLineEdit()
+        self.g_filter.setMinimumWidth(60)
         self.g_filter.setPlaceholderText("Filter genotypes by sample, marker, allele, dye, or flag...")
         self.g_filter.setClearButtonEnabled(True)
         self.g_filter.textChanged.connect(self.gp.setFilterFixedString)
         fl.addWidget(self.g_filter, 1)
-        self.c_flag = QCheckBox("Flagged only (GQ < Pass)")
+        self.c_flag = QCheckBox("Flagged")
+        self.c_flag.setToolTip("Show only calls with GQ below Pass threshold or manually flagged (⚑)")
         self.c_flag.toggled.connect(self._gfilter)
-        self.c_mis = QCheckBox("Mismatches vs. Historical")
+        self.c_mis = QCheckBox("Mismatches")
+        self.c_mis.setToolTip("Show only calls mismatching imported Historical reference genotypes")
         self.c_mis.toggled.connect(self._gfilter)
         fl.addWidget(self.c_flag)
         fl.addWidget(self.c_mis)
 
-        self.btn_g_sort = QPushButton("Multi-Sort...")
+        self.g_review_cb = QComboBox()
+        self.g_review_cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.g_review_cb.setMinimumContentsLength(8)
+        self.g_review_cb.setToolTip("Filter individual marker calls by manual review status")
+        self.g_review_cb.addItem("Review: All", "all")
+        self.g_review_cb.addItem("⚑ Flagged", "flagged")
+        self.g_review_cb.addItem("✓ Reviewed", "reviewed")
+        self.g_review_cb.addItem("Unreviewed", "unreviewed")
+        self.g_review_cb.currentIndexChanged.connect(lambda _idx=0: self._gfilter())
+        fl.addWidget(self.g_review_cb)
+
+        self.btn_g_rev = QPushButton("✓ Review")
+        self.btn_g_rev.setStyleSheet("padding: 3px 6px;")
+        self.btn_g_rev.setToolTip("Mark selected marker row(s) as Reviewed (independently per marker; undoable)")
+        self.btn_g_rev.clicked.connect(lambda _=False: self._set_selected_genotypes_review("reviewed"))
+        fl.addWidget(self.btn_g_rev)
+
+        self.btn_g_flag = QPushButton("⚑ Flag")
+        self.btn_g_flag.setStyleSheet("padding: 3px 6px;")
+        self.btn_g_flag.setToolTip("Flag selected marker row(s) to inspect again later (independently per marker; undoable)")
+        self.btn_g_flag.clicked.connect(lambda _=False: self._set_selected_genotypes_review("flagged"))
+        fl.addWidget(self.btn_g_flag)
+
+        self.btn_g_sort = QPushButton("Sort...")
+        self.btn_g_sort.setStyleSheet("padding: 3px 6px;")
         self.btn_g_sort.setToolTip("Sort genotypes by multiple columns (e.g. Marker → Sample Name)")
-        self.btn_g_sort.clicked.connect(lambda: self.open_multi_sort(for_genotypes=True))
+        self.btn_g_sort.clicked.connect(lambda _=False: self.open_multi_sort(for_genotypes=True))
         fl.addWidget(self.btn_g_sort)
 
-        self.btn_g_export = QPushButton("Quick Export ▾")
+        self.btn_g_export = QPushButton("Export ▾")
+        self.btn_g_export.setStyleSheet("padding: 3px 6px;")
         self.btn_g_export.setToolTip(
             "Fast one-click export of the genotype table as Long, Wide Matrix, or Binary 0/1 "
             "in .txt/.tsv, .csv, .html, or directly to the clipboard without opening Export Studio"
@@ -1481,7 +1518,72 @@ class MainWindow(QMainWindow):
     def _gfilter(self):
         self.gp.only_flagged = self.c_flag.isChecked()
         self.gp.only_mismatch = self.c_mis.isChecked()
+        self.gp.review_filter = str(self.g_review_cb.currentData() or "all") if hasattr(self, "g_review_cb") else "all"
         self.gp.invalidate()
+
+    def _selected_genotype_rows(self) -> List[dict]:
+        if self.gv.selectionModel() is None:
+            return []
+        src_rows = sorted(
+            {self.gp.mapToSource(idx).row() for idx in self.gv.selectionModel().selectedRows()}
+        )
+        return [self.gm.rows[r] for r in src_rows if 0 <= r < len(self.gm.rows)]
+
+    def _set_selected_genotypes_review(self, status: str):
+        sel = self._selected_genotype_rows()
+        if not sel:
+            QMessageBox.information(
+                self,
+                "Marker Review Status",
+                "Select one or more rows in the Genotypes table first (Cmd/Ctrl+Click or Shift+Click for multiple).",
+            )
+            return
+        n = self.gm.set_review_statuses(sel, status)
+        if n > 0:
+            lbl = {"reviewed": "✓ Reviewed", "flagged": "⚑ Flagged", "": "Unreviewed"}[status]
+            self.statusBar().showMessage(f"Set {n} marker call(s) to {lbl} (Ctrl+Z to undo).", 5000)
+
+    def _on_marker_review_changed(self, pid: int):
+        if pid != self.pid:
+            return
+        for w in list(self.plot_windows):
+            if w.pid == pid and hasattr(w, "reload_marker_review_statuses"):
+                w.reload_marker_review_statuses()
+        self.refresh_projects()
+
+    def _genotypes_context_menu(self, pos: QPoint):
+        if self.pid is None:
+            return
+        idx = self.gv.indexAt(pos)
+        if idx.isValid() and not self.gv.selectionModel().isRowSelected(idx.row(), QModelIndex()):
+            self.gv.selectRow(idx.row())
+        sel = self._selected_genotype_rows()
+        if not sel:
+            return
+        menu = QMenu(self)
+        n = len(sel)
+        lbl_target = f"{sel[0]['marker']}" if n == 1 else f"{n} selected markers"
+        menu.addAction(
+            f"✓ Mark {lbl_target} as Reviewed",
+            lambda _=False: self._set_selected_genotypes_review("reviewed"),
+        )
+        menu.addAction(
+            f"⚑ Flag {lbl_target} for Later Review",
+            lambda _=False: self._set_selected_genotypes_review("flagged"),
+        )
+        menu.addAction(
+            f"Clear Review Status ({lbl_target})",
+            lambda _=False: self._set_selected_genotypes_review(""),
+        )
+        menu.addSeparator()
+        first = sel[0]
+        menu.addAction(
+            f"Inspect {first['marker']} in Samples Plot",
+            lambda _=False, g=first: self._open_plot(
+                [r for r in self.sm.rows if r["sample_id"] == g["sample_id"]], g["marker"]
+            ),
+        )
+        menu.exec(self.gv.viewport().mapToGlobal(pos))
 
     def _update_sort_buttons(self):
         ns = len(self.sp.multi_sort_specs)
@@ -1783,7 +1885,7 @@ class MainWindow(QMainWindow):
             low_gq_sids = {
                 int(x[0])
                 for x in self.ar.con.execute(
-                    "SELECT DISTINCT sample_id FROM calls WHERE project_id=? AND gq < 0.75",
+                    "SELECT DISTINCT sample_id FROM calls WHERE project_id=? AND (gq < 0.75 OR review_status = 'flagged')",
                     (int(pid),),
                 )
             }
@@ -1822,6 +1924,14 @@ class MainWindow(QMainWindow):
             return None
         dark = is_dark_theme()
         dot_cache: dict[str, object] = {}
+        call_rev = self.ar.project_call_review_statuses(pid)
+        flagged_by_sid: Dict[int, List[str]] = {}
+        reviewed_by_sid: Dict[int, List[str]] = {}
+        for (c_sid, c_mk), c_st in call_rev.items():
+            if c_st == "flagged":
+                flagged_by_sid.setdefault(c_sid, []).append(c_mk)
+            elif c_st == "reviewed":
+                reviewed_by_sid.setdefault(c_sid, []).append(c_mk)
         matched_sel: Optional[QTreeWidgetItem] = None
         for r in rows:
             sid = int(r["sample_id"])
@@ -1833,7 +1943,14 @@ class MainWindow(QMainWindow):
             status, sq = sample_sizing_status(r)
             if status not in dot_cache:
                 dot_cache[status] = status_dot_icon(status, dark=dark)
-            label = f"{sname}  ✓" if reviewed else sname
+            f_mks = sorted(flagged_by_sid.get(sid, []))
+            r_mks = sorted(reviewed_by_sid.get(sid, []))
+            badges = []
+            if reviewed:
+                badges.append("✓")
+            if f_mks:
+                badges.append(f"⚑{len(f_mks)}")
+            label = f"{sname}  {' '.join(badges)}" if badges else sname
             ch = QTreeWidgetItem([label])
             ch.setData(0, ProjectTreeWidget.ROLE_KIND, "sample")
             ch.setData(0, ProjectTreeWidget.ROLE_ID, sid)
@@ -1847,6 +1964,10 @@ class MainWindow(QMainWindow):
             meta = "  ·  ".join(x for x in (well, panel, f"{status} ({sq_txt})") if x)
             if meta:
                 tip.append(meta)
+            if f_mks:
+                tip.append(f"⚑ Flagged markers: {', '.join(f_mks)}")
+            if r_mks:
+                tip.append(f"✓ Reviewed markers: {', '.join(r_mks)}")
             tip.append("Click to select · Double-click to plot · Right-click to inspect raw/EPT")
             ch.setToolTip(0, "\n".join(tip))
             proj_item.addChild(ch)
@@ -3523,7 +3644,11 @@ class MainWindow(QMainWindow):
         self.refresh_genotypes()
 
     def _calls_changed(self):
-        QTimer.singleShot(0, self.refresh_genotypes)
+        QTimer.singleShot(0, self._refresh_after_calls_changed)
+
+    def _refresh_after_calls_changed(self):
+        self.refresh_genotypes()
+        self.refresh_projects()
 
     def plot_selected(self):
         if not self._need_project():
