@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -746,7 +747,7 @@ class MainWindow(QMainWindow):
         act(f, "Import Historical Genotypes Table...", self.import_historical_table)
         f.addSeparator()
         self.a_export_studio = act(
-            f, "Export Analysis, Plots & Report...", self._trigger_export_shortcut, "Ctrl+P", "report"
+            f, "Export Analysis, Plots && Report...", self._trigger_export_shortcut, "Ctrl+P", "report"
         )
         act(f, "Export Plots Studio...", lambda: self.open_export_studio(0), None, "export")
         self.a_export = act(f, "Quick Export Genotypes Table...", self.export_table, "Ctrl+E")
@@ -960,7 +961,7 @@ class MainWindow(QMainWindow):
 
         self.sidebar = QWidget()
         self.sidebar.setObjectName("SidebarPanel")
-        self.sidebar.setMinimumWidth(160)
+        self.sidebar.setMinimumWidth(222)
         self.sidebar.setMaximumWidth(480)
         dl = QVBoxLayout(self.sidebar)
         dl.setContentsMargins(10, 12, 10, 10)
@@ -979,8 +980,8 @@ class MainWindow(QMainWindow):
             b = QToolButton()
             b.setAutoRaise(True)
             b.setIcon(icon(ic_name))
-            b.setIconSize(QSize(13, 13))
-            b.setFixedSize(20, 20)
+            b.setIconSize(QSize(12, 12))
+            b.setFixedSize(18, 18)
             b.setStyleSheet(
                 "QToolButton { padding: 1px; border: none; border-radius: 4px; background: transparent; }"
             )
@@ -1034,30 +1035,31 @@ class MainWindow(QMainWindow):
         self.proj_filter.textChanged.connect(lambda _: self.refresh_projects())
         dl.addWidget(self.proj_filter)
 
-        qc_row = QHBoxLayout()
-        qc_row.setContentsMargins(0, 0, 0, 0)
-        qc_row.setSpacing(3)
+        qc_grid = QGridLayout()
+        qc_grid.setContentsMargins(0, 0, 0, 0)
+        qc_grid.setHorizontalSpacing(4)
+        qc_grid.setVerticalSpacing(3)
         self._proj_qc_group = QButtonGroup(self)
         self._proj_qc_group.setExclusive(True)
         self._proj_qc_btns: Dict[str, QToolButton] = {}
-        for mode_key, lbl, tip in (
+        for idx_q, (mode_key, lbl, tip) in enumerate((
             ("all", "All", "Show all samples in expanded projects"),
+            ("unreviewed", "Unreviewed", "Show only samples not yet marked Reviewed"),
             ("low_sq", "Low SQ", "Show only samples with Low / Check / Failed sizing quality"),
-            ("flagged", "Flagged", "Show only samples with Low SQ or any call with GQ < 0.75"),
-            ("unreviewed", "Unrev", "Show only samples not yet marked Reviewed"),
-        ):
+            ("flagged", "Flagged", "Show only samples with Low SQ, GQ < 0.75, or manually flagged markers (⚑)"),
+        )):
             b = QToolButton()
             b.setText(lbl)
             b.setCheckable(True)
             b.setChecked(mode_key == "all")
             b.setToolTip(tip)
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            b.setStyleSheet("QToolButton { padding: 2px 4px; font-size: 10.5px; min-height: 20px; }")
+            b.setStyleSheet("QToolButton { padding: 2px 6px; font-size: 11px; min-height: 21px; }")
             b.clicked.connect(lambda _=False, mk=mode_key: self._set_proj_qc_filter(mk))
             self._proj_qc_group.addButton(b)
             self._proj_qc_btns[mode_key] = b
-            qc_row.addWidget(b)
-        dl.addLayout(qc_row)
+            qc_grid.addWidget(b, idx_q // 2, idx_q % 2)
+        dl.addLayout(qc_grid)
 
         self.proj_tree = ProjectTreeWidget()
         self.proj_tree.setToolTip(
@@ -1168,17 +1170,19 @@ class MainWindow(QMainWindow):
         sf_row = QHBoxLayout()
         sf_row.setSpacing(6)
         self.s_filter = QLineEdit()
+        self.s_filter.setMinimumWidth(65)
         self.s_filter.setPlaceholderText("Filter samples by file, sample name, panel, well, or status...")
         self.s_filter.setClearButtonEnabled(True)
         self.s_filter.textChanged.connect(self.sp.setFilterFixedString)
         sf_row.addWidget(self.s_filter, 1)
 
-        self.s_unrev = QCheckBox("Unreviewed only")
+        self.s_unrev = QCheckBox("Unreviewed")
         self.s_unrev.setToolTip("Show only samples not yet marked as Reviewed (helpful when resuming large runs)")
         self.s_unrev.toggled.connect(self._sfilter)
         sf_row.addWidget(self.s_unrev)
 
-        self.btn_batch = QPushButton("Set for Selected ▾")
+        self.btn_batch = QPushButton("Set Selected ▾")
+        self.btn_batch.setStyleSheet("padding: 4px 10px;")
         self.btn_batch.setToolTip(
             "Assign Panel, Size Standard, Analysis Method, Sample Type, or Reviewed status to all selected samples at once"
         )
@@ -1186,6 +1190,7 @@ class MainWindow(QMainWindow):
         sf_row.addWidget(self.btn_batch)
 
         self.btn_proj_panels = QPushButton("Project Panels...")
+        self.btn_proj_panels.setStyleSheet("padding: 4px 10px;")
         self.btn_proj_panels.setToolTip(
             "Filter which installed panels appear in the Panel dropdown for this project"
         )
@@ -1193,16 +1198,19 @@ class MainWindow(QMainWindow):
         sf_row.addWidget(self.btn_proj_panels)
 
         self.btn_s_sort = QPushButton("Multi-Sort...")
+        self.btn_s_sort.setStyleSheet("padding: 4px 10px;")
         self.btn_s_sort.setToolTip("Sort samples by multiple columns (e.g. Sample Name → Panel), or Shift+Click headers")
         self.btn_s_sort.clicked.connect(lambda: self.open_multi_sort(for_genotypes=False))
         sf_row.addWidget(self.btn_s_sort)
 
         btn_fill = QPushButton("Fill Down")
+        btn_fill.setStyleSheet("padding: 4px 10px;")
         btn_fill.setToolTip("Copy top selected cell value down to all selected rows (Ctrl+D)")
         btn_fill.clicked.connect(self.fill_down)
         sf_row.addWidget(btn_fill)
 
         self.btn_inspect_raw = QPushButton("Inspect Raw / EPT")
+        self.btn_inspect_raw.setStyleSheet("padding: 4px 10px;")
         self.btn_inspect_raw.setIcon(icon("inspector"))
         self.btn_inspect_raw.setIconSize(QSize(14, 14))
         self.btn_inspect_raw.setToolTip(
@@ -1269,25 +1277,25 @@ class MainWindow(QMainWindow):
         fl.addWidget(self.g_review_cb)
 
         self.btn_g_rev = QPushButton("✓ Review")
-        self.btn_g_rev.setStyleSheet("padding: 3px 6px;")
+        self.btn_g_rev.setStyleSheet("padding: 4px 10px;")
         self.btn_g_rev.setToolTip("Mark selected marker row(s) as Reviewed (independently per marker; undoable)")
         self.btn_g_rev.clicked.connect(lambda _=False: self._set_selected_genotypes_review("reviewed"))
         fl.addWidget(self.btn_g_rev)
 
         self.btn_g_flag = QPushButton("⚑ Flag")
-        self.btn_g_flag.setStyleSheet("padding: 3px 6px;")
+        self.btn_g_flag.setStyleSheet("padding: 4px 10px;")
         self.btn_g_flag.setToolTip("Flag selected marker row(s) to inspect again later (independently per marker; undoable)")
         self.btn_g_flag.clicked.connect(lambda _=False: self._set_selected_genotypes_review("flagged"))
         fl.addWidget(self.btn_g_flag)
 
         self.btn_g_sort = QPushButton("Sort...")
-        self.btn_g_sort.setStyleSheet("padding: 3px 6px;")
+        self.btn_g_sort.setStyleSheet("padding: 4px 10px;")
         self.btn_g_sort.setToolTip("Sort genotypes by multiple columns (e.g. Marker → Sample Name)")
         self.btn_g_sort.clicked.connect(lambda _=False: self.open_multi_sort(for_genotypes=True))
         fl.addWidget(self.btn_g_sort)
 
         self.btn_g_export = QPushButton("Export ▾")
-        self.btn_g_export.setStyleSheet("padding: 3px 6px;")
+        self.btn_g_export.setStyleSheet("padding: 4px 10px;")
         self.btn_g_export.setToolTip(
             "Fast one-click export of the genotype table as Long, Wide Matrix, or Binary 0/1 "
             "in .txt/.tsv, .csv, .html, or directly to the clipboard without opening Export Studio"
@@ -1308,6 +1316,7 @@ class MainWindow(QMainWindow):
         wl.addWidget(self.tabs, 1)
         self.main_split.addWidget(workspace)
         self.main_split.setStretchFactor(1, 1)
+        self.main_split.setSizes([235, max(760, self.width() - 235)])
         self.setCentralWidget(self.main_split)
         self.statusBar().showMessage(
             "Ready — Double-click dropdown cells to edit (applies to all selected rows) · Ctrl+C / Ctrl+V copies & pastes cells · View menu customizes theme & layout."
@@ -1659,7 +1668,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Display Plots for Selected (Ctrl+L)", lambda _checked=False: self.plot_selected())
         menu.addAction("Size Match Editor for Selected (Ctrl+M)", lambda _checked=False: self.size_match())
-        menu.addAction("Sample Info / Raw Data & EPT... (Ctrl+I)", lambda _checked=False: self.inspect_selected_sample())
+        menu.addAction("Sample Info / Raw Data && EPT... (Ctrl+I)", lambda _checked=False: self.inspect_selected_sample())
         menu.addSeparator()
         menu.addAction("Remove Selected from Project", self.remove_samples)
         menu.exec(self.sv.viewport().mapToGlobal(pos))

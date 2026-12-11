@@ -3371,7 +3371,7 @@ class PlotWindow(QMainWindow):
             hit_bin = mk.bin_for(eff_vx)
             if hit_bin:
                 b_sub = menu.addMenu(f"Bin '{hit_bin.name}' ({hit_bin.size:.2f} ± {hit_bin.left:.2f} bp)")
-                b_sub.addAction("Edit Bin (Name, Size & Width)...", lambda: self.edit_bin_dialog(pn, mk, hit_bin))
+                b_sub.addAction("Edit Bin (Name, Size && Width)...", lambda: self.edit_bin_dialog(pn, mk, hit_bin))
                 b_sub.addAction("Widen Bin (+0.20 bp)", lambda: self.adjust_bin_width(pn, mk, hit_bin, 0.20))
                 b_sub.addAction("Narrow Bin (-0.20 bp)", lambda: self.adjust_bin_width(pn, mk, hit_bin, -0.20))
                 b_sub.addSeparator()
@@ -3428,7 +3428,7 @@ class PlotWindow(QMainWindow):
         menu.addAction("Default Layout", self.reset_default_layout)
         menu.addSeparator()
         menu.addAction("Toggle Peak / Sizing Table", self.peak_table_btn.toggle)
-        menu.addAction("Sample Info / Raw & EPT...", lambda: self.open_sample_inspector(pn.sid))
+        menu.addAction("Sample Info / Raw && EPT...", lambda: self.open_sample_inspector(pn.sid))
         menu.addAction("Open Size Match Editor...", lambda: self.openSizeMatch.emit([pn.sid]))
         menu.addAction("Export / Print Plots...", self.export_plots_dialog)
         menu.exec(screen_pos.toPoint())

@@ -1018,6 +1018,7 @@ QPushButton#PrimaryButton {
     color: #FFFFFF;
     border: 1px solid {accent_hover};
     font-weight: 600;
+    padding: 5px 15px;
 }
 QPushButton#PrimaryButton:hover {
     background-color: {accent_hover};

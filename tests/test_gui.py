@@ -1526,3 +1526,142 @@ def test_v043_overlay_per_marker_review_and_laptop_windows(qapp, tmp_path):
     win.close()
 
 
+def test_v044_zero_unescaped_ampersands_and_zero_clipped_controls(qapp, tmp_path):
+    """Regression guard across every main surface & dialog:
+    1. No unescaped single '&' (rendering as mnemonic underscore '_') in any visible button,
+       checkbox, groupbox, tab, or menu action (beyond intentional top-level menu accelerators).
+    2. No clipped/squashed buttons (e.g. UpdateDialog 'Download & Install', sidebar QC chips,
+       SizeMatchEditor top controls at narrow laptop width, or Export Studio controls).
+    """
+    import re
+    from PySide6.QtGui import QFont, QFontMetrics
+    from PySide6.QtWidgets import QAbstractButton, QCheckBox, QGroupBox, QLabel, QRadioButton, QTabBar, QToolButton
+    from fragmentmapper.core.archive import Archive
+    from fragmentmapper.core.mockdata import load_demo_project
+    from fragmentmapper.core.updater import ReleaseAsset, ReleaseInfo, UpdateCheckResult
+    from fragmentmapper.gui.main_window import MainWindow
+    from fragmentmapper.gui.preferences import AppearancePreferencesDialog, UiPreferences
+    from fragmentmapper.gui.theme import apply_desktop_theme
+    from fragmentmapper.gui.updater_dialog import UpdateDialog
+
+    apply_desktop_theme(qapp, UiPreferences())
+    ar = Archive(str(tmp_path / "test_v044.sqlite"))
+    pid = load_demo_project(ar)["project_id"]
+    win = MainWindow(ar)
+    win.open_project(pid)
+    win.resize(1280, 780)
+    win.show()
+    qapp.processEvents()
+
+    def _assert_clean_surface(root, label: str):
+        qapp.processEvents()
+        for b in root.findChildren(QAbstractButton):
+            if not b.isVisible() or not b.text():
+                continue
+            txt = b.text()
+            assert not re.search(r"(?<!&)&(?!&)", txt), f"{label}: unescaped '&' in {type(b).__name__}: {txt!r}"
+            disp = txt.replace("&&", "&")
+            f = QFont(b.font())
+            if b.objectName() == "PrimaryButton":
+                f.setWeight(QFont.DemiBold)
+            tw = QFontMetrics(f).horizontalAdvance(disp)
+            icon_w = (b.iconSize().width() + 4) if not b.icon().isNull() else 0
+            # Ensure visible text actually fits inside button width
+            pad = 16 if isinstance(b, (QCheckBox, QRadioButton)) else (4 if isinstance(b, QToolButton) else 10)
+            assert b.width() >= tw + icon_w + pad, (
+                f"{label}: clipped {type(b).__name__} {disp!r}: w={b.width()} < need={tw + icon_w + pad} (tw={tw})"
+            )
+        for gb in root.findChildren(QGroupBox):
+            if gb.isVisible():
+                assert not re.search(r"(?<!&)&(?!&)", gb.title()), f"{label}: unescaped '&' in QGroupBox: {gb.title()!r}"
+        for tb in root.findChildren(QTabBar):
+            if tb.isVisible():
+                for i in range(tb.count()):
+                    t = tb.tabText(i)
+                    assert not re.search(r"(?<!&)&(?!&)", t), f"{label}: unescaped '&' in QTabBar: {t!r}"
+        for lb in root.findChildren(QLabel):
+            if lb.isVisible():
+                t = lb.text()
+                if lb.buddy() is None:
+                    assert "&&" not in t, f"{label}: literal '&&' in QLabel: {t!r}"
+                else:
+                    assert not re.search(r"(?<!&)&(?!&)", t), f"{label}: unescaped '&' in buddy QLabel: {t!r}"
+
+    # 1. Menu bar items have no mid-label unescaped '&' (e.g. 'Plots & Report')
+    for ma in win.menuBar().actions():
+        sub = ma.menu()
+        if sub:
+            for a in sub.actions():
+                if a.text() and not a.isSeparator():
+                    assert not re.search(r" &(?!&)", a.text()), f"MenuBar unescaped '&': {a.text()!r}"
+
+    # 2. MainWindow Samples & Genotypes + sidebar header/QC chips
+    _assert_clean_surface(win, "MainWindow:Samples")
+    win.tabs.setCurrentIndex(1)
+    _assert_clean_surface(win, "MainWindow:Genotypes")
+
+    # 3. Every docked tool & its sub-tabs
+    for name, act in (
+        ("Plots", win.a_plot),
+        ("SizeMatch", win.a_size),
+        ("Panels", win.a_panels),
+        ("Inspector", win.a_inspector),
+        ("Archive", win.a_archive),
+        ("Export", win.a_exp_tb),
+    ):
+        act.trigger()
+        qapp.processEvents()
+        tw = win.tabs.currentWidget().tool_widget
+        _assert_clean_surface(tw, f"Docked:{name}")
+        if hasattr(tw, "tabs"):
+            for ti in range(tw.tabs.count()):
+                tw.tabs.setCurrentIndex(ti)
+                _assert_clean_surface(tw, f"Docked:{name}:tab{ti}")
+
+    # 4. UpdateDialog in both installer-only and git+installer modes (exact user-reported surface!)
+    asset = ReleaseAsset(
+        name="FragmentMapper-0.4.4-macos-arm64.dmg",
+        download_url="https://example.com/a.dmg",
+        size=50_000_000,
+        content_type="application/octet-stream",
+    )
+    rel = ReleaseInfo(
+        tag_name="v0.4.4",
+        version="0.4.4",
+        name="FragmentMapper v0.4.4",
+        html_url="https://github.com/nnamremmizxilef/fragmentmapper/releases/tag/v0.4.4",
+        body="Polish release",
+        published_at="2026-12-11T12:00:00Z",
+        prerelease=False,
+        assets=[asset],
+    )
+    ud = UpdateDialog(parent=win, auto_check=False)
+    ud._git_root = None
+    ud.show()
+    ud.display_result(UpdateCheckResult(current_version="0.4.3", latest=rel, update_available=True, recommended_asset=asset))
+    _assert_clean_surface(ud, "UpdateDialog:installer")
+    assert ud.btn_install.text() == "Download && Install"
+    assert ud.btn_install.width() >= ud.btn_install.sizeHint().width()
+
+    ud._git_root = "/fake/git/checkout"
+    ud.display_result(UpdateCheckResult(current_version="0.4.3", latest=rel, update_available=True, recommended_asset=asset))
+    _assert_clean_surface(ud, "UpdateDialog:git+installer")
+    ud.close()
+
+    # 5. Preferences dialog + narrow popped-out SizeMatchEditor
+    pd = AppearancePreferencesDialog(win.prefs, parent=win)
+    pd.show()
+    _assert_clean_surface(pd, "AppearancePreferencesDialog")
+    pd.close()
+
+    win.a_size.trigger()
+    qapp.processEvents()
+    dw_sm = win._pop_out_tab_page(win.tabs.currentWidget())
+    dw_sm.resize(700, 620)
+    _assert_clean_surface(dw_sm, "Popped:SizeMatch@700")
+    dw_sm.close()
+
+    win.close()
+
+
+

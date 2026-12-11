@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
 )
 
@@ -37,7 +38,7 @@ from ..core.updater import (
     update_git_checkout,
 )
 from .common import app_pixmap
-from .theme import active_theme_tokens
+from .theme import active_theme_tokens, clamp_window_to_screen, configure_resizable_window
 
 
 class _CheckWorker(QThread):
@@ -92,9 +93,10 @@ class UpdateDialog(QDialog):
 
     def __init__(self, parent=None, *, auto_check: bool = True):
         super().__init__(parent)
+        configure_resizable_window(self)
         self.setWindowTitle("Check for Updates — FragmentMapper")
-        self.setMinimumWidth(520)
-        self.resize(560, 400)
+        self.setMinimumWidth(640)
+        clamp_window_to_screen(self, 680, 440, min_w=640, min_h=380)
 
         self._result: Optional[UpdateCheckResult] = None
         self._check_worker: Optional[_CheckWorker] = None
@@ -178,12 +180,14 @@ class UpdateDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
 
-        self.btn_web = QPushButton("Open GitHub Releases")
+        self.btn_web = QPushButton("GitHub Releases")
+        self.btn_web.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_web.setToolTip("Open the FragmentMapper Releases page on GitHub in your default web browser.")
         self.btn_web.clicked.connect(self._open_release_page)
         btn_row.addWidget(self.btn_web)
 
         self.btn_recheck = QPushButton("Check Again")
+        self.btn_recheck.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_recheck.setToolTip("Re-check GitHub for the latest FragmentMapper version.")
         self.btn_recheck.clicked.connect(self.start_check)
         self.btn_recheck.setVisible(False)
@@ -191,7 +195,8 @@ class UpdateDialog(QDialog):
 
         btn_row.addStretch(1)
 
-        self.btn_git_pull = QPushButton("Update via Git Pull")
+        self.btn_git_pull = QPushButton("Git Pull")
+        self.btn_git_pull.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_git_pull.setToolTip(
             "Fast-forward this source repository with 'git pull --ff-only' (requires a clean working tree)."
         )
@@ -199,19 +204,22 @@ class UpdateDialog(QDialog):
         self.btn_git_pull.setVisible(False)
         btn_row.addWidget(self.btn_git_pull)
 
-        self.btn_install = QPushButton("Download & Install Update")
+        self.btn_install = QPushButton("Download && Install")
         self.btn_install.setObjectName("PrimaryButton")
+        self.btn_install.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_install.setToolTip("Download the installer for your system and launch it to update FragmentMapper.")
         self.btn_install.clicked.connect(self._start_download)
         self.btn_install.setVisible(False)
         btn_row.addWidget(self.btn_install)
 
         self.btn_cancel_dl = QPushButton("Cancel Download")
+        self.btn_cancel_dl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_cancel_dl.clicked.connect(self._cancel_download)
         self.btn_cancel_dl.setVisible(False)
         btn_row.addWidget(self.btn_cancel_dl)
 
         self.btn_close = QPushButton("Close")
+        self.btn_close.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_close.clicked.connect(self.reject)
         btn_row.addWidget(self.btn_close)
 
@@ -300,7 +308,7 @@ class UpdateDialog(QDialog):
                 size_str = f" ({format_bytes(asset.size)})" if asset.size > 0 else ""
                 self.asset_lbl.setText(f"Installer package for this system: {asset.name}{size_str}")
                 self.asset_lbl.setVisible(True)
-                self.btn_install.setText("Download & Install Update")
+                self.btn_install.setText("Download && Install")
                 self.btn_install.setEnabled(True)
                 self.btn_install.setVisible(True)
             else:

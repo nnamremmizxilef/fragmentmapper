@@ -88,7 +88,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "FragmentMapper",
             "CFBundleDisplayName": "FragmentMapper",
-            "CFBundleShortVersionString": "0.4.3",
+            "CFBundleShortVersionString": "0.4.4",
             "NSHighResolutionCapable": True,
             "CFBundleDocumentTypes": [
                 {

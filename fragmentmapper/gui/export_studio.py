@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTableWidget,
@@ -77,7 +78,7 @@ from ..core.panels import DYE_COLOURS, DYE_HEX
 from ..core.project import ProjectAnalyser
 from ..core.tables import _call_flags, _panel_marker_bins, _sample_sizing_valid
 from .common import app_icon
-from .theme import active_theme_tokens, current_preferences, is_dark_theme, save_preferences, ui_font_family
+from .theme import FlowLayout, active_theme_tokens, current_preferences, is_dark_theme, save_preferences, ui_font_family
 
 COLOUR_PRESETS: Dict[str, Dict[str, str]] = {
     "Standard Capillary": {**DYE_HEX, "yellow": "#D99B00"},
@@ -532,8 +533,8 @@ class ExportStudioDialog(QDialog):
         self.panes_cb.setCurrentIndex(max(0, idx_p if idx_p >= 0 else 2))
         self.panes_cb.currentIndexChanged.connect(self._reset_and_preview)
         self.cols_cb = QComboBox()
-        self.cols_cb.addItem("1 column (stacked)", 1)
-        self.cols_cb.addItem("2 columns (grid)", 2)
+        self.cols_cb.addItem("1 col (stacked)", 1)
+        self.cols_cb.addItem("2 cols (grid)", 2)
         self.cols_cb.currentIndexChanged.connect(self.refresh_preview)
         grid_row.addWidget(self.panes_cb)
         grid_row.addWidget(self.cols_cb)
@@ -710,10 +711,9 @@ class ExportStudioDialog(QDialog):
         lay.setContentsMargins(12, 12, 12, 12)
         lay.setSpacing(10)
 
-        g_ren = QGroupBox("Included Samples && Custom Display / Export Names")
+        g_ren = QGroupBox("Samples && Export Labels")
         rl = QVBoxLayout(g_ren)
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(4)
+        btn_row = FlowLayout(h_spacing=4, v_spacing=3)
         for txt, tip, fn in (
             ("All", "Check all project samples", lambda: self._check_sample_rows(True)),
             ("None", "Uncheck all samples", lambda: self._check_sample_rows(False)),
@@ -723,10 +723,9 @@ class ExportStudioDialog(QDialog):
         ):
             b = QPushButton(txt)
             b.setToolTip(tip)
-            b.setStyleSheet("padding: 3px 6px; font-size: 11px;")
+            b.setStyleSheet("padding: 3px 8px; font-size: 11px;")
             b.clicked.connect(fn)
             btn_row.addWidget(b)
-        btn_row.addStretch()
         rl.addLayout(btn_row)
 
         self.samp_table = QTableWidget(len(self.all_rows), 3)
@@ -768,10 +767,12 @@ class ExportStudioDialog(QDialog):
         tf.setSpacing(6)
 
         self.tbl_shape_cb = QComboBox()
+        self.tbl_shape_cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.tbl_shape_cb.setMinimumContentsLength(10)
         self.tbl_shape_cb.addItems([
-            "Long Format (1 row per Sample × Marker)",
-            "Wide Matrix (1 row per Sample × Marker Columns)",
-            "Binary 0/1 Matrix (AFLP Presence–Absence)",
+            "Long (Sample × Marker)",
+            "Wide (1 row / Sample)",
+            "Binary 0/1 (AFLP)",
         ])
         self.tbl_shape_cb.setToolTip(
             "Long: 1 row per Sample × Marker with full peak metrics; Wide: 1 row per sample for pop-gen tools; "
@@ -793,6 +794,8 @@ class ExportStudioDialog(QDialog):
         self.tbl_missing_cb.setToolTip("Placeholder code written for missing / uncalled alleles or unanalysed AFLP entries")
         self.tbl_missing_cb.currentIndexChanged.connect(self.refresh_preview)
         self.tbl_delim_cb = QComboBox()
+        self.tbl_delim_cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.tbl_delim_cb.setMinimumContentsLength(10)
         self.tbl_delim_cb.addItems(["Tab-Delimited (.txt / .tsv)", "Comma-Separated (.csv)", "Styled HTML Table (.html)"])
         self.tbl_delim_cb.setToolTip("Output file format for the exported genotype table")
         p_row.addWidget(self.tbl_ploidy_sb)
@@ -802,33 +805,20 @@ class ExportStudioDialog(QDialog):
         tf.addRow("Output Format:", self.tbl_delim_cb)
 
         col_grid = QWidget()
-        cg = QVBoxLayout(col_grid)
-        cg.setContentsMargins(0, 0, 0, 0)
-        cg.setSpacing(3)
-        col_r1 = QHBoxLayout()
-        col_r1.setSpacing(8)
-        col_r2 = QHBoxLayout()
-        col_r2.setSpacing(8)
+        cg = FlowLayout(col_grid, h_spacing=8, v_spacing=3)
         self.chk_sizes = QCheckBox("Sizes")
         self.chk_sizes.setChecked(True)
         self.chk_heights = QCheckBox("Heights")
         self.chk_heights.setChecked(True)
-        self.chk_gq = QCheckBox("GQ & Flags")
+        self.chk_gq = QCheckBox("GQ && Flags")
         self.chk_gq.setChecked(True)
         self.chk_hist = QCheckBox("Historical")
         self.chk_hist.setChecked(False)
         self.chk_comm = QCheckBox("Comments")
         self.chk_comm.setChecked(True)
-        for c in (self.chk_sizes, self.chk_heights, self.chk_gq):
+        for c in (self.chk_sizes, self.chk_heights, self.chk_gq, self.chk_hist, self.chk_comm):
             c.toggled.connect(self.refresh_preview)
-            col_r1.addWidget(c)
-        col_r1.addStretch(1)
-        for c in (self.chk_hist, self.chk_comm):
-            c.toggled.connect(self.refresh_preview)
-            col_r2.addWidget(c)
-        col_r2.addStretch(1)
-        cg.addLayout(col_r1)
-        cg.addLayout(col_r2)
+            cg.addWidget(c)
         tf.addRow("Include Fields:", col_grid)
 
         qc_box = QWidget()
@@ -853,13 +843,14 @@ class ExportStudioDialog(QDialog):
 
         self.lbl_export_readiness = QLabel()
         self.lbl_export_readiness.setWordWrap(True)
+        self.lbl_export_readiness.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.lbl_export_readiness.setStyleSheet("font-size: 11px; color: #6E6E73;")
-        tf.addRow("", self.lbl_export_readiness)
+        tf.addRow(self.lbl_export_readiness)
 
-        b_exp_tbl = QPushButton("Export Styled Genotype Table...")
+        b_exp_tbl = QPushButton("Export Genotype Table...")
         b_exp_tbl.setObjectName("PrimaryButton")
         b_exp_tbl.clicked.connect(self.export_styled_table)
-        tf.addRow("", b_exp_tbl)
+        tf.addRow(b_exp_tbl)
         lay.addWidget(g_tbl, 1)
 
         self.tabs.addTab(self._wrap_tab_scroll(w), "Table && Files")

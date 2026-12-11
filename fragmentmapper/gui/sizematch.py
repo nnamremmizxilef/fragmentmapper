@@ -207,18 +207,15 @@ class SizeMatchEditor(QDialog):
         self.low_sq_chk.toggled.connect(self._apply_list_filter)
         sl.addWidget(self.low_sq_chk)
 
-        chk_row = QHBoxLayout()
-        chk_row.setContentsMargins(0, 0, 0, 0)
-        chk_row.setSpacing(4)
+        chk_row = FlowLayout(h_spacing=4, v_spacing=3)
         for text, mode in (("All", "all"), ("None", "none"), ("Low SQ", "low")):
             b = QPushButton(text)
-            b.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+            b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             b.setStyleSheet(
-                "QPushButton { padding: 2px 7px; font-size: 11px; min-height: 20px; min-width: 0px; }"
+                "QPushButton { padding: 2px 9px; font-size: 11px; min-height: 20px; min-width: 0px; }"
             )
             b.clicked.connect(lambda _=False, m=mode: self._set_checks(m))
             chk_row.addWidget(b)
-        chk_row.addStretch(1)
         sl.addLayout(chk_row)
 
         self.list = QListWidget()
@@ -250,12 +247,22 @@ class SizeMatchEditor(QDialog):
         rl.setContentsMargins(10, 8, 10, 8)
         rl.setSpacing(6)
 
-        _compact_btn_qss = "QPushButton { padding: 3px 9px; font-size: 11.5px; min-height: 22px; min-width: 0px; }"
+        _compact_btn_qss = "QPushButton { padding: 4px 10px; font-size: 11.5px; min-height: 22px; min-width: 0px; }"
+
+        def _grp(*widgets) -> QWidget:
+            gw = QWidget()
+            gl = QHBoxLayout(gw)
+            gl.setContentsMargins(0, 0, 0, 0)
+            gl.setSpacing(4)
+            for wg in widgets:
+                gl.addWidget(wg)
+            gw.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            return gw
 
         # Top control card: Line 1 = Sample summary; Line 2 = Algorithm + Min RFU + Lower Plot + Override SQ
         ctrl_card = QFrame()
         ctrl_card.setObjectName("SurfaceCard")
-        ctrl_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        ctrl_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         cl_outer = QVBoxLayout(ctrl_card)
         cl_outer.setContentsMargins(9, 6, 9, 6)
         cl_outer.setSpacing(5)
@@ -290,39 +297,32 @@ class SizeMatchEditor(QDialog):
         info_row.addWidget(self.btn_next_sample)
         cl_outer.addLayout(info_row)
 
-        cl = QHBoxLayout()
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(5)
+        cl = FlowLayout(h_spacing=8, v_spacing=4)
 
-        cl.addWidget(QLabel("Alg:"))
         self.alg_cb = QComboBox()
         self.alg_cb.addItems(SIZING_METHODS)
-        self.alg_cb.setMinimumWidth(118)
+        self.alg_cb.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.alg_cb.setToolTip(
             "Calibration curve used to map scan numbers to base pairs (local_southern is standard for SSRs)"
         )
         self.alg_cb.currentTextChanged.connect(self._on_params_changed)
-        cl.addWidget(self.alg_cb)
+        cl.addWidget(_grp(QLabel("Alg:"), self.alg_cb))
 
-        cl.addWidget(QLabel("Min RFU:"))
         self.min_rfu_sb = QSpinBox()
         self.min_rfu_sb.setRange(5, 10000)
         self.min_rfu_sb.setSingleStep(10)
         self.min_rfu_sb.setValue(50)
-        self.min_rfu_sb.setMaximumWidth(64)
+        self.min_rfu_sb.setFixedWidth(72)
         self.min_rfu_sb.setToolTip("Minimum fluorescence height (RFU) to detect candidate peaks in the size-standard channel")
         self.min_rfu_sb.valueChanged.connect(self._redetect_peaks)
-        cl.addWidget(self.min_rfu_sb)
+        cl.addWidget(_grp(QLabel("Min RFU:"), self.min_rfu_sb))
 
-        cl.addWidget(QLabel("Lower:"))
         self.bot_mode_cb = QComboBox()
         self.bot_mode_cb.addItems(["Residuals (nt)", "Calibration Curve"])
-        self.bot_mode_cb.setMinimumWidth(120)
+        self.bot_mode_cb.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.bot_mode_cb.setToolTip("Switch lower diagnostic plot between sizing residuals (nt) and the full scan→nt calibration curve")
         self.bot_mode_cb.currentIndexChanged.connect(lambda _: self.draw(preserve_zoom=True))
-        cl.addWidget(self.bot_mode_cb)
-
-        cl.addStretch(1)
+        cl.addWidget(_grp(QLabel("Lower:"), self.bot_mode_cb))
 
         self.btn_override_sq = QPushButton("Override SQ")
         self.btn_override_sq.setCheckable(True)
@@ -337,42 +337,36 @@ class SizeMatchEditor(QDialog):
 
         rl.addWidget(ctrl_card)
 
-        # Explicit Scale Window & Peak Selection Bar (compact so splitter drags smoothly)
+        # Explicit Scale Window & Peak Selection Bar (wraps cleanly on narrow laptops)
         scale_card = QFrame()
         scale_card.setObjectName("SurfaceCard")
-        scale_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        zl = QHBoxLayout(scale_card)
-        zl.setContentsMargins(9, 5, 9, 5)
-        zl.setSpacing(5)
+        scale_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        zl = FlowLayout(scale_card, margin=7, h_spacing=7, v_spacing=4)
 
-        zl.addWidget(QLabel("Scan:"))
         self.x_min_sb = QSpinBox()
         self.x_min_sb.setRange(0, 200000)
         self.x_min_sb.setSingleStep(200)
-        self.x_min_sb.setMaximumWidth(74)
+        self.x_min_sb.setFixedWidth(78)
         self.x_min_sb.setKeyboardTracking(False)
         self.x_min_sb.valueChanged.connect(self._apply_spinbox_zoom)
-        zl.addWidget(self.x_min_sb)
 
-        zl.addWidget(QLabel("–"))
         self.x_max_sb = QSpinBox()
         self.x_max_sb.setRange(10, 200000)
         self.x_max_sb.setSingleStep(200)
         self.x_max_sb.setValue(9000)
-        self.x_max_sb.setMaximumWidth(74)
+        self.x_max_sb.setFixedWidth(78)
         self.x_max_sb.setKeyboardTracking(False)
         self.x_max_sb.valueChanged.connect(self._apply_spinbox_zoom)
-        zl.addWidget(self.x_max_sb)
+        zl.addWidget(_grp(QLabel("Scan:"), self.x_min_sb, QLabel("–"), self.x_max_sb))
 
-        zl.addWidget(QLabel("RFU:"))
         self.y_max_sb = QSpinBox()
         self.y_max_sb.setRange(20, 200000)
         self.y_max_sb.setSingleStep(100)
         self.y_max_sb.setValue(2000)
-        self.y_max_sb.setMaximumWidth(74)
+        self.y_max_sb.setFixedWidth(82)
         self.y_max_sb.setKeyboardTracking(False)
         self.y_max_sb.valueChanged.connect(self._apply_spinbox_zoom)
-        zl.addWidget(self.y_max_sb)
+        zl.addWidget(_grp(QLabel("RFU:"), self.y_max_sb))
 
         self.btn_zoom_back = QToolButton()
         self.btn_zoom_back.setIcon(icon("back"))
@@ -382,7 +376,6 @@ class SizeMatchEditor(QDialog):
         self.btn_zoom_back.setToolTip("Zoom / Pan Back (Alt+Left)")
         self.btn_zoom_back.setEnabled(False)
         self.btn_zoom_back.clicked.connect(self.zoom_back)
-        zl.addWidget(self.btn_zoom_back)
 
         self.btn_zoom_fwd = QToolButton()
         self.btn_zoom_fwd.setIcon(icon("forward"))
@@ -392,19 +385,19 @@ class SizeMatchEditor(QDialog):
         self.btn_zoom_fwd.setToolTip("Zoom / Pan Forward (Alt+Right)")
         self.btn_zoom_fwd.setEnabled(False)
         self.btn_zoom_fwd.clicked.connect(self.zoom_forward)
-        zl.addWidget(self.btn_zoom_fwd)
 
         self.btn_reset_zoom = QPushButton("Reset")
+        self.btn_reset_zoom.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_reset_zoom.setStyleSheet(_compact_btn_qss)
         self.btn_reset_zoom.setToolTip("Reset window to the calibrated size-standard region")
         self.btn_reset_zoom.clicked.connect(self.reset_zoom)
-        zl.addWidget(self.btn_reset_zoom)
 
         self.btn_full_zoom = QPushButton("Full")
+        self.btn_full_zoom.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_full_zoom.setStyleSheet(_compact_btn_qss)
         self.btn_full_zoom.setToolTip("Show entire capillary scan trace from scan 0 to end")
         self.btn_full_zoom.clicked.connect(self.zoom_full_trace)
-        zl.addWidget(self.btn_full_zoom)
+        zl.addWidget(_grp(self.btn_zoom_back, self.btn_zoom_fwd, self.btn_reset_zoom, self.btn_full_zoom))
 
         sc_vb = QShortcut(QKeySequence("Alt+Left"), self)
         sc_vb.setContext(Qt.WidgetWithChildrenShortcut)
@@ -413,19 +406,18 @@ class SizeMatchEditor(QDialog):
         sc_vf.setContext(Qt.WidgetWithChildrenShortcut)
         sc_vf.activated.connect(self.zoom_forward)
 
-        self.sel_peak_lbl = QLabel("Peak: none")
-        self.sel_peak_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.sel_peak_lbl.setMinimumWidth(0)
-        self.sel_peak_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.sel_peak_lbl.setStyleSheet("color: #6E6E73; font-size: 11px; padding-left: 4px;")
-        zl.addWidget(self.sel_peak_lbl, 1)
-
         self.btn_assign_peak = QPushButton("Assign ▾")
+        self.btn_assign_peak.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_assign_peak.setStyleSheet(_compact_btn_qss)
         self.btn_assign_peak.setEnabled(False)
         self.btn_assign_peak.setToolTip("Assign or remove a standard fragment size for the highlighted peak")
         self.btn_assign_peak.clicked.connect(self._open_assign_menu_from_btn)
         zl.addWidget(self.btn_assign_peak)
+
+        self.sel_peak_lbl = QLabel("Peak: none")
+        self.sel_peak_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.sel_peak_lbl.setStyleSheet("color: #6E6E73; font-size: 11px; padding-left: 2px;")
+        zl.addWidget(self.sel_peak_lbl)
 
         rl.addWidget(scale_card)
 

@@ -64,8 +64,8 @@ class ArchiveBrowser(QDialog):
         sidebar_scroll.setWidgetResizable(True)
         sidebar_scroll.setFrameShape(QFrame.NoFrame)
         sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        sidebar_scroll.setMinimumWidth(270)
-        sidebar_scroll.setMaximumWidth(400)
+        sidebar_scroll.setMinimumWidth(295)
+        sidebar_scroll.setMaximumWidth(420)
 
         sidebar = QWidget()
         sidebar.setObjectName("SidebarPanel")
@@ -159,7 +159,7 @@ class ArchiveBrowser(QDialog):
         form.addRow("Allele / Range:", self.allele)
 
         self.call_filter = QComboBox()
-        self.call_filter.addItem("Any Call Status", "any")
+        self.call_filter.addItem("Any Status", "any")
         self.call_filter.addItem("Flagged (GQ < Pass)", "flagged")
         self.call_filter.addItem("Off-Bin (?)", "offbin")
         self.call_filter.addItem("Manually Edited", "edited")
@@ -374,7 +374,7 @@ class ArchiveBrowser(QDialog):
                 cb.addItem(it, it)
 
         self.proj_cb.clear()
-        self.proj_cb.addItem("All Archived Samples", "any")
+        self.proj_cb.addItem("All Archived", "any")
         self.proj_cb.addItem("Unassigned (In 0 Projects)", "unassigned")
         for p in self.ar.projects():
             self.proj_cb.addItem(f"In Project: {p['name']}", str(p["id"]))

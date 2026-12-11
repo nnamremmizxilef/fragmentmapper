@@ -190,14 +190,14 @@ class PanelManager(QWidget):
         lay.setSpacing(8)
 
         bl = FlowLayout(h_spacing=6, v_spacing=4)
-        b_imp = QPushButton("Import Panels...")
+        b_imp = QPushButton("Import...")
         b_imp.setObjectName("PrimaryButton")
         b_imp.setToolTip("Import Panels and Allele Bins from tab-delimited .txt files")
         b_imp.clicked.connect(self.import_kit)
         bl.addWidget(b_imp)
 
         for text, tip, fn in (
-            ("Export Panels...", "Export the selected kit's panels and allele bins to tab-delimited .txt files", self.export_kit),
+            ("Export...", "Export the selected kit's panels and allele bins to tab-delimited .txt files", self.export_kit),
             ("New Panel", "Create a new empty multiplex marker panel", self.new_panel),
             ("AFLP Panel...", "Automatically generate a dominant/AFLP panel and bin set from all calibrated peaks across the open project", self.generate_aflp_panel_dialog),
             ("Duplicate", "Make an editable copy of the currently selected panel", self.duplicate_panel),
@@ -236,7 +236,10 @@ class PanelManager(QWidget):
         self.mt.verticalHeader().setDefaultSectionSize(25)
         self.mt.verticalHeader().setVisible(False)
         self.mt.setHorizontalHeaderLabels(MARKER_COLS)
-        self.mt.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.mt.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.mt.horizontalHeader().setStretchLastSection(True)
+        for ci, cw in enumerate((115, 68, 86, 88, 72, 74, 90)):
+            self.mt.setColumnWidth(ci, cw)
         self.mt.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.mt.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.mt.setItemDelegateForColumn(1, _DyeDelegate(self.mt))
@@ -261,7 +264,10 @@ class PanelManager(QWidget):
         self.bt.verticalHeader().setDefaultSectionSize(25)
         self.bt.verticalHeader().setVisible(False)
         self.bt.setHorizontalHeaderLabels(BIN_COLS)
-        self.bt.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.bt.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.bt.horizontalHeader().setStretchLastSection(True)
+        for ci, cw in enumerate((82, 94, 96, 100, 70)):
+            self.bt.setColumnWidth(ci, cw)
         self.bt.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.bt.itemChanged.connect(self._bin_edited)
         rl.addWidget(self.bt, 3)
@@ -269,10 +275,10 @@ class PanelManager(QWidget):
         bb = FlowLayout(h_spacing=6, v_spacing=4)
         for text, tip, fn in (
             ("Add Bin", "Append a new allele bin to the selected marker", self.add_bin),
-            ("Generate Regular Bins...", "Populate evenly spaced allele bins across a marker's bp range", self.generate_regular_bins),
+            ("Regular Bins...", "Populate evenly spaced allele bins across a marker's bp range", self.generate_regular_bins),
             ("Delete Bin(s)", "Remove the selected allele bin row(s)", self.del_bins),
             ("Shift Bins...", "Shift all allele bin centers for this marker by a fixed ±bp offset", self.shift_bins),
-            ("Auto-Bin from Project...", "Cluster observed allele sizes from the open project into empirical bins", self.auto_bin),
+            ("Auto-Bin...", "Cluster observed allele sizes from the open project into empirical bins", self.auto_bin),
         ):
             b = QPushButton(text)
             b.setToolTip(tip)
@@ -282,6 +288,7 @@ class PanelManager(QWidget):
 
         split.addWidget(right)
         split.setStretchFactor(1, 1)
+        split.setSizes([185, 560])
         lay.addWidget(split, 1)
         self._loading = False
         self._fill_tree()
